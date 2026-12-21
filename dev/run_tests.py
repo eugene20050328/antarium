@@ -671,6 +671,42 @@ def run():
         except Exception as e:
             record('P21', '觸控手勢', False, '正常', repr(e) + traceback.format_exc(limit=2), '觸控')
 
+        # P23／P24 iPhone 真機發現的問題（0.1.0）：開啟或轉向時 innerWidth／innerHeight 是舊值
+        deploy(b)
+        measure = """() => ({ canvas: Math.round(document.querySelector('#stage').getBoundingClientRect().width), vw: window.__antarium.camera.vw,
+          portrait: document.body.classList.contains('portrait'), overlay: getComputedStyle(document.querySelector('#rotate')).display })"""
+        try:
+            sctx = browser.new_context(viewport={'width': 736, 'height': 414})
+            sctx.add_init_script("Object.defineProperty(window,'innerWidth',{configurable:true,get:()=>414});Object.defineProperty(window,'innerHeight',{configurable:true,get:()=>414});")
+            sp = sctx.new_page(); attach(sp, 'stale-launch')
+            sp.goto(base); sp.wait_for_selector('#btnCreate', timeout=15000)
+            sp.click('#btnCreate'); sp.fill('#nameInput', '尺寸測試'); sp.click('#modal .btn.primary'); wait_play(sp)
+            time.sleep(2.5)
+            m = sp.evaluate(measure)
+            sp.screenshot(path=str(OUT / 'stale_launch.png'))
+            record('P23', '開啟時瀏覽器回報舊的視窗尺寸（0.1.0 在 iPhone 上畫布只剩左邊 414 點）', m['canvas'] == 736 and m['vw'] == 736,
+                   '畫布與鏡頭都以實際畫面寬 736 計算', f"畫布寬 {m['canvas']}、鏡頭寬 {m['vw']}",
+                   '把 innerWidth／innerHeight 固定成 414×414，在 736×414 視窗開啟（修正前的 0.1.0 會得到 414）')
+            sctx.close()
+        except Exception as e:
+            record('P23', '開啟時回報舊尺寸', False, '736', repr(e)[:200], '固定舊尺寸開啟')
+        try:
+            sctx = browser.new_context(viewport={'width': 736, 'height': 414})
+            sp = sctx.new_page(); attach(sp, 'stale-rotate')
+            sp.goto(base); sp.wait_for_selector('#btnCreate', timeout=15000)
+            sp.click('#btnCreate'); sp.fill('#nameInput', '尺寸測試'); sp.click('#modal .btn.primary'); wait_play(sp)
+            sp.set_viewport_size({'width': 414, 'height': 736}); time.sleep(0.5)
+            sp.evaluate("([w, h]) => { Object.defineProperty(window,'innerWidth',{configurable:true,get:()=>w}); Object.defineProperty(window,'innerHeight',{configurable:true,get:()=>h}); }", [414, 736])
+            sp.set_viewport_size({'width': 736, 'height': 414}); time.sleep(2.5)
+            m = sp.evaluate(measure)
+            ok = m['canvas'] == 736 and m['vw'] == 736 and not m['portrait'] and m['overlay'] == 'none'
+            record('P24', '轉回橫向時瀏覽器仍回報直向尺寸', ok, '畫布 736、沒有殘留直向提示',
+                   f"畫布寬 {m['canvas']}、鏡頭寬 {m['vw']}、直向標記 {m['portrait']}、提示 {m['overlay']}",
+                   '轉直向 → 把 innerWidth／innerHeight 固定成 414×736 → 轉回 736×414')
+            sctx.close()
+        except Exception as e:
+            record('P24', '轉回橫向時回報舊尺寸', False, '736', repr(e)[:200], '固定舊尺寸轉向')
+
         browser.close()
     httpd.shutdown()
 

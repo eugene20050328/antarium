@@ -56,12 +56,32 @@ function requestRender() {
   if (rafId || document.hidden || state.portrait) return;
   rafId = requestAnimationFrame(() => {
     rafId = 0;
+    // 每次重畫前先比對尺寸；不一致就重新排版（排版後會再排一次重畫）
+    if (needsLayout()) { layout(); return; }
     renderer.draw(state.phase === 'play' ? state : null);
   });
 }
 
+// 以畫面容器的實際排版尺寸為準。
+// iPhone 從主畫面圖示開啟或轉向時，innerWidth／innerHeight 可能暫時是舊值，
+// 而且之後不一定會再送出 resize 事件（0.1.0 真機發現：畫布只剩左邊 414 點寬）。
+const appEl = $('#app');
+let laidOut = { w: 0, h: 0, dpr: 0 };
+
+function viewportSize() {
+  const r = appEl.getBoundingClientRect();
+  let w = Math.round(r.width); let h = Math.round(r.height);
+  if (!(w > 0 && h > 0)) { w = window.innerWidth; h = window.innerHeight; }
+  return [w, h];
+}
+
+function needsLayout() {
+  const [w, h] = viewportSize();
+  return w !== laidOut.w || h !== laidOut.h || (window.devicePixelRatio || 1) !== laidOut.dpr;
+}
+
 function layout() {
-  const w = window.innerWidth; const h = window.innerHeight;
+  const [w, h] = viewportSize();
   const wasPortrait = state.portrait;
   state.portrait = h > w;
   document.body.classList.toggle('portrait', state.portrait);
@@ -70,8 +90,18 @@ function layout() {
   const shortScreen = h <= 360;
   camera.setViewport(w, h, shortScreen ? 50 : 60, shortScreen ? 54 : 62);
   renderer.resize(w, h);
+  laidOut = { w, h, dpr: window.devicePixelRatio || 1 };
   if (wasPortrait) onLeavePortrait();
   requestRender();
+}
+
+// 開啟、轉向、回到前景後的 2 秒內多檢查幾次，尺寸不對就重排
+let layoutTimers = [];
+function layoutSoon() {
+  layoutTimers.forEach(clearTimeout);
+  layoutTimers = [0, 80, 250, 600, 1200, 2000].map((ms) => setTimeout(() => {
+    if (needsLayout() || state.portrait !== (viewportSize()[1] > viewportSize()[0])) layout();
+  }, ms));
 }
 
 function onEnterPortrait() {
@@ -103,8 +133,11 @@ const gestures = new Gestures(canvas, camera, {
 for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
   document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
 }
-window.addEventListener('resize', layout);
-window.addEventListener('orientationchange', () => setTimeout(layout, 50));
+window.addEventListener('resize', () => { layout(); layoutSoon(); });
+window.addEventListener('orientationchange', layoutSoon);
+window.addEventListener('pageshow', layoutSoon);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', layoutSoon);
+if (window.ResizeObserver) new ResizeObserver(() => { if (needsLayout()) layout(); }).observe(appEl);
 
 // ---------- 存檔 ----------
 function isDirty() { return state.mutations !== state.savedMutations; }
@@ -203,6 +236,7 @@ async function refreshBackups() {
 // ---------- 啟動 ----------
 async function boot() {
   layout();
+  layoutSoon();
   updateModeChip();
   pwa.init().then(() => {
     updateOfflineChip();
@@ -816,6 +850,7 @@ document.addEventListener('visibilitychange', () => {
     gestures.cancel(false);
     if (state.phase === 'play') { syncView(); if (isDirty() || state.save.view) { touch(); saveNow('background'); } }
   } else {
+    layoutSoon();
     requestRender();
     if (state.phase === 'play') {
       const clock = settle(state.save, Date.now());
