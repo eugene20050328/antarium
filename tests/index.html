@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蟻境 自我測試</title>
+<style>
+  body { font-family: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; background: #1b1712; color: #f3ead9; margin: 0; padding: 12px 16px 40px; }
+  h1 { font-size: 20px; margin: 4px 0 6px; }
+  p { margin: 4px 0; font-size: 14px; }
+  a { color: #d8a85a; }
+  table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13.5px; }
+  th, td { border-bottom: 1px solid rgba(255,235,200,.15); padding: 6px 4px; text-align: left; vertical-align: top; }
+  .pass { color: #7fc98a; font-weight: 700; white-space: nowrap; }
+  .fail { color: #ff8a7a; font-weight: 700; white-space: nowrap; }
+  .sum { font-size: 16px; font-weight: 700; margin-top: 10px; }
+  button { font: inherit; min-height: 44px; padding: 6px 14px; border-radius: 10px; border: 1px solid rgba(255,235,200,.2); background: #d8a85a; color: #1f160b; font-weight: 700; }
+  .env { font-size: 12px; color: #b9aa92; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>《蟻境》自我測試</h1>
+<p>這一頁只使用暫時的測試資料庫，測完自動刪除，<b>不會讀寫正式族群</b>。</p>
+<p><a href="../">← 回到遊戲</a></p>
+<p><button id="run" type="button">重新執行</button></p>
+<p class="env" id="env"></p>
+<div class="sum" id="sum">執行中…</div>
+<table><thead><tr><th>結果</th><th>項目</th><th>說明</th></tr></thead><tbody id="rows"></tbody></table>
+<script type="module" src="selftest.js"></script>
+</body>
+</html>

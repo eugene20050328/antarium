@@ -1,0 +1,859 @@
+// 蟻境 Antarium — 第 1 天：可以關掉再找回來的家
+import {
+  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS,
+  MAX_IMPORT_BYTES, SPECIES, MAX_LOCAL_BACKUPS,
+} from './config.js';
+import { shortId, fmtTime, fmtDateTime, cleanName, deepClone } from './util.js';
+import { createNewSave, countAnts, addEvent, settle, checkFormat, prepareSave } from './schema.js';
+import { SaveStore, ConflictError } from './storage.js';
+import { buildExport, parseImport } from './backup.js';
+import { Camera, Gestures } from './camera.js';
+import { Renderer } from './render.js';
+import { PWA, isStandalone } from './pwa.js';
+import {
+  $, h, toast, modal, closeModal, askName, banner, openPanel, closePanel, kv,
+} from './ui.js';
+
+const REASONS = {
+  launch: '啟動時自動備份',
+  manual: '手動建立',
+  'before-import': '匯入前自動備份',
+  'before-restore': '還原前自動備份',
+  'before-update': '更新前自動備份',
+  'version-change': '版本變更時備份',
+  'before-migration': '格式轉換前備份',
+};
+const LAUNCH_BACKUP_GAP = 30 * 60 * 1000;
+
+const store = new SaveStore(DB_NAME);
+const camera = new Camera();
+const canvas = $('#stage');
+const renderer = new Renderer(canvas, camera);
+
+const state = {
+  phase: 'loading',        // loading | welcome | recovery | play | fatal
+  save: null,              // 目前的族群（記憶體中的工作副本）
+  readOnly: false,
+  readOnlyReason: '',
+  mutations: 0,            // 每次變更 +1
+  savedMutations: 0,       // 最近一次成功存檔時的計數
+  lastSaveOk: null,
+  lastSaveError: null,
+  selectedId: null,
+  portrait: false,
+  standalone: isStandalone(),
+  offline: { state: 'installing' },
+  recovery: null,
+  backups: [],
+  openPanelName: null,
+  storage: { persisted: null, usage: null, quota: null },
+};
+window.__antarium = { state, store, camera, version: APP_VERSION }; // 方便驗收時從主控台檢查
+
+// ---------- 繪圖排程：只在需要時重畫 ----------
+let rafId = 0;
+function requestRender() {
+  if (rafId || document.hidden || state.portrait) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = 0;
+    renderer.draw(state.phase === 'play' ? state : null);
+  });
+}
+
+function layout() {
+  const w = window.innerWidth; const h = window.innerHeight;
+  const wasPortrait = state.portrait;
+  state.portrait = h > w;
+  document.body.classList.toggle('portrait', state.portrait);
+  if (state.portrait && !wasPortrait) onEnterPortrait();
+  if (state.portrait) return;                     // 直向時不改動鏡頭
+  const shortScreen = h <= 360;
+  camera.setViewport(w, h, shortScreen ? 50 : 60, shortScreen ? 54 : 62);
+  renderer.resize(w, h);
+  if (wasPortrait) onLeavePortrait();
+  requestRender();
+}
+
+function onEnterPortrait() {
+  gestures.cancel(true);       // 取消誤拖，鏡頭回到手勢前
+  if (state.phase === 'play') {
+    // 第 6 天起：這裡也要暫停狩獵。日常時間照常以時鐘計算。
+    syncView();
+    if (isDirty()) saveNow('portrait');
+  }
+}
+
+function onLeavePortrait() { requestRender(); }
+
+const gestures = new Gestures(canvas, camera, {
+  isBlocked: () => state.portrait || state.phase !== 'play' || !$('#modal').hidden,
+  onChange: (ended) => {
+    requestRender();
+    if (ended && state.phase === 'play') markViewChanged();
+  },
+  onTap: (x, y) => {
+    const ant = renderer.hitTest(x, y, state.save);
+    state.selectedId = ant ? ant.id : null;
+    updateSelCard();
+    requestRender();
+  },
+});
+
+// Safari 的頁面縮放手勢
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+}
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', () => setTimeout(layout, 50));
+
+// ---------- 存檔 ----------
+function isDirty() { return state.mutations !== state.savedMutations; }
+function touch() { state.mutations++; }
+
+let viewTimer = 0;
+function markViewChanged() {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => {
+    const v = camera.getState();
+    const old = state.save && state.save.view;
+    if (!old || old.cx !== v.cx || old.cy !== v.cy || old.z !== v.z) { syncView(); touch(); }
+  }, 300);
+}
+function syncView() { if (state.save) state.save.view = camera.getState(); }
+
+// 依序寫入；同時間只有一個寫入在進行。
+// 排隊中的存檔尚未開始時，新的請求直接併入它（開始時才取當下的資料）。
+let saveChain = Promise.resolve(true);
+let queuedSave = null;
+function saveNow(reason = 'auto') {
+  if (!state.save || state.readOnly || state.phase !== 'play') return Promise.resolve(false);
+  if (queuedSave) return queuedSave;
+  const p = saveChain.then(() => doSave(reason));
+  queuedSave = p;
+  saveChain = p.catch(() => false);
+  return p;
+}
+
+async function doSave(reason) {
+  queuedSave = null;
+  if (!state.save || state.readOnly || state.phase !== 'play') return false;
+  const ok = await (async () => {
+    const mutationsAtStart = state.mutations;
+    settle(state.save, Date.now());
+    try {
+      const written = await store.writeCurrent(state.save, { expectRevision: state.save.revision });
+      state.save.revision = written.revision;
+      state.save.savedAt = written.savedAt;
+      state.lastSaveOk = written.savedAt;
+      state.lastSaveError = null;
+      state.savedMutations = mutationsAtStart;
+      banner('saveError', {});
+      return true;
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        enterReadOnly(err.message + '。為避免覆蓋，已停止寫入。');
+        modal({
+          title: '存檔已被其他視窗更新',
+          body: `<p>${err.message}。為避免互相覆蓋，這個視窗已改為唯讀。</p><p class="muted small">請關閉其他《蟻境》分頁或視窗，然後重新載入。</p>`,
+          buttons: [{ label: '重新載入', kind: 'primary', value: true, onClick: () => location.reload() }],
+        });
+      } else {
+        state.lastSaveError = (err && err.message) || String(err);
+        banner('saveError', {
+          kind: 'bad',
+          text: `存檔失敗（${state.lastSaveError}）。資料庫仍保留上一份成功的存檔，畫面上較新的變更尚未保存。`,
+          actions: [{ label: '重試', kind: 'primary', onClick: () => saveNow('retry') }, { label: '匯出', onClick: () => showPanel('backup') }],
+        });
+      }
+      return false;
+    } finally {
+      updateHud();
+    }
+  })();
+  console.info('[antarium] save', reason, ok ? 'ok' : 'failed');
+  return ok;
+}
+
+function enterReadOnly(reason) {
+  state.readOnly = true;
+  state.readOnlyReason = reason;
+  banner('readonly', { kind: 'warn', text: '唯讀模式：' + reason, actions: [{ label: '重新載入', onClick: () => location.reload() }] });
+}
+
+async function backupCurrent(reason) {
+  if (!state.save) return null;
+  syncView();
+  const snap = deepClone(state.save);
+  return store.addBackup(snap, reason);
+}
+
+async function refreshBackups() {
+  try {
+    const list = await store.listBackups();
+    state.backups = list.map((b) => {
+      const p = b.checksumOk ? prepareSave(b.save) : { ok: false, errors: ['校驗碼不符'] };
+      return { ...b, valid: p.ok, prepared: p.ok ? p.save : null, problems: p.errors };
+    });
+  } catch (err) {
+    state.backups = [];
+  }
+  return state.backups;
+}
+
+// ---------- 啟動 ----------
+async function boot() {
+  layout();
+  updateModeChip();
+  pwa.init().then(() => {
+    updateOfflineChip();
+    // 啟動後連網時檢查一次更新（只下載，不會自動套用）
+    setTimeout(() => { if (navigator.onLine) pwa.checkForUpdate(); }, 5000);
+  });
+  await loadFromDisk();
+}
+
+async function loadFromDisk() {
+  showScreen(loadingCard());
+  let cur;
+  try {
+    await store.open();
+    cur = await store.readCurrent();
+  } catch (err) {
+    state.phase = 'fatal';
+    showScreen(fatalCard(err));
+    return;
+  }
+  await refreshBackups();
+
+  if (!cur.exists) {
+    state.phase = 'welcome';
+    showScreen(welcomeCard());
+    return;
+  }
+  if (!cur.checksumOk) {
+    return enterRecovery({ title: '存檔讀取失敗', reasons: ['存檔的校驗碼不符，內容可能已損毀。'], raw: cur.raw, canCreate: true });
+  }
+  const fmt = checkFormat(cur.save);
+  if (fmt.status === 'newer') {
+    return enterRecovery({
+      title: '這份存檔來自較新的遊戲版本',
+      reasons: [...fmt.errors, `目前程式版本 ${APP_VERSION} 無法安全讀取，因此沒有做任何寫入。`],
+      raw: cur.raw, canCreate: false, suggestUpdate: true,
+    });
+  }
+  const prep = prepareSave(cur.save);
+  if (!prep.ok) {
+    return enterRecovery({ title: '存檔讀取失敗', reasons: prep.errors, raw: cur.raw, canCreate: true });
+  }
+  if (prep.migrated) {
+    // 舊格式：先備份原檔，再把副本轉換後寫入
+    try {
+      await store.addBackup(cur.save, 'before-migration');
+      const written = await store.writeCurrent(prep.save, { expectRevision: cur.save.revision });
+      prep.save.revision = written.revision; prep.save.savedAt = written.savedAt;
+    } catch (err) {
+      return enterRecovery({ title: '存檔格式轉換失敗', reasons: [err.message, '原本的存檔沒有被覆蓋。'], raw: cur.raw, canCreate: false });
+    }
+  }
+  await enterPlay(deepClone(prep.save), { fromDisk: true });
+}
+
+async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
+  state.save = save;
+  state.phase = 'play';
+  state.recovery = null;
+  state.lastSaveOk = save.savedAt;
+  state.lastSaveError = null;
+  state.mutations = 0; state.savedMutations = 0;
+  if (state.selectedId && !save.colony.ants.some((a) => a.id === state.selectedId)) state.selectedId = null;
+
+  const clock = settle(save, Date.now());
+  if (clock.clockBack) toast('偵測到裝置時間比上次結算早，成長暫停到時間追上為止');
+  if (save.view) camera.setState(save.view); else camera.reset();
+
+  hideScreen();
+  $('#hud').hidden = false;
+  setToolbar(!(save.settings && save.settings.toolbarCollapsed));
+  updateHud();
+  updateSelCard();
+  layout();
+  requestRender();
+
+  // 遊戲程式改版：先備份，再記下版本
+  if (save.gameVersion !== APP_VERSION) {
+    const from = save.gameVersion;
+    try { await backupCurrent('version-change'); } catch (err) { /* 備份失敗仍可繼續遊玩 */ }
+    save.gameVersion = APP_VERSION;
+    addEvent(save, 'update', `程式更新：${from} → ${APP_VERSION}`);
+    touch();
+    await saveNow('version-change');
+    toast(`已更新至 ${APP_VERSION}，族群資料已保留`);
+  } else if (fromDisk) {
+    // 啟動時的定期備份（與上一份相隔至少 30 分鐘）
+    const latest = state.backups[0];
+    if (!latest || latest.colonyId !== save.colonyId || Date.now() - latest.createdAt > LAUNCH_BACKUP_GAP) {
+      try { await backupCurrent('launch'); await refreshBackups(); } catch (err) { /* 忽略 */ }
+    }
+  }
+  if (toastMsg) toast(toastMsg);
+  refreshStorageInfo();
+}
+
+// ---------- 新建、改名、還原 ----------
+function validateName(v) { return cleanName(v, NAME_MAX_LEN); }
+
+async function createColony({ forceAfterQuarantine = false } = {}) {
+  const name = await askName({
+    title: '替第一窩命名',
+    label: `一隻黑棘蟻蟻后和五隻工蟻會住進試管。名稱最多 ${NAME_MAX_LEN} 個字，之後可以修改。`,
+    placeholder: '例如：試管一號',
+    validate: validateName,
+  });
+  if (!name) return;
+  const save = createNewSave(name);
+  try {
+    let written;
+    if (forceAfterQuarantine) {
+      if (state.recovery && state.recovery.raw) await store.quarantine(state.recovery.raw, 'replaced-by-new-colony');
+      written = await store.writeCurrent(save, { force: true });
+    } else {
+      written = await store.writeCurrent(save, { expectRevision: null });
+    }
+    save.revision = written.revision; save.savedAt = written.savedAt;
+  } catch (err) {
+    if (err instanceof ConflictError) {
+      await modal({ title: '已經有存檔', body: '<p>資料庫裡已經有族群存檔，為避免覆蓋，沒有建立新族群。將重新讀取。</p>' });
+      return loadFromDisk();
+    }
+    await modal({ title: '建立失敗', body: `<p>無法寫入存檔：${err.message}</p><p class="muted small">沒有任何資料被改動。</p>` });
+    return;
+  }
+  requestPersist();
+  await refreshBackups();
+  await enterPlay(save, { toastMsg: `「${name}」已建立並儲存` });
+}
+
+async function renameColony() {
+  if (!state.save || state.readOnly) return;
+  const old = state.save.colony.name;
+  const name = await askName({
+    title: '修改族群名稱',
+    label: `最多 ${NAME_MAX_LEN} 個字。`,
+    initial: old,
+    validate: validateName,
+  });
+  if (!name || name === old) return;
+  state.save.colony.name = name;
+  addEvent(state.save, 'rename', `更名：「${old}」→「${name}」`);
+  touch();
+  updateHud();
+  const ok = await saveNow('rename');
+  if (ok) toast('名稱已儲存');
+  if (state.openPanelName) showPanel(state.openPanelName);
+}
+
+// 用備份取代目前進度。先備份目前的進度，失敗就整個中止。
+async function restoreFrom(save, source) {
+  const fresh = deepClone(save);
+  addEvent(fresh, 'restore', source === 'import' ? '從匯入的備份檔還原' : '從本機備份還原');
+  try {
+    if (state.phase === 'play' && state.save) {
+      await backupCurrent(source === 'import' ? 'before-import' : 'before-restore');
+      const written = await store.writeCurrent(fresh, { expectRevision: state.save.revision });
+      fresh.revision = written.revision; fresh.savedAt = written.savedAt;
+    } else if (state.phase === 'recovery' && state.recovery) {
+      if (state.recovery.raw) await store.quarantine(state.recovery.raw, 'replaced-by-restore');
+      const written = await store.writeCurrent(fresh, { force: true });
+      fresh.revision = written.revision; fresh.savedAt = written.savedAt;
+    } else {
+      const written = await store.writeCurrent(fresh, { expectRevision: null });
+      fresh.revision = written.revision; fresh.savedAt = written.savedAt;
+    }
+  } catch (err) {
+    await modal({ title: '還原失敗', body: `<p>${err.message}</p><p class="muted small">目前的進度沒有被改動。</p>` });
+    return false;
+  }
+  closePanel(); state.openPanelName = null;
+  state.readOnly = false; banner('readonly', {});
+  await refreshBackups();
+  await enterPlay(fresh, { toastMsg: `已還原「${fresh.colony.name}」` });
+  return true;
+}
+
+function summaryTable(s) {
+  return kv([
+    ['族群名稱', s.name],
+    ['族群編號', shortId(s.colonyId)],
+    ['個體', `蟻后 ${s.queens}・工蟻 ${s.workers}・卵 ${s.eggs}・幼蟲 ${s.larvae}・蛹 ${s.pupae}`],
+    ['存檔時間', fmtDateTime(s.savedAt)],
+    ['建立時間', fmtDateTime(s.createdAt)],
+    ['遊戲版本', s.gameVersion],
+    ['存檔格式', `v${s.formatVersion}`],
+  ]);
+}
+
+// 匯入：先檢查 → 顯示摘要 → 玩家確認 → 備份目前進度 → 寫入
+async function handleImportFile(file) {
+  if (!file) return;
+  if (file.size > MAX_IMPORT_BYTES) {
+    await modal({ title: '無法匯入', body: `<p>檔案太大（${Math.round(file.size / 1024)} KB），不像是《蟻境》備份。</p><p class="muted small">目前進度沒有被改動。</p>` });
+    return;
+  }
+  let text;
+  try { text = await file.text(); } catch (err) {
+    await modal({ title: '無法讀取檔案', body: `<p>${err.message}</p><p class="muted small">目前進度沒有被改動。</p>` });
+    return;
+  }
+  const r = parseImport(text);
+  if (!r.ok) {
+    const ul = h('ul', {}, r.errors.map((e) => h('li', {}, e)));
+    await modal({ title: '無法匯入這個檔案', id: 'importError', body: h('div', {}, ul, h('p', { class: 'muted small' }, '目前進度沒有被改動。')) });
+    return;
+  }
+  const s = r.summary;
+  const body = h('div', {}, h('p', {}, `檔案：${file.name}`), summaryTable(s));
+  if (state.phase === 'play' && state.save) {
+    const same = state.save.colonyId === s.colonyId;
+    body.append(h('p', { class: same ? 'small' : 'note' },
+      same ? `與目前族群是同一窩（${shortId(s.colonyId)}）。`
+        : `注意：這是另一窩（目前是「${state.save.colony.name}」${shortId(state.save.colonyId)}），匯入後會取代目前族群。`));
+    body.append(h('p', { class: 'small muted' }, `還原前會自動把目前進度存成一份本機備份（最多保留 ${MAX_LOCAL_BACKUPS} 份）。`));
+  }
+  if (r.migrated) body.append(h('p', { class: 'small muted' }, '這份備份是舊格式，已在副本上轉換並通過檢查。'));
+  const ok = await modal({
+    title: '確認匯入備份', id: 'importConfirm', body,
+    buttons: [{ label: '取消', value: false }, { label: '確認匯入', kind: 'primary', value: true }],
+    dismissValue: false,
+  });
+  if (ok) await restoreFrom(r.save, 'import');
+}
+
+function pickImportFile() {
+  const input = $('#fileInput');
+  input.value = '';
+  input.onchange = () => handleImportFile(input.files && input.files[0]);
+  input.click();
+}
+
+// ---------- 匯出 ----------
+function currentExport() {
+  syncView();
+  return buildExport(deepClone(state.save || state.recovery.raw.save));
+}
+
+function downloadText(text, filename) {
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function markExported() {
+  if (!state.save || state.readOnly) return;
+  state.save.settings = state.save.settings || {};
+  state.save.settings.lastExportAt = Date.now();
+  touch();
+  saveNow('export-mark');
+}
+
+// 必須在點擊當下同步呼叫 navigator.share（iOS 需要使用者手勢）
+function exportViaShare() {
+  const { text, filename } = currentExport();
+  let file = null;
+  try { file = new File([text], filename, { type: 'application/json' }); } catch (e) { file = null; }
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: filename })
+      .then(() => { markExported(); toast('已開啟分享選單；請選「儲存到檔案」'); })
+      .catch((err) => {
+        if (err && err.name === 'AbortError') toast('已取消匯出');
+        else { downloadText(text, filename); markExported(); toast('分享失敗，已改用下載'); }
+      });
+  } else {
+    downloadText(text, filename);
+    markExported();
+    toast('已下載備份檔：' + filename);
+  }
+}
+
+function exportViaDownload() {
+  const { text, filename } = currentExport();
+  downloadText(text, filename);
+  markExported();
+  toast('已下載備份檔：' + filename);
+}
+
+function exportAsText() {
+  const { text, filename } = currentExport();
+  const ta = h('textarea', { class: 'field', readonly: true }, text);
+  modal({
+    title: '備份文字',
+    body: h('div', {}, h('p', { class: 'small muted' }, `若無法儲存檔案：全選並拷貝以下內容，貼到「備忘錄」或「檔案」中另存為 ${filename}。`), ta),
+    buttons: [
+      { label: '拷貝', value: 'copy', onClick: async () => { try { await navigator.clipboard.writeText(text); toast('已拷貝'); } catch (e) { ta.select(); toast('請手動全選拷貝'); } return false; } },
+      { label: '關閉', kind: 'primary', value: true },
+    ],
+  });
+}
+
+// ---------- 畫面：讀取、歡迎、復原、錯誤 ----------
+function showScreen(card) {
+  const sc = $('#screen');
+  sc.innerHTML = '';
+  sc.append(card);
+  sc.hidden = false;
+  $('#hud').hidden = true;
+  $('#toolbar').hidden = true;
+  $('#btnExpand').hidden = true;
+  $('#selCard').hidden = true;
+  closePanel();
+}
+function hideScreen() { $('#screen').hidden = true; }
+
+function loadingCard() {
+  return h('div', { class: 'screen-card' }, h('h1', { class: 'title' }, '蟻境 ', h('small', {}, 'Antarium')), h('p', { class: 'muted' }, '讀取存檔中…'));
+}
+
+function modeNote() {
+  if (state.standalone) return h('p', { class: 'small ok-text' }, '目前從主畫面圖示開啟：這裡的存檔就是正式飼養用的存檔。');
+  return h('div', { class: 'note' },
+    h('b', {}, '目前是瀏覽器預覽。'),
+    ' Safari 分頁和「主畫面」App 的存檔彼此分開、不會互通。正式飼養請先「加入主畫面」，連網從圖示開啟一次、看到「已可離線遊玩」後，再從圖示建立族群。');
+}
+
+function backupButtons(list, onPick) {
+  const ul = h('ul', { class: 'list' });
+  for (const b of list) {
+    const li = h('li', { class: 'backup-item' },
+      h('div', { class: 'info' },
+        h('div', {}, h('b', {}, b.name || '（無名稱）'), ' ', h('span', { class: 'muted small' }, shortId(b.colonyId))),
+        h('div', { class: 'small muted' }, `${fmtDateTime(b.createdAt)}・${REASONS[b.reason] || b.reason}・序號 ${b.revision}・v${b.gameVersion}`),
+        b.valid ? null : h('div', { class: 'small bad-text' }, '無效：' + (b.problems || []).join('；'))),
+      h('button', { type: 'button', class: 'btn small', disabled: !b.valid, onclick: () => onPick(b) }, '還原'));
+    ul.append(li);
+  }
+  return ul;
+}
+
+function welcomeCard() {
+  const valid = state.backups.filter((b) => b.valid);
+  const left = h('div', {},
+    h('h1', { class: 'title' }, '蟻境 ', h('small', {}, 'Antarium')),
+    h('p', {}, '從一隻黑棘蟻蟻后和五隻工蟻開始。'),
+    modeNote(),
+    h('div', { class: 'btn-col' },
+      h('button', { type: 'button', class: 'btn primary', id: 'btnCreate', onclick: () => createColony() }, '建立新族群'),
+      h('button', { type: 'button', class: 'btn', id: 'btnImportWelcome', onclick: pickImportFile }, '匯入備份檔')),
+    h('p', { class: 'small muted' }, `版本 ${APP_VERSION}・存檔格式 v${FORMAT_VERSION}`));
+  const right = h('div', {});
+  if (valid.length) {
+    right.append(h('h3', {}, '本機備份'), h('p', { class: 'small muted' }, '找不到目前進度，但有本機備份：'),
+      backupButtons(state.backups, (b) => confirmLocalRestore(b)));
+  }
+  return h('div', { class: 'screen-card' }, h('div', { class: 'screen-cols' }, left, valid.length ? right : null));
+}
+
+function enterRecovery(info) {
+  state.phase = 'recovery';
+  state.recovery = info;
+  state.save = null;
+  showScreen(recoveryCard());
+}
+
+function recoveryCard() {
+  const r = state.recovery;
+  const valid = state.backups.filter((b) => b.valid);
+  const card = h('div', { class: 'screen-card', id: 'recoveryCard' },
+    h('h1', { class: 'title' }, r.title),
+    h('div', { class: 'note bad' }, h('ul', {}, r.reasons.map((x) => h('li', {}, x)))),
+    h('p', {}, '原本的資料仍保留在手機上，沒有被覆蓋。你可以：'));
+  const acts = h('div', { class: 'btn-row' });
+  if (r.suggestUpdate) acts.append(h('button', { type: 'button', class: 'btn primary', onclick: checkUpdateNow }, '檢查遊戲更新'));
+  acts.append(h('button', { type: 'button', class: 'btn', onclick: pickImportFile }, '匯入備份檔'));
+  acts.append(h('button', { type: 'button', class: 'btn', onclick: () => downloadText(JSON.stringify(r.raw, null, 2), `antarium_raw_${Date.now()}.json`) }, '匯出原始資料'));
+  acts.append(h('button', { type: 'button', class: 'btn', onclick: () => loadFromDisk() }, '重新讀取'));
+  card.append(acts);
+  if (valid.length) card.append(h('h3', {}, '從本機備份還原'), backupButtons(state.backups, (b) => confirmLocalRestore(b)));
+  if (r.canCreate) {
+    card.append(h('p', { class: 'small muted' }, '若確定不要這份資料，可以另建新族群。原資料會先移到「隔離區」保存，不會刪除。'),
+      h('button', { type: 'button', class: 'btn danger', onclick: async () => {
+        const ok = await modal({ title: '放棄原資料並建立新族群？', body: '<p>原資料會先移到隔離區保存，然後建立新的一后五工族群。</p>', buttons: [{ label: '取消', value: false }, { label: '繼續', kind: 'danger', value: true }], dismissValue: false });
+        if (ok) createColony({ forceAfterQuarantine: true });
+      } }, '放棄原資料，建立新族群'));
+  }
+  return card;
+}
+
+function fatalCard(err) {
+  return h('div', { class: 'screen-card' },
+    h('h1', { class: 'title' }, '無法開啟存檔資料庫'),
+    h('div', { class: 'note bad' }, String((err && err.message) || err)),
+    h('p', {}, '沒有任何資料被改動。可能原因：無痕瀏覽、儲存空間不足，或其他《蟻境》視窗正在使用資料庫。'),
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', onclick: () => location.reload() }, '重新載入')));
+}
+
+async function confirmLocalRestore(b) {
+  const body = h('div', {}, summaryTable({
+    name: b.prepared.colony.name, colonyId: b.prepared.colonyId,
+    ...countAnts(b.prepared), savedAt: b.prepared.savedAt, createdAt: b.prepared.createdAt,
+    gameVersion: b.prepared.gameVersion, formatVersion: b.formatVersion,
+  }), h('p', { class: 'small muted' }, state.phase === 'play' ? '還原前會先把目前進度存成一份本機備份。' : '目前損毀的資料會先移到隔離區保存。'));
+  const ok = await modal({ title: '還原這份本機備份？', body, buttons: [{ label: '取消', value: false }, { label: '還原', kind: 'primary', value: true }], dismissValue: false });
+  if (ok) await restoreFrom(b.prepared, 'local');
+}
+
+// ---------- 遊戲中介面 ----------
+function updateHud() {
+  if (!state.save) return;
+  const c = countAnts(state.save);
+  $('#hudName').textContent = state.save.colony.name;
+  $('#hudId').textContent = shortId(state.save.colonyId);
+  $('#hudCounts').textContent = `蟻后 ${c.queens}｜工蟻 ${c.workers}`;
+  const el = $('#hudSave');
+  el.className = 'colony-save';
+  if (state.readOnly) { el.textContent = '唯讀：不會存檔'; el.classList.add('warn'); }
+  else if (state.lastSaveError) { el.textContent = '⚠ 存檔失敗，請重試'; el.classList.add('bad'); }
+  else el.textContent = '上次儲存 ' + fmtTime(state.lastSaveOk);
+}
+
+function updateSelCard() {
+  const card = $('#selCard');
+  const a = state.save && state.selectedId && state.save.colony.ants.find((x) => x.id === state.selectedId);
+  if (!a || state.phase !== 'play') { card.hidden = true; return; }
+  let label = '蟻后';
+  if (a.caste === 'worker') {
+    const idx = state.save.colony.ants.filter((x) => x.caste === 'worker').indexOf(a) + 1;
+    label = `工蟻 ${idx} 號`;
+  }
+  card.innerHTML = '';
+  card.append(h('b', {}, label), h('div', { class: 'muted' }, `體長約 ${a.size} mm・${a.id}`));
+  card.hidden = false;
+}
+
+function setToolbar(expanded) {
+  $('#toolbar').hidden = !expanded;
+  $('#btnExpand').hidden = expanded;
+}
+
+const OFFLINE_TEXT = {
+  unsupported: ['此環境無法離線', 'bad'],
+  installing: ['準備離線中…', 'warn'],
+  ready: ['已可離線遊玩', 'ok'],
+  incomplete: ['離線資源不完整', 'bad'],
+  mismatch: ['版本不一致，請重新啟動', 'warn'],
+  error: ['離線準備失敗', 'bad'],
+};
+function updateOfflineChip() {
+  const st = state.offline.state;
+  const [text, kind] = OFFLINE_TEXT[st] || ['—', ''];
+  const chip = $('#offlineChip');
+  chip.textContent = (st === 'ready' ? '✓ ' : '') + text;
+  chip.className = 'glass chip ' + kind;
+  chip.dataset.state = st;
+  if (state.openPanelName === 'status') showPanel('status');
+}
+
+function updateModeChip() {
+  const chip = $('#modeChip');
+  chip.textContent = state.standalone ? '主畫面 App' : '瀏覽器預覽';
+  chip.className = 'glass chip mode' + (state.standalone ? '' : ' preview');
+}
+
+// ---------- 面板 ----------
+function showPanel(name) {
+  state.openPanelName = name;
+  for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.toggle('on', b.dataset.panel === name);
+  if (name === 'colony') openPanel('族群', colonyPanel());
+  else if (name === 'backup') openPanel('備份與還原', backupPanel());
+  else if (name === 'status') openPanel('狀態與版本', statusPanel());
+}
+
+function hidePanel() {
+  state.openPanelName = null;
+  for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.remove('on');
+  closePanel();
+}
+
+function colonyPanel() {
+  const s = state.save;
+  if (!s) return h('p', {}, '尚未建立族群');
+  const c = countAnts(s);
+  const wrap = h('div', {});
+  wrap.append(h('h3', {}, s.colony.name),
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnRename', disabled: state.readOnly, onclick: renameColony }, '修改名稱')),
+    kv([
+      ['族群編號', s.colonyId],
+      ['物種', `${SPECIES.name}（${SPECIES.sci}）`],
+      ['巢位', '試管'],
+      ['蟻后', String(c.queens)],
+      ['工蟻', String(c.workers)],
+      ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
+      ['成蟲合計', String(c.adults)],
+      ['建立時間', fmtDateTime(s.createdAt)],
+      ['上次儲存', fmtDateTime(s.savedAt)],
+      ['最後結算', fmtDateTime(s.lastSettledAt)],
+      ['存檔序號', String(s.revision)],
+    ]),
+    h('h3', {}, '事件紀錄'));
+  const ul = h('ul', { class: 'list events' });
+  for (const ev of s.events.slice(-20).reverse()) ul.append(h('li', {}, h('time', {}, fmtDateTime(ev.t)), ev.text));
+  wrap.append(ul);
+  return wrap;
+}
+
+function backupPanel() {
+  const wrap = h('div', {});
+  const s = state.save;
+  const last = s && s.settings && s.settings.lastExportAt;
+  wrap.append(h('h3', {}, '匯出到「檔案」App'),
+    h('p', { class: 'small muted' }, '建議每天匯出一次。iPhone 會開啟分享選單，請選「儲存到檔案」。'),
+    h('p', { class: 'small' }, '上次匯出：', last ? fmtDateTime(last) : h('span', { class: 'warn-text' }, '從未')),
+    h('div', { class: 'btn-col' },
+      h('button', { type: 'button', class: 'btn primary', id: 'btnExport', onclick: exportViaShare }, '匯出備份'),
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn small', id: 'btnExportDl', onclick: exportViaDownload }, '改用下載'),
+        h('button', { type: 'button', class: 'btn small', id: 'btnExportText', onclick: exportAsText }, '顯示備份文字'))),
+    h('h3', {}, '匯入備份檔'),
+    h('p', { class: 'small muted' }, '會先檢查檔案並顯示摘要，確認後才還原；還原前自動備份目前進度。損毀的檔案不會改動目前進度。'),
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnImport', disabled: state.readOnly, onclick: pickImportFile }, '選擇備份檔…')),
+    h('h3', {}, `本機備份（最多 ${MAX_LOCAL_BACKUPS} 份）`));
+  if (state.backups.length) wrap.append(backupButtons(state.backups, (b) => confirmLocalRestore(b)));
+  else wrap.append(h('p', { class: 'small muted' }, '目前沒有本機備份。'));
+  wrap.append(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', id: 'btnManualBackup', disabled: !s, onclick: async () => {
+    try { await backupCurrent('manual'); await refreshBackups(); toast('已建立本機備份'); } catch (err) { toast('備份失敗：' + err.message); }
+    showPanel('backup');
+  } }, '立即建立本機備份')));
+  wrap.append(h('p', { class: 'small muted' }, '本機備份與存檔放在同一支手機上；手機遺失或刪除 App 時會一起消失，所以仍需要匯出到「檔案」。'));
+  return wrap;
+}
+
+function statusPanel() {
+  const o = state.offline;
+  const [offText] = OFFLINE_TEXT[o.state] || ['—'];
+  const wrap = h('div', {});
+  wrap.append(h('h3', {}, '版本'), kv([
+    ['遊戲版本', APP_VERSION],
+    ['存檔格式版本', `v${FORMAT_VERSION}`],
+    ['離線快取版本', o.swVersion || '—'],
+  ]));
+  wrap.append(h('h3', {}, '離線'), kv([
+    ['離線狀態', offText],
+    ['核心資源', o.total ? `${o.total - (o.missing || []).length} / ${o.total}` : '—'],
+    ['網路', navigator.onLine ? '連線中' : '離線'],
+  ]));
+  if (o.reason) wrap.append(h('p', { class: 'small bad-text' }, o.reason));
+  if (o.missing && o.missing.length) wrap.append(h('p', { class: 'small bad-text' }, '缺少：' + o.missing.join('、')));
+  wrap.append(h('div', { class: 'btn-row' },
+    h('button', { type: 'button', class: 'btn small', onclick: () => pwa.recache() }, '重新準備離線'),
+    h('button', { type: 'button', class: 'btn small', id: 'btnCheckUpdate', onclick: checkUpdateNow }, '檢查更新')));
+  wrap.append(h('h3', {}, '存檔'), kv([
+    ['執行模式', state.standalone ? '主畫面 App（正式）' : '瀏覽器預覽'],
+    ['資料庫', DB_NAME],
+    ['部署路徑', BASE_PATH],
+    ['持久儲存', state.storage.persisted === null ? '不支援或未知' : (state.storage.persisted ? '已允許' : '未允許')],
+    ['已用空間', state.storage.usage === null ? '—' : `${Math.round(state.storage.usage / 1024)} KB`],
+  ]));
+  wrap.append(h('h3', {}, '開發者驗收'),
+    h('p', { class: 'small muted' }, '自我測試使用獨立的測試資料庫，不會讀寫正式族群。'),
+    h('div', { class: 'btn-row' }, h('a', { class: 'btn small', href: 'tests/index.html', style: 'text-decoration:none;display:inline-flex;align-items:center' }, '開啟自我測試頁')));
+  return wrap;
+}
+
+async function refreshStorageInfo() {
+  try {
+    if (navigator.storage && navigator.storage.persisted) state.storage.persisted = await navigator.storage.persisted();
+    if (navigator.storage && navigator.storage.estimate) {
+      const e = await navigator.storage.estimate();
+      state.storage.usage = e.usage; state.storage.quota = e.quota;
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+async function requestPersist() {
+  try { if (navigator.storage && navigator.storage.persist) state.storage.persisted = await navigator.storage.persist(); } catch (e) { /* 忽略 */ }
+}
+
+// ---------- 更新 ----------
+const pwa = new PWA({
+  onStatus: (st) => { state.offline = st; updateOfflineChip(); },
+  onUpdateReady: () => {
+    banner('update', {
+      kind: 'info',
+      text: '新版本已完整下載。先存檔再重新啟動即可套用；族群資料不會被清除。',
+      actions: [
+        { label: '存檔並重新啟動', kind: 'primary', onClick: applyUpdate },
+        { label: '稍後', onClick: () => banner('update', {}) },
+      ],
+    });
+  },
+  onUpdateFailed: () => {
+    banner('update', { kind: 'warn', text: '新版本下載失敗，已保留目前版本，可以照常遊玩。', actions: [{ label: '知道了', onClick: () => banner('update', {}) }] });
+  },
+});
+
+async function applyUpdate() {
+  if (state.phase === 'play' && state.save && !state.readOnly) {
+    syncView(); touch();
+    const ok = await saveNow('before-update');
+    if (!ok) { toast('存檔失敗，暫不更新'); return; }
+    try { await backupCurrent('before-update'); } catch (err) { toast('備份失敗，暫不更新'); return; }
+  }
+  banner('update', { kind: 'info', text: '正在重新啟動…' });
+  if (!pwa.applyUpdate()) location.reload();
+}
+
+async function checkUpdateNow() {
+  const r = await pwa.checkForUpdate();
+  const msg = { offline: '目前離線，無法檢查更新', 'no-sw': '這個環境沒有離線功能', error: '檢查更新失敗', downloading: '發現新版本，正在下載…', ready: '新版本已下載完成', latest: '已經是最新版本' }[r];
+  toast(msg || r);
+}
+
+// ---------- 背景、定期存檔 ----------
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    gestures.cancel(false);
+    if (state.phase === 'play') { syncView(); if (isDirty() || state.save.view) { touch(); saveNow('background'); } }
+  } else {
+    requestRender();
+    if (state.phase === 'play') {
+      const clock = settle(state.save, Date.now());
+      if (clock.advancedMs > 0) touch();
+      updateHud();
+    }
+    if (pwa.reg && Date.now() - pwa.lastCheck > 30 * 60 * 1000) pwa.checkForUpdate();
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (state.phase === 'play') { syncView(); touch(); saveNow('pagehide'); }
+});
+setInterval(() => {
+  if (state.phase === 'play' && !document.hidden && isDirty()) saveNow('periodic');
+}, PERIODIC_SAVE_MS);
+window.addEventListener('online', () => { if (state.openPanelName === 'status') showPanel('status'); });
+window.addEventListener('offline', () => { if (state.openPanelName === 'status') showPanel('status'); });
+
+// ---------- 按鈕 ----------
+$('#colonyChip').addEventListener('click', () => (state.openPanelName === 'colony' ? hidePanel() : showPanel('colony')));
+$('#offlineChip').addEventListener('click', () => { if (state.phase === 'play') showPanel('status'); else pwa.refresh(); });
+$('#panelClose').addEventListener('click', hidePanel);
+for (const b of document.querySelectorAll('.tool[data-panel]')) {
+  b.addEventListener('click', () => (state.openPanelName === b.dataset.panel ? hidePanel() : showPanel(b.dataset.panel)));
+}
+$('#btnFit').addEventListener('click', () => { camera.reset(); markViewChanged(); requestRender(); });
+function rememberToolbar(collapsed) {
+  if (!state.save || state.readOnly) return;
+  state.save.settings = state.save.settings || {};
+  state.save.settings.toolbarCollapsed = collapsed;
+  touch();
+}
+$('#btnCollapse').addEventListener('click', () => { setToolbar(false); rememberToolbar(true); });
+$('#btnExpand').addEventListener('click', () => { setToolbar(true); rememberToolbar(false); });
+
+window.__antarium.pwa = pwa;
+boot().catch((err) => {
+  console.error(err);
+  state.phase = 'fatal';
+  showScreen(fatalCard(err));
+});

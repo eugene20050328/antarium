@@ -1,0 +1,212 @@
+// 鏡頭與觸控手勢：單指拖曳、輕點選取、雙指縮放
+// 鏡頭只改變觀看方式，不改變遊戲座標。
+import { WORLD } from './config.js';
+
+const T = WORLD.tube;
+// 起始畫面要容納的世界範圍（試管與四周）
+const FIT = { x0: T.x0 - 25, x1: T.x1 + 25, h: 64 };
+const HOME_DY = -7;   // 預設鏡頭稍微往上，讓牆面露出來
+const Z_MIN = 0.45;
+const Z_MAX = 9;
+
+export class Camera {
+  constructor() {
+    this.cx = (T.x0 + T.x1) / 2;
+    this.cy = T.cy + HOME_DY;
+    this.z = 1;
+    this.vw = 1; this.vh = 1;
+    this.insetTop = 0; this.insetBottom = 0;
+  }
+
+  setViewport(w, h, insetTop = 0, insetBottom = 0) {
+    this.vw = Math.max(1, w); this.vh = Math.max(1, h);
+    this.insetTop = insetTop; this.insetBottom = insetBottom;
+    this.clamp();
+  }
+
+  // 依目前可用寬高計算基準比例，不寫死螢幕像素
+  get base() {
+    const usableH = Math.max(80, this.vh - this.insetTop - this.insetBottom);
+    return Math.min(this.vw / (FIT.x1 - FIT.x0), usableH / FIT.h);
+  }
+
+  get scale() { return this.base * this.z; }
+
+  // 畫面中心稍微往下，讓出上方資訊列
+  get centerY() { return this.insetTop + (this.vh - this.insetTop - this.insetBottom) / 2; }
+
+  worldToScreen(wx, wy) {
+    const s = this.scale;
+    return [(wx - this.cx) * s + this.vw / 2, (wy - this.cy) * s + this.centerY];
+  }
+
+  screenToWorld(sx, sy) {
+    const s = this.scale;
+    return [(sx - this.vw / 2) / s + this.cx, (sy - this.centerY) / s + this.cy];
+  }
+
+  zoomAt(sx, sy, factor) {
+    const [wx, wy] = this.screenToWorld(sx, sy);
+    this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z * factor));
+    const s = this.scale;
+    this.cx = wx - (sx - this.vw / 2) / s;
+    this.cy = wy - (sy - this.centerY) / s;
+    this.clamp();
+  }
+
+  panBy(dxScreen, dyScreen) {
+    const s = this.scale;
+    this.cx -= dxScreen / s;
+    this.cy -= dyScreen / s;
+    this.clamp();
+  }
+
+  reset() {
+    this.cx = (T.x0 + T.x1) / 2;
+    this.cy = T.cy + HOME_DY;
+    this.z = 1;
+  }
+
+  clamp() {
+    if (!Number.isFinite(this.z)) this.z = 1;
+    this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
+    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : (T.x0 + T.x1) / 2));
+    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : T.cy + HOME_DY));
+  }
+
+  getState() { return { cx: Math.round(this.cx * 100) / 100, cy: Math.round(this.cy * 100) / 100, z: Math.round(this.z * 1000) / 1000 }; }
+
+  setState(v) {
+    if (!v) return;
+    if (Number.isFinite(v.cx)) this.cx = v.cx;
+    if (Number.isFinite(v.cy)) this.cy = v.cy;
+    if (Number.isFinite(v.z)) this.z = v.z;
+    this.clamp();
+  }
+}
+
+const TAP_SLOP = 9;       // CSS 像素：超過就算拖曳
+const TAP_MAX_MS = 600;
+
+export class Gestures {
+  constructor(el, camera, { onTap, onChange, isBlocked }) {
+    this.el = el;
+    this.cam = camera;
+    this.onTap = onTap;
+    this.onChange = onChange;
+    this.isBlocked = isBlocked || (() => false);
+    this.pts = new Map();
+    this.snapshot = null;   // 手勢開始時的鏡頭，用來取消誤拖
+    this.tap = null;
+    this.pinch = null;
+    this.last = null;
+
+    el.addEventListener('pointerdown', (e) => this.down(e));
+    el.addEventListener('pointermove', (e) => this.move(e));
+    el.addEventListener('pointerup', (e) => this.up(e));
+    el.addEventListener('pointercancel', () => this.cancel(true));
+    el.addEventListener('lostpointercapture', (e) => { if (this.pts.has(e.pointerId)) this.up(e); });
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (this.isBlocked()) return;
+      const r = el.getBoundingClientRect();
+      this.cam.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015));
+      this.onChange();
+    }, { passive: false });
+  }
+
+  local(e) {
+    const r = this.el.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  down(e) {
+    if (this.isBlocked()) return;
+    e.preventDefault();
+    try { this.el.setPointerCapture(e.pointerId); } catch (_) { /* 舊瀏覽器 */ }
+    const p = this.local(e);
+    if (this.pts.size === 0) this.snapshot = this.cam.getState();
+    this.pts.set(e.pointerId, p);
+    if (this.pts.size === 1) {
+      this.tap = { x: p.x, y: p.y, t: performance.now(), id: e.pointerId };
+      this.last = p;
+      this.pinch = null;
+    } else if (this.pts.size === 2) {
+      this.tap = null;
+      this.startPinch();
+    } else {
+      this.tap = null;
+    }
+  }
+
+  startPinch() {
+    const [a, b] = [...this.pts.values()];
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const dist = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+    const [wx, wy] = this.cam.screenToWorld(mid.x, mid.y);
+    this.pinch = { dist, z: this.cam.z, wx, wy };
+  }
+
+  move(e) {
+    if (!this.pts.has(e.pointerId)) return;
+    if (this.isBlocked()) { this.cancel(true); return; }
+    e.preventDefault();
+    const p = this.local(e);
+    this.pts.set(e.pointerId, p);
+    if (this.pts.size === 1) {
+      if (this.tap && Math.hypot(p.x - this.tap.x, p.y - this.tap.y) > TAP_SLOP) this.tap = null;
+      if (!this.tap) {
+        const prev = this.last || p;
+        this.cam.panBy(p.x - prev.x, p.y - prev.y);
+        this.onChange();
+      }
+      this.last = p;
+    } else if (this.pts.size === 2 && this.pinch) {
+      const [a, b] = [...this.pts.values()];
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const dist = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+      this.cam.z = this.pinch.z * (dist / this.pinch.dist);
+      this.cam.clamp();
+      const s = this.cam.scale;
+      this.cam.cx = this.pinch.wx - (mid.x - this.cam.vw / 2) / s;
+      this.cam.cy = this.pinch.wy - (mid.y - this.cam.centerY) / s;
+      this.cam.clamp();
+      this.onChange();
+    }
+  }
+
+  up(e) {
+    if (!this.pts.has(e.pointerId)) return;
+    const p = this.local(e);
+    const tap = this.tap;
+    this.pts.delete(e.pointerId);
+    if (tap && tap.id === e.pointerId && this.pts.size === 0
+      && performance.now() - tap.t < TAP_MAX_MS
+      && Math.hypot(p.x - tap.x, p.y - tap.y) <= TAP_SLOP
+      && !this.isBlocked()) {
+      this.onTap(p.x, p.y);
+    }
+    this.tap = null;
+    if (this.pts.size === 1) {
+      // 雙指放開一指：改回單指拖曳，以剩下手指的位置為起點
+      this.last = [...this.pts.values()][0];
+      this.pinch = null;
+    } else if (this.pts.size === 0) {
+      this.pinch = null;
+      this.snapshot = null;
+      this.onChange(true);
+    }
+  }
+
+  // 取消進行中的手勢；revert = true 時把鏡頭還原到手勢開始前
+  cancel(revert) {
+    if (this.pts.size === 0 && !this.snapshot) return;
+    for (const id of this.pts.keys()) {
+      try { this.el.releasePointerCapture(id); } catch (_) { /* 已釋放 */ }
+    }
+    if (revert && this.snapshot) this.cam.setState(this.snapshot);
+    this.pts.clear();
+    this.tap = null; this.pinch = null; this.snapshot = null; this.last = null;
+    this.onChange(true);
+  }
+}

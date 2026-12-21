@@ -1,0 +1,686 @@
+"""開發用：第 1 天電腦瀏覽器預覽測試（Playwright + Google Chrome 無頭模式）
+
+注意：這些是「電腦預覽」結果，不能代替 iPhone 8 Plus 真機驗收。
+用法：python3 dev/run_tests.py [輸出目錄]
+會在暫存目錄模擬 GitHub Pages：
+  /             → 假的「履歷」網站（確認不會被刪資料）
+  /antarium/     → 正式網址
+  /antarium-test/→ 測試網址
+"""
+import json
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from serve import start  # noqa: E402
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+SRC = pathlib.Path(__file__).resolve().parent.parent
+OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else SRC / 'dev' / 'test-output')
+OUT.mkdir(parents=True, exist_ok=True)
+WORK = pathlib.Path(tempfile.mkdtemp(prefix='antarium-test-'))
+SRV = WORK / 'srv'
+BUILDS = WORK / 'builds'
+DB = 'antarium::/antarium/'
+IGNORE = shutil.ignore_patterns('dev', 'test-output', '*.zip', '__pycache__')
+
+results = []
+page_errors = []
+
+
+def record(tid, name, ok, expected, actual, steps):
+    results.append({'id': tid, 'name': name, 'status': '已通過' if ok else '失敗',
+                    'expected': expected, 'actual': actual, 'steps': steps})
+    print(('PASS ' if ok else 'FAIL ') + tid + ' ' + name + ' — ' + actual)
+
+
+def make_build(version, drop=None):
+    d = BUILDS / version
+    if d.exists():
+        shutil.rmtree(d)
+    shutil.copytree(SRC, d, ignore=IGNORE)
+    for f in ['js/config.js', 'sw.js']:
+        p = d / f
+        s = p.read_text(encoding='utf-8')
+        s = re.sub(r"(APP_VERSION = |const VERSION = )'[^']+'", lambda m: m.group(1) + f"'{version}'", s)
+        p.write_text(s, encoding='utf-8')
+    if drop:
+        (d / drop).unlink()
+    return d
+
+
+def deploy(build, path='antarium'):
+    dest = SRV / path
+    if dest.exists():
+        shutil.rmtree(dest)
+    # 用「現在」當檔案時間，像真正重新發布一樣（否則伺服器會回 304，Chrome 以為沒有更新）
+    shutil.copytree(build, dest, copy_function=shutil.copy)
+    now = time.time()
+    for f in dest.rglob('*'):
+        if f.is_file():
+            import os
+            os.utime(f, (now, now))
+
+
+JS_READ = """async (name) => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const rec = await new Promise((res) => { const q = db.transaction('slots').objectStore('slots').get('current'); q.onsuccess = () => res(q.result); });
+  const backups = await new Promise((res) => { const q = db.transaction('backups').objectStore('backups').getAll(); q.onsuccess = () => res(q.result); });
+  const quar = await new Promise((res) => { const q = db.transaction('quarantine').objectStore('quarantine').count(); q.onsuccess = () => res(q.result); });
+  db.close();
+  return { rec, backups: backups.map(b => ({ reason: b.reason, name: b.name, revision: b.revision, colonyId: b.colonyId })), quar };
+}"""
+
+JS_WRITE = """async ([name, rec]) => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  await new Promise((res, rej) => { const tx = db.transaction('slots', 'readwrite'); tx.objectStore('slots').put(rec, 'current'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  db.close();
+}"""
+
+
+def db_read(page):
+    return page.evaluate(JS_READ, DB)
+
+
+def hud(page):
+    return page.evaluate("""() => ({ name: document.querySelector('#hudName').textContent,
+      id: document.querySelector('#hudId').textContent, counts: document.querySelector('#hudCounts').textContent,
+      save: document.querySelector('#hudSave').textContent,
+      colonyId: window.__antarium.state.save && window.__antarium.state.save.colonyId,
+      version: window.__antarium.version })""")
+
+
+def wait_play(page, timeout=15000):
+    page.wait_for_selector('#hud:not([hidden])', timeout=timeout)
+
+
+
+def rename(pg, name):
+    """用介面改名：確保族群面板開著再按「修改名稱」"""
+    if pg.is_hidden('#panel') or pg.text_content('#panelTitle') != '族群':
+        if not pg.is_hidden('#panel'):
+            pg.click('#panelClose')
+        pg.click('#colonyChip')
+    pg.click('#btnRename')
+    pg.fill('#nameInput', name)
+    pg.click('#modal .btn.primary')
+    # 等到真的寫進資料庫（避免太快關閉分頁）
+    for _ in range(50):
+        rec = pg.evaluate(JS_READ, DB)['rec']
+        if rec and rec['save']['colony']['name'] == name:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def attach(page, label):
+    page.on('pageerror', lambda e: page_errors.append(f'[{label}] {e}'))
+    page.on('console', lambda m: page_errors.append(f'[{label}] console.{m.type}: {m.text}') if m.type == 'error' else None)
+
+
+def run():
+    # ---------- 準備網站 ----------
+    SRV.mkdir(parents=True)
+    (SRV / 'index.html').write_text('<!DOCTYPE html><meta charset="utf-8"><title>履歷</title><p>這是同網域的其他網站</p>', encoding='utf-8')
+    a = make_build('0.1.0')
+    b = make_build('0.1.1')
+    c = make_build('0.1.2', drop='icons/icon-512.png')
+    deploy(a)
+    deploy(a, 'antarium-test')
+    httpd, port = start(SRV)
+    origin = f'http://127.0.0.1:{port}'
+    base = origin + '/antarium/'
+    env = f'Google Chrome（Playwright 無頭模式）on {platform.system()}；本機 HTTP 伺服器模擬 GitHub Pages 子路徑 /antarium/ 與 10 分鐘 HTTP 快取'
+
+    chk = subprocess.run([sys.executable, str(SRC / 'dev/check_build.py'), str(a)], capture_output=True, text=True)
+    record('P00', '發布前檢查（版本號一致、核心資源齊全、全部相對路徑）', chk.returncode == 0,
+           '檢查通過', chk.stdout.strip().splitlines()[-1] if chk.stdout else chk.stderr, '執行 python3 dev/check_build.py')
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='chrome')
+        ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2, accept_downloads=True)
+        page = ctx.new_page()
+        attach(page, 'main')
+        bad_http = []
+        ctx.on('response', lambda r: bad_http.append(f'{r.status} {r.url}') if r.status >= 400 else None)
+
+        # P01 子路徑首次開啟
+        try:
+            page.goto(base)
+            page.wait_for_selector('#btnCreate', timeout=10000)
+            mode = page.text_content('#modeChip')
+            ok = not bad_http and mode == '瀏覽器預覽'
+            record('P01', '從 /antarium/ 子路徑首次開啟，顯示新建或匯入', ok, '出現「建立新族群」「匯入備份檔」，沒有 404',
+                   f'歡迎畫面出現；模式標示「{mode}」；HTTP 錯誤 {len(bad_http)} 筆', '開啟 /antarium/')
+        except Exception as e:
+            record('P01', '從 /antarium/ 子路徑首次開啟', False, '出現歡迎畫面', repr(e), '開啟 /antarium/')
+
+        # P02 已可離線遊玩
+        try:
+            page.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000)
+            info = page.evaluate("""async () => { const keys = await caches.keys(); const out = {};
+              for (const k of keys) out[k] = (await (await caches.open(k)).keys()).length; return out; }""")
+            key = 'antarium-shell::/antarium/::0.1.0'
+            ok = info.get(key) == 18
+            record('P02', '核心資源全部快取後才顯示「已可離線遊玩」', ok, f'{key} 內有 18 項核心資源，狀態為 ready',
+                   f'快取內容：{info}', '首次連網開啟後等待右上角狀態')
+        except Exception as e:
+            record('P02', '已可離線遊玩', False, '狀態變為 ready', repr(e), '首次連網開啟')
+
+        # P03 建立並命名
+        try:
+            page.click('#btnCreate')
+            page.fill('#nameInput', '試管一號')
+            page.click('#modal .btn.primary')
+            wait_play(page)
+            hd = hud(page)
+            d = db_read(page)
+            colony_id = hd['colonyId']
+            ok = hd['name'] == '試管一號' and hd['counts'] == '蟻后 1｜工蟻 5' and hd['save'].startswith('上次儲存') \
+                and d['rec']['save']['colony']['name'] == '試管一號' and d['rec']['save']['revision'] == 1
+            record('P03', '建立第一窩並命名「試管一號」，顯示個體數與儲存時間', ok,
+                   '名稱、蟻后 1｜工蟻 5、上次儲存時間；資料庫已寫入',
+                   f"畫面：{hd['name']}／{hd['counts']}／{hd['save']}；資料庫名稱 {d['rec']['save']['colony']['name']}、序號 {d['rec']['save']['revision']}",
+                   '按「建立新族群」→ 輸入「試管一號」→ 確定')
+            page.screenshot(path=str(OUT / 'play_736x414.png'))
+        except Exception as e:
+            colony_id = None
+            record('P03', '建立第一窩', False, '建立成功', repr(e) + traceback.format_exc(limit=1), '建立新族群')
+
+        # P04 重開
+        try:
+            page.reload()
+            wait_play(page)
+            hd = hud(page)
+            ok = hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5'
+            record('P04', '重新整理後保留名稱、族群編號、一后五工', ok, '與建立時相同',
+                   f"{hd['name']}／{hd['id']}／{hd['counts']}（編號{'相同' if hd['colonyId'] == colony_id else '不同'}）", '重新整理頁面')
+        except Exception as e:
+            record('P04', '重新整理後保留', False, '相同', repr(e), '重新整理')
+
+        # P05 旋轉兩次（第一次在拖曳中旋轉）
+        try:
+            q = page.evaluate("""() => { const s = window.__antarium.state.save; const q = s.colony.ants.find(a => a.caste === 'queen');
+              const [x, y] = window.__antarium.camera.worldToScreen(q.x, q.y); return { id: q.id, x, y }; }""")
+            page.mouse.click(q['x'], q['y'])
+            sel = page.evaluate('window.__antarium.state.selectedId')
+            cam0 = page.evaluate('window.__antarium.camera.getState()')
+            notes = []
+            ok = sel == q['id']
+            notes.append('點選蟻后' + ('成功' if ok else '失敗'))
+            # 第一次：拖曳到一半轉成直向
+            page.mouse.move(300, 300)
+            page.mouse.down()
+            page.mouse.move(360, 320, steps=4)
+            page.mouse.move(420, 330, steps=4)
+            moved = page.evaluate('window.__antarium.camera.getState()') != cam0
+            page.set_viewport_size({'width': 414, 'height': 736})
+            time.sleep(0.4)
+            overlay = page.evaluate("""() => { const r = document.querySelector('#rotate'); const st = getComputedStyle(r).display;
+               const top = document.elementFromPoint(207, 600); return { st, onTop: r.contains(top), text: r.textContent.trim() }; }""")
+            cam_portrait = page.evaluate('window.__antarium.camera.getState()')
+            page.mouse.up()
+            page.mouse.click(207, 680)   # 直向時點擊不應有作用
+            sel_p = page.evaluate('window.__antarium.state.selectedId')
+            ok = ok and moved and overlay['st'] == 'flex' and overlay['onTop'] and cam_portrait == cam0 and sel_p == q['id'] \
+                and '請將手機橫放，若無法旋轉，請關閉直向鎖定' in overlay['text']
+            notes.append(f"拖曳中旋轉：鏡頭{'已還原' if cam_portrait == cam0 else '未還原'}；直向提示 {overlay['st']}、蓋住觸控 {overlay['onTop']}")
+            page.set_viewport_size({'width': 736, 'height': 414})
+            time.sleep(0.4)
+            cam1 = page.evaluate('window.__antarium.camera.getState()')
+            sel1 = page.evaluate('window.__antarium.state.selectedId')
+            # 第二次旋轉
+            page.set_viewport_size({'width': 414, 'height': 736})
+            time.sleep(0.3)
+            page.set_viewport_size({'width': 736, 'height': 414})
+            time.sleep(0.4)
+            cam2 = page.evaluate('window.__antarium.camera.getState()')
+            sel2 = page.evaluate('window.__antarium.state.selectedId')
+            hd = hud(page)
+            ok = ok and cam1 == cam0 and cam2 == cam0 and sel1 == q['id'] and sel2 == q['id'] and hd['name'] == '試管一號' \
+                and page.evaluate("getComputedStyle(document.querySelector('#rotate')).display") == 'none'
+            notes.append(f"兩次轉回橫向：鏡頭{'不變' if cam2 == cam0 else '改變'}、選取{'保留' if sel2 == q['id'] else '遺失'}、名稱 {hd['name']}")
+            record('P05', '旋轉兩次：直向只顯示提示並擋住觸控；拖曳中旋轉會取消；鏡頭與選取保留', ok,
+                   '直向蓋上提示、觸控無效；轉回橫向後鏡頭與選取不變', '；'.join(notes),
+                   '點選蟻后 → 拖曳到一半改成 414×736 → 放開、點擊 → 改回 736×414 → 再轉一次')
+            page.screenshot(path=str(OUT / 'after_rotate.png'))
+        except Exception as e:
+            record('P05', '旋轉兩次', False, '保留', repr(e) + traceback.format_exc(limit=2), '旋轉')
+
+        # P06 關閉後離線冷啟動
+        try:
+            page.close()
+            cdp_page = ctx.new_page()
+            cdp = ctx.new_cdp_session(cdp_page)
+            cdp.send('ServiceWorker.enable')
+            ctx.set_offline(True)          # 先斷網（Playwright 在沒有分頁時設定斷網會卡住）
+            cdp.send('ServiceWorker.stopAllWorkers')
+            cdp.detach()
+            page = ctx.new_page()
+            cdp_page.close()
+            attach(page, 'offline')
+            page.goto(base)
+            wait_play(page)
+            page.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=10000)
+            hd = hud(page)
+            online = page.evaluate('navigator.onLine')
+            ok = (not online) and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5'
+            record('P06', '關閉頁面、停止背景程式、斷網後重新開啟', ok, '離線載入成功，名稱、族群編號、一后五工相同',
+                   f"navigator.onLine={online}；{hd['name']}／{hd['id']}／{hd['counts']}", '關閉頁面 → 停止 Service Worker → 斷網 → 開啟 /antarium/')
+        except Exception as e:
+            record('P06', '離線冷啟動', False, '離線開啟', repr(e), '斷網重開')
+
+        # P07 匯出（仍離線）
+        backup1 = OUT / 'backup_test1.json'
+        try:
+            page.click('.tool[data-panel="backup"]')
+            with page.expect_download() as dl:
+                page.click('#btnExport')
+            dl.value.save_as(str(backup1))
+            data = json.loads(backup1.read_text(encoding='utf-8'))
+            ok = data['kind'] == 'antarium-backup' and data['save']['colony']['name'] == '試管一號' and data['save']['colonyId'] == colony_id \
+                and dl.value.suggested_filename.endswith('.json')
+            record('P07', '匯出備份（離線狀態）', ok, '下載 .json，內容為試管一號',
+                   f"檔名 {dl.value.suggested_filename}；kind={data['kind']}；名稱 {data['save']['colony']['name']}",
+                   '斷網狀態 → 備份 → 匯出備份（Chrome 不支援分享 .json，自動改用下載）')
+        except Exception as e:
+            record('P07', '匯出備份', False, '下載成功', repr(e), '匯出')
+
+        # P08 改名後匯入舊備份
+        try:
+            rename(page, '改名測試')
+            page.wait_for_function("document.querySelector('#hudName').textContent === '改名測試'")
+            time.sleep(0.3)
+            mid = db_read(page)['rec']['save']['colony']['name']
+            page.click('#panelClose')
+            page.click('.tool[data-panel="backup"]')
+            with page.expect_file_chooser() as fc:
+                page.click('#btnImport')
+            fc.value.set_files(str(backup1))
+            page.wait_for_selector('#importConfirm')
+            summary = page.text_content('#importConfirm')
+            page.click('#importConfirm .btn.primary')
+            page.wait_for_function("document.querySelector('#hudName').textContent === '試管一號'", timeout=8000)
+            time.sleep(0.3)
+            d = db_read(page)
+            hd = hud(page)
+            reasons = [x['reason'] + ':' + x['name'] for x in d['backups']]
+            ok = mid == '改名測試' and '試管一號' in summary and '同一窩' in summary and d['rec']['save']['colony']['name'] == '試管一號' \
+                and hd['colonyId'] == colony_id and any(r == 'before-import:改名測試' for r in reasons)
+            record('P08', '改名後匯入舊備份可還原名稱，還原前自動備份', ok,
+                   '摘要顯示試管一號；還原後名稱回到試管一號、族群編號不變；多一份「匯入前自動備份」',
+                   f'改名後資料庫={mid}；還原後畫面={hd["name"]}、資料庫={d["rec"]["save"]["colony"]["name"]}；本機備份={reasons}',
+                   '改名「改名測試」→ 備份 → 選擇備份檔 → 確認匯入')
+        except Exception as e:
+            record('P08', '改名後匯入舊備份', False, '還原名稱', repr(e) + traceback.format_exc(limit=2), '匯入')
+
+        # P09 損毀匯入檔
+        try:
+            good = backup1.read_text(encoding='utf-8')
+            env_obj = json.loads(good)
+            bad_files = {}
+            bad_files['truncated'] = good[: len(good) // 2]
+            t = json.loads(good); t['save']['colony']['name'] = '偷改'
+            bad_files['tampered'] = json.dumps(t, ensure_ascii=False)
+            bad_files['garbage'] = '這不是備份檔 \x00\x01'
+            two = json.loads(good); two['save']['colony']['ants'][1]['caste'] = 'queen'
+            two['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', two['save']])
+            bad_files['two_queens'] = json.dumps(two, ensure_ascii=False)
+            before = db_read(page)['rec']
+            outcomes = []
+            for k, txt in bad_files.items():
+                f = OUT / f'bad_{k}.json'
+                f.write_text(txt, encoding='utf-8')
+                if page.is_hidden('#panel'):
+                    page.click('.tool[data-panel="backup"]')
+                with page.expect_file_chooser() as fc:
+                    page.click('#btnImport')
+                fc.value.set_files(str(f))
+                page.wait_for_selector('#importError', timeout=5000)
+                msg = page.text_content('#importError')
+                page.click('#modal .btn.primary')
+                outcomes.append(f'{k}:已拒絕')
+            time.sleep(0.3)
+            after = db_read(page)['rec']
+            same = json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
+            ok = same and len(outcomes) == 4 and hud(page)['name'] == '試管一號'
+            record('P09', '損毀或被修改的匯入檔不能破壞現況', ok, '四種壞檔都被拒絕，資料庫內容完全不變',
+                   f'{"、".join(outcomes)}；資料庫{"未改變" if same else "被改變"}；最後一則訊息：{msg[:40]}',
+                   '分別匯入：截斷一半、偷改名稱、亂碼、兩隻蟻后（校驗碼重算）')
+        except Exception as e:
+            record('P09', '損毀匯入檔', False, '拒絕', repr(e) + traceback.format_exc(limit=2), '匯入壞檔')
+
+        # P10 背景補存（以模擬事件觸發）
+        try:
+            r0 = db_read(page)['rec']['save']['revision']
+            page.evaluate("""() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+              document.dispatchEvent(new Event('visibilitychange')); }""")
+            time.sleep(0.6)
+            r1 = db_read(page)['rec']['save']['revision']
+            page.evaluate("""() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+              document.dispatchEvent(new Event('visibilitychange')); }""")
+            record('P10', '切到背景時補存', r1 == r0 + 1, '存檔序號 +1', f'序號 {r0} → {r1}',
+                   '以程式模擬 document.hidden = true 並送出 visibilitychange（不是真的切 App）')
+        except Exception as e:
+            record('P10', '背景補存', False, '序號增加', repr(e), '模擬背景')
+
+        # P11 多視窗衝突
+        try:
+            ctx.set_offline(False)
+            p2 = ctx.new_page()
+            attach(p2, 'tab2')
+            p2.goto(base)
+            wait_play(p2)
+            rename(p2, '視窗乙')
+            p2.wait_for_function("document.querySelector('#hudName').textContent === '視窗乙'")
+            time.sleep(0.3)
+            page.bring_to_front()
+            rename(page, '視窗甲')
+            time.sleep(0.6)
+            title = page.text_content('#modal h3') if page.is_visible('#modal') else ''
+            dbn = db_read(page)['rec']['save']['colony']['name']
+            ok = '其他視窗' in title and dbn == '視窗乙'
+            record('P11', '兩個分頁同時開啟時，舊分頁不會覆蓋新存檔', ok, '舊分頁改為唯讀並提示，資料庫保留較新的「視窗乙」',
+                   f'舊分頁對話框：「{title}」；資料庫名稱 {dbn}', '分頁乙改名 → 未重新整理的分頁甲再改名')
+            rename(p2, '試管一號')
+            p2.wait_for_function("document.querySelector('#hudName').textContent === '試管一號'")
+            p2.close()
+            page.reload(); wait_play(page)
+        except Exception as e:
+            record('P11', '多分頁衝突', False, '不覆蓋', repr(e) + traceback.format_exc(limit=2), '雙分頁')
+
+        # P12 存檔內容損毀 → 復原畫面，不覆蓋
+        try:
+            # 先手動建立一份本機備份（最新的一份），等一下用它還原
+            if page.is_hidden('#panel'):
+                page.click('.tool[data-panel="backup"]')
+            page.click('#btnManualBackup')
+            time.sleep(0.5)
+            page.click('#panelClose')
+            good_rec = db_read(page)['rec']
+            broken = json.loads(json.dumps(good_rec))
+            broken['save']['colony']['ants'] = []
+            broken['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', broken['save']])
+            page.evaluate(JS_WRITE, [DB, broken])
+            page.reload()
+            page.wait_for_selector('#recoveryCard', timeout=8000)
+            time.sleep(1.5)
+            still = db_read(page)
+            unchanged = json.dumps(still['rec'], sort_keys=True) == json.dumps(broken, sort_keys=True)
+            text = page.text_content('#recoveryCard')
+            page.screenshot(path=str(OUT / 'recovery.png'))
+            # 從本機備份還原
+            page.click('#recoveryCard .backup-item .btn')
+            page.click('#modal .btn.primary')
+            wait_play(page)
+            time.sleep(0.3)
+            after = db_read(page)
+            ok = unchanged and '沒有被覆蓋' in text and after['quar'] >= 1 and hud(page)['colonyId'] == colony_id
+            record('P12', '存檔內容損毀時顯示復原入口，不靜默覆蓋', ok,
+                   '出現復原畫面、原資料保持不變；從本機備份還原後，損毀資料移到隔離區',
+                   f"復原畫面出現；1.5 秒後原資料{'未改變' if unchanged else '被改變'}；還原後名稱 {hud(page)['name']}；隔離區 {after['quar']} 筆",
+                   '直接把資料庫內容改成「沒有任何個體」→ 重新整理 → 從本機備份還原')
+        except Exception as e:
+            record('P12', '存檔損毀', False, '復原畫面', repr(e) + traceback.format_exc(limit=2), '寫壞存檔')
+
+        # P13 較新格式的存檔：唯讀、不寫入
+        try:
+            good_rec = db_read(page)['rec']
+            newer = json.loads(json.dumps(good_rec))
+            newer['save']['formatVersion'] = 99
+            newer['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', newer['save']])
+            page.evaluate(JS_WRITE, [DB, newer])
+            page.reload()
+            page.wait_for_selector('#recoveryCard', timeout=8000)
+            time.sleep(1.2)
+            text = page.text_content('#recoveryCard')
+            has_create = page.locator('#recoveryCard .btn.danger').count()
+            still = db_read(page)['rec']
+            unchanged = json.dumps(still, sort_keys=True) == json.dumps(newer, sort_keys=True)
+            ok = '較新' in text and has_create == 0 and unchanged
+            record('P13', '遇到較新版本的存檔時不讀寫、不提供覆蓋', ok, '顯示「來自較新的遊戲版本」，資料不變，沒有「建立新族群」',
+                   f"標題含「較新」={'較新' in text}；新建按鈕 {has_create} 個；資料{'未改變' if unchanged else '被改變'}",
+                   '把存檔格式版本改成 99 → 重新整理')
+            page.evaluate(JS_WRITE, [DB, good_rec])
+            page.reload(); wait_play(page)
+        except Exception as e:
+            record('P13', '較新格式', False, '唯讀', repr(e), '格式 99')
+
+        # P14 測試網址與正式網址分開
+        try:
+            tp = ctx.new_page()
+            attach(tp, 'test-site')
+            tp.goto(origin + '/antarium-test/')
+            tp.wait_for_selector('#btnCreate', timeout=10000)
+            tp.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000)
+            dbs = tp.evaluate("indexedDB.databases ? indexedDB.databases().then(l => l.map(d => d.name)) : []")
+            tp.close()
+            official = db_read(page)['rec']['save']['colony']['name']
+            ok = official == '試管一號'
+            record('P14', '同網域的測試網址 /antarium-test/ 不會讀到或改到正式存檔', ok,
+                   '測試網址顯示「建立新族群」，正式存檔不變', f'測試網址是空白新檔；資料庫清單 {dbs}；正式存檔名稱 {official}',
+                   '同一瀏覽器開啟 /antarium-test/')
+        except Exception as e:
+            record('P14', '測試網址隔離', False, '分開', repr(e), '開測試網址')
+
+        # 準備其他專案的資料
+        root = ctx.new_page()
+        root.goto(origin + '/')
+        root.evaluate("""async () => {
+          const c = await caches.open('resume-cache'); await c.put('/resume.txt', new Response('resume'));
+          await new Promise((res) => { const r = indexedDB.open('resume-db'); r.onupgradeneeded = () => r.result.createObjectStore('s');
+            r.onsuccess = () => { const tx = r.result.transaction('s', 'readwrite'); tx.objectStore('s').put('cv', 'k'); tx.oncomplete = () => { r.result.close(); res(); }; }; });
+          localStorage.setItem('resume-key', 'keep'); }""")
+
+        # P15 更新成功
+        try:
+            deploy(b)
+            page.click('.tool[data-panel="status"]')
+            page.click('#btnCheckUpdate')
+            page.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=20000)
+            page.screenshot(path=str(OUT / 'update_banner.png'))
+            with page.expect_navigation(timeout=20000):
+                page.click('#banners [data-key=update] .btn.primary')
+            page.wait_for_function("window.__antarium && window.__antarium.version === '0.1.1' && !document.querySelector('#hud').hidden", timeout=20000)
+            time.sleep(1.0)
+            hd = hud(page)
+            d = db_read(page)
+            ev = [e['type'] for e in d['rec']['save']['events']]
+            caches_now = page.evaluate('caches.keys()')
+            other = root.evaluate("""async () => ({ cache: await caches.has('resume-cache'), ls: localStorage.getItem('resume-key'),
+              db: await new Promise((res) => { const r = indexedDB.open('resume-db'); r.onsuccess = () => { const q = r.result.transaction('s').objectStore('s').get('k'); q.onsuccess = () => { r.result.close(); res(q.result); }; }; }) })""")
+            reasons = [x['reason'] for x in d['backups']]
+            ok = hd['version'] == '0.1.1' and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5' \
+                and 'update' in ev and 'before-update' in reasons and d['rec']['save']['gameVersion'] == '0.1.1' \
+                and 'antarium-shell::/antarium/::0.1.0' not in caches_now and 'antarium-shell::/antarium/::0.1.1' in caches_now \
+                and 'antarium-shell::/antarium-test/::0.1.0' in caches_now and other == {'cache': True, 'ls': 'keep', 'db': 'cv'}
+            record('P15', '更新 0.1.0 → 0.1.1：先完整下載、提示存檔並重新啟動，族群不變', ok,
+                   '版本 0.1.1；同一窩；更新前自動備份；只刪除本遊戲舊快取；測試網址與其他網站資料保留',
+                   f"版本 {hd['version']}；{hd['name']}／{hd['id']}／{hd['counts']}；事件含 update={'update' in ev}；備份原因 {reasons}；快取 {caches_now}；其他網站資料 {other}",
+                   '伺服器換成 0.1.1 → 狀態 → 檢查更新 → 存檔並重新啟動')
+        except Exception as e:
+            diag = ''
+            try:
+                diag = page.evaluate("""async () => { const reg = await navigator.serviceWorker.getRegistration();
+                  return { banner: document.querySelector('#banners').textContent, inst: !!(reg && reg.installing), wait: !!(reg && reg.waiting),
+                    modal: !document.querySelector('#modal').hidden, panel: document.querySelector('#panelTitle').textContent }; }""")
+            except Exception:
+                pass
+            record('P15', '更新成功', False, '0.1.1', repr(e)[:200] + ' 診斷：' + str(diag), '更新')
+
+        # P16 更新後離線冷啟動
+        try:
+            # 強制停止背景程式的冷啟動已在 P06 驗證；這裡只關閉頁面後斷網重開
+            # （Playwright 在第二次強制停止後切換網路狀態會卡住，屬測試工具限制）
+            ctx.set_offline(True)
+            page.close()
+            page = ctx.new_page(); attach(page, 'offline2')
+            page.goto(base); wait_play(page)
+            hd = hud(page)
+            ok = hd['version'] == '0.1.1' and hd['colonyId'] == colony_id and hd['name'] == '試管一號'
+            record('P16', '更新後斷網冷啟動仍是同一窩', ok, '0.1.1 離線開啟，族群相同', f"版本 {hd['version']}；{hd['name']}／{hd['id']}",
+                   '更新完成 → 斷網 → 關閉頁面 → 重開')
+            ctx.set_offline(False)
+        except Exception as e:
+            record('P16', '更新後離線', False, '開啟', repr(e), '斷網重開')
+
+        # P17 新版本下載失敗
+        try:
+            deploy(c)
+            print('  P17 已部署 0.1.2（缺檔）', flush=True)
+            page.click('.tool[data-panel="status"]')
+            page.click('#btnCheckUpdate')
+            page.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('下載失敗')", timeout=20000)
+            print('  P17 出現下載失敗提示', flush=True)
+            caches_now = page.evaluate('caches.keys()')
+            page.reload(); wait_play(page)
+            hd = hud(page)
+            print('  P17 重新整理完成', hd['version'], flush=True)
+            ctx.set_offline(True)
+            print('  P17 已斷網', flush=True)
+            page.reload(); wait_play(page)
+            hd2 = hud(page)
+            print('  P17 離線重新整理完成', hd2['version'], flush=True)
+            ctx.set_offline(False)
+            ok = hd['version'] == '0.1.1' and hd2['version'] == '0.1.1' and not any('0.1.2' in k for k in caches_now) and hd2['name'] == '試管一號'
+            record('P17', '新版本下載不完整時保留原版本', ok, '顯示下載失敗；仍是 0.1.1，可離線，沒有殘留 0.1.2 快取',
+                   f"重開後版本 {hd['version']}；離線重開版本 {hd2['version']}；快取 {caches_now}",
+                   '伺服器換成缺少一張圖示的 0.1.2 → 檢查更新')
+        except Exception as e:
+            record('P17', '更新失敗保留原版', False, '保留', repr(e) + traceback.format_exc(limit=2), '更新失敗')
+
+        # P18 不同橫向尺寸版面
+        try:
+            notes = []
+            ok = True
+            for (w, h) in [(736, 414), (667, 375), (736, 340), (568, 320)]:
+                page.set_viewport_size({'width': w, 'height': h})
+                time.sleep(0.35)
+                if not page.is_hidden('#panel'):
+                    page.click('#panelClose')
+                m = page.evaluate("""() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+                  const tools = [...document.querySelectorAll('#toolbar .tool, #colonyChip, #offlineChip, #panelClose')].filter(e => e.offsetParent)
+                     .map(e => { const b = e.getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; });
+                  const hud = r('#hud'), st = r('.status-bar'), tb = r('#toolbar');
+                  const overlap = !(hud.right <= st.left || st.right <= hud.left || hud.bottom <= st.top || st.bottom <= hud.top);
+                  const s = window.__antarium.state.save; const cam = window.__antarium.camera;
+                  const tube = [cam.worldToScreen(150, 52), cam.worldToScreen(340, 52)];
+                  return { minTap: Math.min(...tools.map(t => Math.min(t[0], t[1]))), overlap, tbBottom: tb.bottom, vh: innerHeight, vw: innerWidth,
+                    tubeIn: tube[0][0] >= 0 && tube[1][0] <= innerWidth, tubeY: tube[0][1] }; }""")
+                page.screenshot(path=str(OUT / f'layout_{w}x{h}.png'))
+                page.click('.tool[data-panel="backup"]')
+                time.sleep(0.2)
+                pm = page.evaluate("""() => { const p = document.querySelector('#panelBody'); return { scroll: p.scrollHeight > p.clientHeight ? 'scroll' : 'fit', w: Math.round(document.querySelector('#panel').getBoundingClientRect().width) }; }""")
+                page.screenshot(path=str(OUT / f'panel_{w}x{h}.png'))
+                page.click('#panelClose')
+                good = m['minTap'] >= 44 and not m['overlap'] and m['tbBottom'] <= m['vh'] and m['tubeIn']
+                ok = ok and good
+                notes.append(f"{w}×{h}：最小熱區 {m['minTap']}px、資訊重疊 {m['overlap']}、整支試管在畫面內 {m['tubeIn']}、面板 {pm['w']}px（{pm['scroll']}）")
+            page.set_viewport_size({'width': 736, 'height': 414})
+            record('P18', '四種橫向尺寸的版面與 44px 熱區', ok, '按鈕熱區 ≥ 44px、左上與右上資訊不重疊、試管完整顯示、面板可捲動',
+                   '；'.join(notes), '依序設定 736×414、667×375、736×340、568×320 並開關面板')
+        except Exception as e:
+            record('P18', '版面', False, '正常', repr(e) + traceback.format_exc(limit=2), '改尺寸')
+
+        # P19 自我測試頁
+        try:
+            tp = ctx.new_page(); attach(tp, 'selftest')
+            tp.goto(base + 'tests/index.html')
+            tp.wait_for_function("document.body.dataset.done === '1'", timeout=20000)
+            ps, tot = tp.evaluate('[document.body.dataset.pass, document.body.dataset.total]')
+            fails = tp.evaluate("[...document.querySelectorAll('tr')].filter(r => r.querySelector('.fail')).map(r => r.textContent)")
+            tp.screenshot(path=str(OUT / 'selftest.png'), full_page=True)
+            tp.close()
+            official = db_read(page)['rec']['save']['colony']['name']
+            record('P19', '自我測試頁全部通過，且不動正式存檔', ps == tot and official == '試管一號', '全部通過',
+                   f'{ps}/{tot} 通過；失敗 {fails}；正式存檔名稱 {official}', '開啟 /antarium/tests/')
+        except Exception as e:
+            record('P19', '自我測試頁', False, '全部通過', repr(e), '開測試頁')
+
+        # P20 定期存檔
+        try:
+            r0 = db_read(page)['rec']['save']['revision']
+            page.mouse.move(400, 250); page.mouse.down(); page.mouse.move(460, 260, steps=5); page.mouse.up()
+            time.sleep(66)
+            r1 = db_read(page)['rec']['save']['revision']
+            record('P20', '定期存檔（每 60 秒，有變更才寫入）', r1 > r0, '拖曳鏡頭後 60 秒內自動存檔', f'序號 {r0} → {r1}', '拖曳鏡頭 → 等 66 秒')
+        except Exception as e:
+            record('P20', '定期存檔', False, '自動存檔', repr(e), '等待')
+
+        ctx.close()
+
+        # P21 觸控手勢（Chrome 觸控模擬）
+        try:
+            tctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2, has_touch=True)
+            tpg = tctx.new_page(); attach(tpg, 'touch')
+            tpg.goto(base)
+            tpg.wait_for_selector('#btnCreate', timeout=15000)
+            tpg.tap('#btnCreate'); tpg.fill('#nameInput', '觸控測試'); tpg.tap('#modal .btn.primary')
+            wait_play(tpg)
+            # 此時伺服器上是缺檔的 0.1.2：新安裝不應宣稱「已可離線遊玩」
+            try:
+                tpg.wait_for_function("['error', 'incomplete'].includes(document.querySelector('#offlineChip').dataset.state)", timeout=15000)
+            except Exception:
+                pass
+            st = tpg.evaluate("[document.querySelector('#offlineChip').dataset.state, document.querySelector('#offlineChip').textContent]")
+            record('P22', '網站檔案不完整時，新安裝不會宣稱「已可離線遊玩」', st[0] in ('error', 'incomplete'),
+                   '狀態顯示失敗或不完整，不顯示「已可離線遊玩」', f'狀態 {st[0]}，畫面文字「{st[1]}」',
+                   '伺服器上是缺少一張圖示的 0.1.2 → 用全新的瀏覽器設定檔首次開啟')
+            time.sleep(0.3)
+            cdp = tctx.new_cdp_session(tpg)
+
+            def touch(kind, pts):
+                cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y, 'id': i} for i, (x, y) in enumerate(pts)]})
+            ants0 = tpg.evaluate('JSON.stringify(window.__antarium.state.save.colony.ants)')
+            q = tpg.evaluate("""() => { const s = window.__antarium.state.save; const a = s.colony.ants.find(a => a.caste === 'worker');
+              const [x, y] = window.__antarium.camera.worldToScreen(a.x, a.y); return { id: a.id, x, y }; }""")
+            touch('touchStart', [(q['x'], q['y'])]); touch('touchEnd', [])
+            time.sleep(0.2)
+            sel = tpg.evaluate('window.__antarium.state.selectedId')
+            card = tpg.text_content('#selCard')
+            c0 = tpg.evaluate('window.__antarium.camera.getState()')
+            touch('touchStart', [(300, 250)])
+            for i in range(1, 9):
+                touch('touchMove', [(300 + i * 12, 250 + i * 3)])
+            touch('touchEnd', [])
+            time.sleep(0.2)
+            c1 = tpg.evaluate('window.__antarium.camera.getState()')
+            sel_after_drag = tpg.evaluate('window.__antarium.state.selectedId')
+            touch('touchStart', [(330, 220), (430, 220)])
+            for i in range(1, 9):
+                touch('touchMove', [(330 - i * 10, 220), (430 + i * 10, 220)])
+            touch('touchEnd', [])
+            time.sleep(0.2)
+            c2 = tpg.evaluate('window.__antarium.camera.getState()')
+            ants1 = tpg.evaluate('JSON.stringify(window.__antarium.state.save.colony.ants)')
+            tpg.screenshot(path=str(OUT / 'touch_zoom.png'))
+            ok = sel == q['id'] and '工蟻' in card and c1['cx'] < c0['cx'] and c1['z'] == c0['z'] and sel_after_drag == q['id'] \
+                and c2['z'] > c1['z'] * 1.5 and ants0 == ants1
+            record('P21', '觸控：輕點選取、單指拖曳、雙指縮放；縮放不改變遊戲座標', ok,
+                   '點到工蟻會選取；拖曳移動鏡頭但不改選取；雙指拉開放大；個體座標完全不變',
+                   f"選取 {'成功' if sel == q['id'] else '失敗'}（{card.strip()[:12]}）；拖曳後 cx {c0['cx']}→{c1['cx']}；縮放 z {c1['z']}→{c2['z']}；個體座標{'不變' if ants0 == ants1 else '改變'}",
+                   'Chrome 觸控模擬：點工蟻 → 單指右移 → 雙指拉開')
+            tctx.close()
+        except Exception as e:
+            record('P21', '觸控手勢', False, '正常', repr(e) + traceback.format_exc(limit=2), '觸控')
+
+        browser.close()
+    httpd.shutdown()
+
+
+try:
+    run()
+finally:
+    (OUT / 'results.json').write_text(json.dumps({'results': results, 'page_errors': page_errors}, ensure_ascii=False, indent=2), encoding='utf-8')
+    shutil.rmtree(WORK, ignore_errors=True)
+    passed = sum(1 for r in results if r['status'] == '已通過')
+    print(f'\n{passed}/{len(results)} 已通過；頁面錯誤 {len(page_errors)} 筆')
+    for e in page_errors[:30]:
+        print('  ', e)

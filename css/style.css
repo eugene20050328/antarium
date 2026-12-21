@@ -1,0 +1,374 @@
+/* 蟻境 Antarium — 橫向觸控介面 */
+:root {
+  --bg: #1b1712;
+  --ink: #f3ead9;
+  --muted: #b9aa92;
+  --accent: #d8a85a;
+  --accent-ink: #1f160b;
+  --ok: #7fc98a;
+  --warn: #f0c060;
+  --bad: #ff8a7a;
+  --glass: rgba(24, 19, 14, 0.78);
+  --line: rgba(255, 235, 200, 0.16);
+  --tap: 44px;
+  --sl: env(safe-area-inset-left, 0px);
+  --sr: env(safe-area-inset-right, 0px);
+  --st: env(safe-area-inset-top, 0px);
+  --sb: env(safe-area-inset-bottom, 0px);
+  --font: -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.45;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body { position: fixed; inset: 0; }
+
+#app { position: fixed; inset: 0; overflow: hidden; }
+
+#stage {
+  position: absolute; left: 0; top: 0;
+  display: block;
+  touch-action: none;
+}
+
+[hidden] { display: none !important; }
+
+button {
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+input, textarea {
+  font: inherit;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--line);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* ---------- 左上族群資訊 ---------- */
+.hud {
+  position: absolute;
+  left: calc(8px + var(--sl));
+  top: calc(8px + var(--st));
+  z-index: 10;
+  max-width: 46vw;
+}
+.colony-chip {
+  display: flex; flex-direction: column; align-items: flex-start;
+  min-height: var(--tap);
+  padding: 6px 12px;
+  text-align: left;
+}
+.colony-name { font-weight: 700; font-size: 16px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.colony-meta { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.colony-save { font-size: 12px; color: var(--ok); white-space: nowrap; }
+.colony-save.bad { color: var(--bad); font-weight: 700; }
+.colony-save.warn { color: var(--warn); }
+
+/* ---------- 右上狀態 ---------- */
+.status-bar {
+  position: absolute;
+  right: calc(8px + var(--sr));
+  top: calc(8px + var(--st));
+  z-index: 27; /* 在歡迎／復原畫面上也看得到離線狀態 */
+  display: flex; gap: 6px; align-items: flex-start;
+  max-width: 50vw;
+  flex-wrap: wrap; justify-content: flex-end;
+}
+.chip {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  display: inline-flex; align-items: center;
+}
+button.chip { min-height: var(--tap); }
+.chip.ok { color: var(--ok); }
+.chip.warn { color: var(--warn); }
+.chip.bad { color: var(--bad); }
+.chip.mode { color: var(--muted); }
+.chip.mode.preview { color: var(--warn); }
+
+/* ---------- 橫幅 ---------- */
+.banners {
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  top: calc(84px + var(--st)); /* 在左上族群資訊與右上狀態列下方，不遮住它們 */
+  z-index: 30;
+  display: flex; flex-direction: column; gap: 6px;
+  width: min(460px, 48vw);
+}
+body.panel-open .banners {
+  left: calc(8px + var(--sl));
+  transform: none;
+  width: calc(100% - min(380px, 52vw) - 16px);
+}
+.banner {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px;
+  font-size: 13px;
+  border-radius: 12px;
+  background: rgba(30, 24, 18, 0.94);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4);
+}
+.banner.bad { border-color: rgba(255, 138, 122, 0.6); }
+.banner.warn { border-color: rgba(240, 192, 96, 0.6); }
+.banner.info { border-color: rgba(216, 168, 90, 0.6); }
+.banner .msg { flex: 1 1 180px; }
+.banner .acts { display: flex; gap: 6px; }
+
+/* ---------- 下方工具列 ---------- */
+.toolbar {
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  bottom: calc(8px + var(--sb));
+  z-index: 10;
+  display: flex; gap: 2px;
+  padding: 4px;
+  border-radius: 16px;
+}
+.tool {
+  min-width: 56px; min-height: var(--tap);
+  padding: 4px 8px;
+  border: 0; border-radius: 12px;
+  background: transparent;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-size: 12px; line-height: 1.15;
+  color: var(--ink);
+}
+.tool .ic { font-size: 17px; line-height: 1.1; }
+.tool:active, .tool.on { background: rgba(216, 168, 90, 0.22); }
+.expand-btn {
+  position: absolute;
+  right: calc(8px + var(--sr));
+  bottom: calc(8px + var(--sb));
+  z-index: 10;
+  width: var(--tap); height: var(--tap);
+  font-size: 20px;
+}
+
+/* ---------- 選取資訊 ---------- */
+.sel-card {
+  position: absolute;
+  left: calc(8px + var(--sl));
+  bottom: calc(70px + var(--sb)); /* 在工具列上方 */
+  z-index: 10;
+  padding: 8px 12px;
+  font-size: 13px;
+  max-width: 34vw;
+}
+.sel-card b { font-size: 15px; }
+.sel-card .muted { font-size: 12px; }
+
+/* ---------- 側邊面板 ---------- */
+.panel {
+  position: absolute;
+  top: 0; right: 0; bottom: 0;
+  width: min(380px, 52vw);
+  z-index: 28; /* 蓋在右上狀態列之上，避免關閉鈕被擋住 */
+  display: flex; flex-direction: column;
+  background: rgba(22, 18, 13, 0.97);
+  border-left: 1px solid var(--line);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+  padding-right: var(--sr);
+}
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 6px 4px 14px;
+  border-bottom: 1px solid var(--line);
+  min-height: 52px;
+}
+.panel-head h2 { margin: 0; font-size: 17px; }
+.panel-body {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 10px 14px calc(16px + var(--sb));
+  -webkit-user-select: text; user-select: text;
+}
+.panel-body h3 { font-size: 14px; color: var(--accent); margin: 14px 0 6px; }
+.panel-body h3:first-child { margin-top: 2px; }
+.icon-btn {
+  width: var(--tap); height: var(--tap);
+  border: 0; border-radius: 10px;
+  background: transparent;
+  font-size: 18px;
+}
+.icon-btn:active { background: rgba(255, 255, 255, 0.08); }
+
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: 13.5px; }
+dl.kv dt { color: var(--muted); white-space: nowrap; }
+dl.kv dd { margin: 0; word-break: break-all; }
+
+.btn {
+  min-height: var(--tap);
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 240, 210, 0.08);
+  font-size: 14.5px;
+}
+.btn:active { background: rgba(255, 240, 210, 0.16); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+.btn.danger { color: var(--bad); border-color: rgba(255, 138, 122, 0.45); }
+.btn.small { min-height: 36px; padding: 4px 10px; font-size: 13px; }
+.btn:disabled { opacity: 0.45; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.btn-col { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+
+.muted { color: var(--muted); }
+.small { font-size: 12.5px; }
+.ok-text { color: var(--ok); }
+.bad-text { color: var(--bad); }
+.warn-text { color: var(--warn); }
+.note {
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(240, 192, 96, 0.1);
+  border: 1px solid rgba(240, 192, 96, 0.3);
+  margin: 8px 0;
+}
+.note.bad { background: rgba(255, 138, 122, 0.1); border-color: rgba(255, 138, 122, 0.35); }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.list li:last-child { border-bottom: 0; }
+.backup-item { display: flex; gap: 8px; align-items: center; }
+.backup-item .info { flex: 1; min-width: 0; }
+.events li { padding: 4px 0; }
+.events time { color: var(--muted); font-size: 12px; margin-right: 6px; }
+
+/* ---------- 全畫面（歡迎、復原、讀取） ---------- */
+.screen {
+  position: absolute; inset: 0;
+  z-index: 25;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(58px + var(--st)) calc(12px + var(--sr)) calc(10px + var(--sb)) calc(12px + var(--sl));
+  background:
+    radial-gradient(ellipse at 50% 40%, rgba(216, 168, 90, 0.18), transparent 60%),
+    linear-gradient(#241d16, #120f0b);
+  overflow-y: auto;
+}
+.screen-card {
+  width: min(620px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 18px;
+  text-align: left;
+}
+.screen-card .title { margin: 0 0 2px; font-size: 26px; letter-spacing: 2px; }
+.screen-card .title small { font-size: 14px; color: var(--muted); letter-spacing: 1px; font-weight: 400; }
+.screen-card p { margin: 6px 0; }
+.screen-cols { display: flex; gap: 16px; align-items: flex-start; }
+.screen-cols > * { flex: 1; min-width: 0; }
+
+/* ---------- 對話框（放在上方，避開鍵盤） ---------- */
+.modal-wrap {
+  position: absolute; inset: 0;
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: calc(10px + var(--st)) 12px 10px;
+  overflow-y: auto;
+}
+.modal {
+  width: min(520px, 100%);
+  background: #221b14;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  padding: 12px 16px;
+}
+.modal h3 { margin: 0 0 6px; font-size: 17px; }
+.modal .body { font-size: 14px; -webkit-user-select: text; user-select: text; }
+.modal .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.field {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #15110c;
+  color: var(--ink);
+  font-size: 16px; /* 16px 以上避免 iOS 自動放大 */
+}
+.field-err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 4px; }
+textarea.field { min-height: 120px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+
+/* ---------- 提示 ---------- */
+.toast {
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  bottom: calc(66px + var(--sb));
+  z-index: 50;
+  padding: 8px 14px;
+  border-radius: 20px;
+  background: rgba(20, 16, 12, 0.92);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  pointer-events: none;
+  max-width: 80vw;
+  text-align: center;
+}
+
+/* ---------- 直向提示：蓋住全部並攔截觸控 ---------- */
+.rotate-overlay {
+  position: fixed; inset: 0;
+  z-index: 1000;
+  display: none;
+  flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  padding: 24px;
+  background: #15110d;
+  color: var(--ink);
+  text-align: center;
+  font-size: 18px;
+  touch-action: none;
+}
+.rotate-overlay p { max-width: 16em; margin: 0; line-height: 1.6; }
+@media (orientation: portrait) {
+  .rotate-overlay { display: flex; }
+}
+body.portrait .rotate-overlay { display: flex; }
+
+.noscript { padding: 20px; }
+
+/* 很矮的橫向視窗 */
+@media (max-height: 360px) {
+  .tool { min-width: 50px; font-size: 11px; }
+  .tool .ic { font-size: 15px; }
+  .colony-chip { padding: 4px 10px; }
+  .colony-name { font-size: 15px; }
+  .screen-card .title { font-size: 22px; }
+  .banners { top: calc(76px + var(--st)); }
+  .sel-card { bottom: calc(62px + var(--sb)); }
+}
