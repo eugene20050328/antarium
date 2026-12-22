@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 export const FORMAT_VERSION = 1;          // 存檔格式版本；結構改變才調升
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';

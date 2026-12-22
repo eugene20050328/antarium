@@ -135,7 +135,7 @@ def run():
     (SRV / 'index.html').write_text('<!DOCTYPE html><meta charset="utf-8"><title>履歷</title><p>這是同網域的其他網站</p>', encoding='utf-8')
     a = make_build('0.1.0')
     b = make_build('0.1.1')
-    c = make_build('0.1.2', drop='icons/icon-512.png')
+    c = make_build('0.1.2', drop='icons/icon-v2-512.png')
     deploy(a)
     deploy(a, 'antarium-test')
     httpd, port = start(SRV)

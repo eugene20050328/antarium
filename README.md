@@ -1,4 +1,4 @@
-# 蟻境 Antarium — 第 2 天版本（0.2.0）
+# 蟻境 Antarium — 第 2 天版本（0.2.1）
 
 第 2 天的目標：**螞蟻能沿正確的路徑行動**。第 1 天的功能（存檔、離線、備份、更新、直向提示）全部保留，存檔格式不變。
 
@@ -34,7 +34,7 @@ js/render.js           Canvas 繪圖
 js/pwa.js              離線狀態與版本更新
 js/ui.js               對話框、面板、提示
 js/main.js             遊戲流程
-icons/                 主畫面圖示
+icons/                 主畫面圖示（0.2.1 起改用製作人選定的圖片）
 tests/                 自我測試頁（使用獨立的測試資料庫）與導航測試場 nav.html
 dev/                   開發與測試工具（上傳也無妨，遊戲不會用到）
 README.md／CHANGELOG.md／TESTS.md
@@ -82,6 +82,17 @@ README.md／CHANGELOG.md／TESTS.md
 - 不要用「設定 → Safari → 清除瀏覽記錄和網站資料」來修問題，那會把存檔一起刪掉。
 
 ---
+
+## 更換主畫面圖示（0.2.1）
+
+iPhone 不會自動更新已經加到主畫面的圖示，要重新加入一次。只刪圖示不會刪掉存檔，但保險起見先匯出備份。
+
+1. 筆電上傳 0.2.1，等 GitHub 的 Actions 出現綠色勾勾。
+2. 手機從主畫面舊圖示開啟蟻境 → 出現更新提示就按「存檔並重新啟動」→「狀態」確認 **0.2.1** →「備份」→「匯出備份」存到「檔案」。
+3. 用 **Safari** 開 `eugene20050328.github.io/antarium/` → 若出現更新提示也按「存檔並重新啟動」→ 歡迎畫面左下角要顯示 **版本 0.2.1**。
+4. 長按主畫面上的舊「蟻境」圖示 →「移除 App」→「從主畫面移除」。
+5. 回到 Safari 剛才那一頁 → 分享 →「加入主畫面」→ 預覽應該是新圖示 →「新增」。
+6. 從新圖示開啟，確認仍是「試管一號」與 #C76C58B6。若變成「建立新族群」，**不要建立**，改按「匯入備份檔」選第 2 步的檔案。
 
 ## 四、第 2 天驗收步驟（iPhone 8 Plus）
 
@@ -144,7 +155,7 @@ README.md／CHANGELOG.md／TESTS.md
 
 - `python3 dev/check_build.py`：發布前檢查版本號一致、核心資源齊全、沒有絕對路徑
 - `python3 dev/run_tests.py`：電腦預覽自動測試（約 9 分鐘），結果寫到 `dev/test-output/`。設定環境變數 `ANTARIUM_OLD_BUILD=舊版資料夾` 可加測「從舊版升級」
-- `python3 dev/make_icons.py`：重新產生圖示
+- `python3 dev/make_icons_from_image.py`：從 `dev/icon-source.png` 裁切出圖示（預設裁切框是選定的 C 版本）
 
 **發布新版時**：`js/config.js` 的 `APP_VERSION` 與 `sw.js` 的 `VERSION` 要一起改；新增的 JS 檔要加進 `sw.js` 的 `CORE` 清單。
 
