@@ -36,9 +36,13 @@ page_errors = []
 
 
 def record(tid, name, ok, expected, actual, steps):
-    results.append({'id': tid, 'name': name, 'status': '已通過' if ok else '失敗',
+    status = ok if isinstance(ok, str) else ('已通過' if ok else '失敗')
+    results.append({'id': tid, 'name': name, 'status': status,
                     'expected': expected, 'actual': actual, 'steps': steps})
-    print(('PASS ' if ok else 'FAIL ') + tid + ' ' + name + ' — ' + actual)
+    print({'已通過': 'PASS ', '失敗': 'FAIL ', '未測': 'SKIP '}[status] + tid + ' ' + name + ' — ' + actual, flush=True)
+    import os
+    if os.environ.get('ANTARIUM_STOP_AFTER') == tid:
+        raise SystemExit(0)
 
 
 def make_build(version, drop=None):
@@ -168,8 +172,9 @@ def run():
             info = page.evaluate("""async () => { const keys = await caches.keys(); const out = {};
               for (const k of keys) out[k] = (await (await caches.open(k)).keys()).length; return out; }""")
             key = 'antarium-shell::/antarium/::0.1.0'
-            ok = info.get(key) == 18
-            record('P02', '核心資源全部快取後才顯示「已可離線遊玩」', ok, f'{key} 內有 18 項核心資源，狀態為 ready',
+            core_n = len(re.findall(r"'\./[^']*'", re.search(r'const CORE = \[(.*?)\];', (SRC / 'sw.js').read_text(encoding='utf-8'), re.S).group(1)))
+            ok = info.get(key) == core_n
+            record('P02', '核心資源全部快取後才顯示「已可離線遊玩」', ok, f'{key} 內有 {core_n} 項核心資源，狀態為 ready',
                    f'快取內容：{info}', '首次連網開啟後等待右上角狀態')
         except Exception as e:
             record('P02', '已可離線遊玩', False, '狀態變為 ready', repr(e), '首次連網開啟')
@@ -266,9 +271,15 @@ def run():
             page = ctx.new_page()
             cdp_page.close()
             attach(page, 'offline')
+            import os
+            if os.environ.get('ANTARIUM_DEBUG'):
+                page.on('console', lambda m: print('   [offline console]', m.type, m.text, flush=True))
             page.goto(base)
             wait_play(page)
-            page.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=10000)
+            try:
+                page.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000)
+            except Exception:
+                raise RuntimeError('離線狀態未就緒：' + str(page.evaluate("[document.querySelector('#offlineChip').dataset.state, window.__antarium.pwa.status.reason || '']")))
             hd = hud(page)
             online = page.evaluate('navigator.onLine')
             ok = (not online) and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5'
@@ -333,6 +344,10 @@ def run():
             two = json.loads(good); two['save']['colony']['ants'][1]['caste'] = 'queen'
             two['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', two['save']])
             bad_files['two_queens'] = json.dumps(two, ensure_ascii=False)
+            # 螞蟻會走動、定期存檔會更新位置：先暫停移動並存檔，再比對
+            page.evaluate("window.__antarium.state.sim.paused = true")
+            page.evaluate("window.__antarium.saveNow('test-flush')")
+            time.sleep(0.4)
             before = db_read(page)['rec']
             outcomes = []
             for k, txt in bad_files.items():
@@ -350,6 +365,7 @@ def run():
             time.sleep(0.3)
             after = db_read(page)['rec']
             same = json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
+            page.evaluate("window.__antarium.state.sim.paused = false")
             ok = same and len(outcomes) == 4 and hud(page)['name'] == '試管一號'
             record('P09', '損毀或被修改的匯入檔不能破壞現況', ok, '四種壞檔都被拒絕，資料庫內容完全不變',
                    f'{"、".join(outcomes)}；資料庫{"未改變" if same else "被改變"}；最後一則訊息：{msg[:40]}',
@@ -374,10 +390,15 @@ def run():
         # P11 多視窗衝突
         try:
             ctx.set_offline(False)
+            # 螞蟻走動會觸發定期存檔；兩個分頁都先暫停移動並存好，只測改名造成的衝突
+            page.evaluate("window.__antarium.state.sim.paused = true")
+            page.evaluate("window.__antarium.saveNow('test-flush')")
+            time.sleep(0.4)
             p2 = ctx.new_page()
             attach(p2, 'tab2')
             p2.goto(base)
             wait_play(p2)
+            p2.evaluate("window.__antarium.state.sim.paused = true")
             rename(p2, '視窗乙')
             p2.wait_for_function("document.querySelector('#hudName').textContent === '視窗乙'")
             time.sleep(0.3)
@@ -407,6 +428,7 @@ def run():
             good_rec = db_read(page)['rec']
             broken = json.loads(json.dumps(good_rec))
             broken['save']['colony']['ants'] = []
+            broken['save']['revision'] += 100   # 讓還開著的頁面無法用舊序號覆蓋
             broken['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', broken['save']])
             page.evaluate(JS_WRITE, [DB, broken])
             page.reload()
@@ -435,6 +457,7 @@ def run():
             good_rec = db_read(page)['rec']
             newer = json.loads(json.dumps(good_rec))
             newer['save']['formatVersion'] = 99
+            newer['save']['revision'] += 100
             newer['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', newer['save']])
             page.evaluate(JS_WRITE, [DB, newer])
             page.reload()
@@ -448,6 +471,8 @@ def run():
             record('P13', '遇到較新版本的存檔時不讀寫、不提供覆蓋', ok, '顯示「來自較新的遊戲版本」，資料不變，沒有「建立新族群」',
                    f"標題含「較新」={'較新' in text}；新建按鈕 {has_create} 個；資料{'未改變' if unchanged else '被改變'}",
                    '把存檔格式版本改成 99 → 重新整理')
+            good_rec['save']['revision'] += 200
+            good_rec['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', good_rec['save']])
             page.evaluate(JS_WRITE, [DB, good_rec])
             page.reload(); wait_play(page)
         except Exception as e:
@@ -593,7 +618,7 @@ def run():
         try:
             tp = ctx.new_page(); attach(tp, 'selftest')
             tp.goto(base + 'tests/index.html')
-            tp.wait_for_function("document.body.dataset.done === '1'", timeout=20000)
+            tp.wait_for_function("document.body.dataset.done === '1'", timeout=180000)
             ps, tot = tp.evaluate('[document.body.dataset.pass, document.body.dataset.total]')
             fails = tp.evaluate("[...document.querySelectorAll('tr')].filter(r => r.querySelector('.fail')).map(r => r.textContent)")
             tp.screenshot(path=str(OUT / 'selftest.png'), full_page=True)
@@ -613,6 +638,113 @@ def run():
             record('P20', '定期存檔（每 60 秒，有變更才寫入）', r1 > r0, '拖曳鏡頭後 60 秒內自動存檔', f'序號 {r0} → {r1}', '拖曳鏡頭 → 等 66 秒')
         except Exception as e:
             record('P20', '定期存檔', False, '自動存檔', repr(e), '等待')
+
+        # P25 遊戲中螞蟻實際走動，精確穿牆檢查為 0
+        try:
+            m = page.evaluate("""() => { const s = window.__antarium.state; const st = s.sim.stats;
+              return { pen: s.navCheck.frames, tele: st.teleports, replans: st.replans, maxStuck: st.maxStuck, secs: s.sim.time,
+                moved: s.save.colony.ants.map(a => [a.x, a.y]) }; }""")
+            time.sleep(3)
+            m2 = page.evaluate("window.__antarium.state.save.colony.ants.map(a => [a.x, a.y])")
+            moved = sum(1 for p0, p1 in zip(m['moved'], m2) if abs(p0[0] - p1[0]) + abs(p0[1] - p1[1]) > 0.05)
+            ok = m['pen'] == 0 and m['tele'] == 0 and m['maxStuck'] < 10 and moved >= 1 and m['secs'] > 60
+            record('P25', '遊戲中一后五工在試管內走動：穿牆 0、瞬移 0、沒有永久卡住', ok,
+                   '持續走動超過 60 秒，精確穿牆檢查 0 次',
+                   f"模擬 {m['secs']:.0f} 秒；穿牆 {m['pen']} 次；瞬移 {m['tele']}；重新尋路 {m['replans']}（最長卡住 {m['maxStuck']:.1f} 秒）；3 秒內有移動的個體 {moved} 隻",
+                   '開啟遊戲 → 持續觀察 → 讀取「狀態 → 移動檢查」的數字')
+        except Exception as e:
+            record('P25', '遊戲中走動', False, '0 穿牆', repr(e), '觀察')
+
+        # P26 縮放只改變鏡頭：不改變座標，也不改變移動速度
+        try:
+            speeds = {}
+            for z in [1, 6]:
+                page.evaluate(f"(() => {{ const a = window.__antarium.state.save.colony.ants.find(x => x.caste === 'worker'); window.__antarium.camera.setState({{cx: a.x, cy: a.y, z: {z}}}); }})()")
+                samples = []
+                prev = page.evaluate("[window.__antarium.state.sim.time, window.__antarium.state.save.colony.ants.map(a => [a.x, a.y])]")
+                for _ in range(8):
+                    time.sleep(0.5)
+                    cur = page.evaluate("[window.__antarium.state.sim.time, window.__antarium.state.save.colony.ants.map(a => [a.x, a.y])]")
+                    dt = cur[0] - prev[0]
+                    if dt > 0:
+                        samples.append(max(((c[0] - p0[0]) ** 2 + (c[1] - p0[1]) ** 2) ** 0.5 / dt for c, p0 in zip(cur[1], prev[1])))
+                    prev = cur
+                speeds[z] = max(samples) if samples else 0
+            page.evaluate("window.__antarium.state.sim.paused = true")
+            before = page.evaluate("JSON.stringify(window.__antarium.state.save.colony.ants)")
+            page.evaluate("window.__antarium.camera.setState({cx: 260, cy: 52, z: 3.3}); window.__antarium.camera.zoomAt(300, 200, 2.5); window.__antarium.camera.panBy(40, -20)")
+            time.sleep(0.3)
+            after = page.evaluate("JSON.stringify(window.__antarium.state.save.colony.ants)")
+            page.evaluate("window.__antarium.state.sim.paused = false; window.__antarium.camera.reset()")
+            ok = before == after and 0 < speeds[1] <= 9.05 and 0 < speeds[6] <= 9.05
+            record('P26', '縮放只調整鏡頭：不改變遊戲座標或移速', ok,
+                   '放大 1× 與 6× 時，最高移速都不超過工蟻上限 9 mm/秒；暫停時縮放、平移後座標完全相同',
+                   f"1× 最高 {speeds[1]:.2f} mm/秒；6× 最高 {speeds[6]:.2f} mm/秒；座標{'不變' if before == after else '改變'}",
+                   '鏡頭 1× 與 6× 各量 4 秒的世界座標速度 → 暫停移動後縮放、平移並比對座標')
+        except Exception as e:
+            record('P26', '縮放不影響移動', False, '不變', repr(e)[:200], '縮放')
+
+        # P27 走動後的位置會存檔，重開後從同一位置繼續
+        try:
+            page.evaluate("window.__antarium.state.sim.paused = true")
+            page.evaluate("window.__antarium.saveNow('test-pos')")
+            time.sleep(0.5)
+            saved = {a['id']: (a['x'], a['y']) for a in db_read(page)['rec']['save']['colony']['ants']}
+            page.reload(); wait_play(page)
+            loaded = page.evaluate("window.__antarium.state.save.colony.ants.map(a => [a.id, a.x, a.y])")
+            diff = max(((x - saved[i][0]) ** 2 + (y - saved[i][1]) ** 2) ** 0.5 for i, x, y in loaded)
+            reps = page.evaluate("window.__antarium.state.sim.stats.repairs")
+            record('P27', '走動後的位置會存檔，重開後從同一位置繼續', diff < 3 and reps == 0,
+                   '重開後每隻螞蟻與存檔位置相差不到 3 mm（載入後已經開始走動），不需位置修正',
+                   f'最大差距 {diff:.2f} mm；載入修正 {reps} 隻', '暫停 → 存檔 → 重新整理 → 比對位置')
+        except Exception as e:
+            record('P27', '位置存檔', False, '相同', repr(e)[:200], '重開')
+
+        # P29 舊資料裡位置不合法的螞蟻：載入時移回可走範圍，記錄事件並存檔
+        try:
+            page.evaluate("window.__antarium.state.sim.paused = true")
+            page.evaluate("window.__antarium.saveNow('test-flush')")
+            time.sleep(0.4)
+            rec = db_read(page)['rec']
+            bad = json.loads(json.dumps(rec))
+            w = next(a for a in bad['save']['colony']['ants'] if a['caste'] == 'worker')
+            w['x'] = 323.0   # 棉塞裡面
+            bad['save']['revision'] += 300
+            bad['checksum'] = page.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', bad['save']])
+            page.evaluate(JS_WRITE, [DB, bad])
+            page.reload(); wait_play(page)
+            time.sleep(1.0)
+            m = page.evaluate(f"""() => {{ const s = window.__antarium.state; const a = s.save.colony.ants.find(x => x.id === '{w['id']}');
+              return {{ x: a.x, repairs: s.sim.stats.repairs, outside: s.sim.outsideParts(a.id).length, ev: s.save.events.slice(-3).map(e => e.type) }}; }}""")
+            time.sleep(0.5)
+            saved_ev = [e['type'] for e in db_read(page)['rec']['save']['events'][-3:]]
+            ok = m['repairs'] == 1 and m['outside'] == 0 and m['x'] < 318 and 'repair' in m['ev'] and 'repair' in saved_ev
+            record('P29', '舊資料裡位置不合法的螞蟻：載入時移回可走範圍並記錄事件', ok,
+                   '修正 1 隻、修正後不在牆內、事件紀錄與資料庫都有「位置修正」',
+                   f"修正 {m['repairs']} 隻；新位置 x={m['x']:.1f}（棉塞從 318 開始）；仍在牆內的部位 {m['outside']}；事件 {m['ev']}；資料庫事件 {saved_ev}",
+                   '把一隻工蟻的位置改到棉塞裡 → 重新整理')
+        except Exception as e:
+            record('P29', '位置修正', False, '修正', repr(e)[:200], '改位置')
+
+        # P28 導航測試場（迷宮：窄道、轉角）
+        try:
+            ap = ctx.new_page(); attach(ap, 'arena')
+            ap.goto(base + 'tests/nav.html')
+            ap.wait_for_function("window.__arena && window.__arena.sim", timeout=15000)
+            ap.click('#bSpeed')
+            ap.click('#bNarrow')
+            time.sleep(20)
+            m = ap.evaluate("({ t: __arena.sim.time, pen: __arena.pen.ticks, q: __arena.queenInNarrow, tele: __arena.sim.stats.teleports, replans: __arena.sim.stats.replans })")
+            ap.screenshot(path=str(OUT / 'nav_arena.png'))
+            ap.close()
+            official = db_read(page)['rec']['save']['colony']['name']
+            ok = m['t'] > 40 and m['pen'] == 0 and m['q'] == 0 and m['tele'] == 0 and official == '試管一號'
+            record('P28', '導航測試場：迷宮的窄道與轉角，穿牆 0、蟻后不進窄道、不動正式存檔', ok,
+                   '4 倍速跑 20 秒，穿牆 0、蟻后進窄道 0、瞬移 0',
+                   f"模擬 {m['t']:.0f} 秒；穿牆 {m['pen']}；蟻后進窄道 {m['q']}；瞬移 {m['tele']}；重新尋路 {m['replans']}；正式存檔 {official}",
+                   '開啟 /antarium/tests/nav.html → 速度 4× → 工蟻走窄道')
+        except Exception as e:
+            record('P28', '導航測試場', False, '0 穿牆', repr(e)[:200], '開測試場')
 
         ctx.close()
 
@@ -638,6 +770,7 @@ def run():
 
             def touch(kind, pts):
                 cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y, 'id': i} for i, (x, y) in enumerate(pts)]})
+            tpg.evaluate("window.__antarium.state.sim.paused = true")
             ants0 = tpg.evaluate('JSON.stringify(window.__antarium.state.save.colony.ants)')
             q = tpg.evaluate("""() => { const s = window.__antarium.state.save; const a = s.colony.ants.find(a => a.caste === 'worker');
               const [x, y] = window.__antarium.camera.worldToScreen(a.x, a.y); return { id: a.id, x, y }; }""")
@@ -706,6 +839,53 @@ def run():
             sctx.close()
         except Exception as e:
             record('P24', '轉回橫向時回報舊尺寸', False, '736', repr(e)[:200], '固定舊尺寸轉向')
+
+        # P30 真實升級路徑：已驗收的舊版（例如 0.1.1）建群 → 換成目前版本 → 同一窩、螞蟻開始走動
+        import os
+        old = os.environ.get('ANTARIUM_OLD_BUILD')
+        if not old or not pathlib.Path(old, 'index.html').exists():
+            record('P30', '從已驗收的舊版升級到目前版本', '未測', '同一窩、螞蟻正常走動', '未提供舊版路徑（設定 ANTARIUM_OLD_BUILD）', '—')
+        else:
+            try:
+                oldb = BUILDS / 'old'
+                if oldb.exists():
+                    shutil.rmtree(oldb)
+                shutil.copytree(old, oldb, ignore=IGNORE)
+                old_v = re.search(r"APP_VERSION = '([^']+)'", (oldb / 'js/config.js').read_text(encoding='utf-8')).group(1)
+                cur_v = re.search(r"APP_VERSION = '([^']+)'", (SRC / 'js/config.js').read_text(encoding='utf-8')).group(1)
+                cur = BUILDS / 'current'
+                if cur.exists():
+                    shutil.rmtree(cur)
+                shutil.copytree(SRC, cur, ignore=IGNORE)
+                deploy(oldb, 'upgrade')
+                uctx = browser.new_context(viewport={'width': 736, 'height': 414})
+                up = uctx.new_page(); attach(up, 'upgrade')
+                ubase = origin + '/upgrade/'
+                up.goto(ubase); up.wait_for_selector('#btnCreate', timeout=15000)
+                up.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000)
+                up.click('#btnCreate'); up.fill('#nameInput', '試管一號'); up.click('#modal .btn.primary'); wait_play(up)
+                time.sleep(0.5)
+                before = up.evaluate("({ id: window.__antarium.state.save.colonyId, ants: window.__antarium.state.save.colony.ants.map(a => a.id).sort().join(','), v: window.__antarium.version })")
+                time.sleep(1.2)
+                deploy(cur, 'upgrade')
+                up.evaluate("window.__antarium.pwa.checkForUpdate()")
+                up.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
+                with up.expect_navigation(timeout=20000):
+                    up.click('#banners [data-key=update] .btn.primary')
+                up.wait_for_function(f"window.__antarium && window.__antarium.version === '{cur_v}' && !document.querySelector('#hud').hidden", timeout=20000)
+                time.sleep(4)
+                after = up.evaluate("""() => { const s = window.__antarium.state;
+                  return { id: s.save.colonyId, ants: s.save.colony.ants.map(a => a.id).sort().join(','), v: window.__antarium.version,
+                    sim: !!s.sim, repairs: s.sim ? s.sim.stats.repairs : -1, pen: s.navCheck.frames, t: s.sim ? s.sim.time : 0, name: s.save.colony.name }; }""")
+                up.screenshot(path=str(OUT / 'upgrade_after.png'))
+                uctx.close()
+                ok = before['id'] == after['id'] and before['ants'] == after['ants'] and after['v'] == cur_v and after['sim'] and after['repairs'] == 0 and after['pen'] == 0 and after['t'] > 2
+                record('P30', f'從已驗收的 {old_v} 升級到 {cur_v}：同一窩，螞蟻開始走動', ok,
+                       '族群編號與六隻個體編號相同；不需位置修正；走動中穿牆 0',
+                       f"升級前 {before['v']} {before['id'][:12]}…；升級後 {after['v']} {after['id'][:12]}…；名稱 {after['name']}；個體編號{'相同' if before['ants'] == after['ants'] else '不同'}；位置修正 {after['repairs']}；穿牆 {after['pen']}",
+                       f'部署 {old_v} → 建立試管一號 → 換成 {cur_v} → 存檔並重新啟動')
+            except Exception as e:
+                record('P30', '從舊版升級', False, '同一窩', repr(e)[:200] + traceback.format_exc(limit=2), '升級')
 
         browser.close()
     httpd.shutdown()

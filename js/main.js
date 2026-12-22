@@ -9,6 +9,9 @@ import { SaveStore, ConflictError } from './storage.js';
 import { buildExport, parseImport } from './backup.js';
 import { Camera, Gestures } from './camera.js';
 import { Renderer } from './render.js';
+import { tubeGeometry } from './geometry.js';
+import { NavField } from './nav.js';
+import { AntSim } from './sim.js';
 import { PWA, isStandalone } from './pwa.js';
 import {
   $, h, toast, modal, closeModal, askName, banner, openPanel, closePanel, kv,
@@ -47,12 +50,58 @@ const state = {
   backups: [],
   openPanelName: null,
   storage: { persisted: null, usage: null, quota: null },
+  geom: null,              // 場景幾何（試管）
+  field: null,             // 導航淨空場
+  sim: null,               // 螞蟻移動模擬（不存檔，存檔只記位置與方向）
+  debugNav: false,         // 顯示可走範圍與路線（開發驗收用，不存檔）
+  navCheck: { frames: 0, ants: new Set(), since: Date.now() },
 };
 window.__antarium = { state, store, camera, version: APP_VERSION }; // 方便驗收時從主控台檢查
 
-// ---------- 繪圖排程：只在需要時重畫 ----------
+// ---------- 繪圖排程 ----------
+// 螞蟻在動時用逐幀迴圈；切到背景、轉成直向或離開遊戲畫面就停止。
 let rafId = 0;
+let loopId = 0;
+let lastT = 0;
+let selTick = 0;
+
+function loopActive() { return state.phase === 'play' && !!state.sim && !document.hidden && !state.portrait; }
+
+function startLoop() {
+  if (loopId || !loopActive()) return;
+  lastT = performance.now();
+  loopId = requestAnimationFrame(frame);
+}
+
+function frame(t) {
+  loopId = 0;
+  if (!loopActive()) return;
+  if (needsLayout()) layout();
+  const dt = Math.min(0.1, Math.max(0, (t - lastT) / 1000));
+  lastT = t;
+  if (state.sim.step(dt)) {
+    state.mutations++;          // 位置有變，下一次定期存檔會寫入
+    checkPenetration();
+  }
+  renderer.draw(state);
+  selTick += dt;
+  if (selTick > 0.5) { selTick = 0; if (state.selectedId) updateSelCard(); }
+  loopId = requestAnimationFrame(frame);
+}
+
+// 以精確幾何檢查每一隻螞蟻是否有身體部位跑到可走範圍外（正常應永遠是 0）
+function checkPenetration() {
+  for (const a of state.save.colony.ants) {
+    if (state.sim.outsideParts(a.id).length) {
+      state.navCheck.frames++;
+      if (!state.navCheck.ants.has(a.id)) console.warn('[antarium] 穿牆偵測', a.id, a.x, a.y);
+      state.navCheck.ants.add(a.id);
+    }
+  }
+}
+
 function requestRender() {
+  if (loopId) return;             // 迴圈中，下一幀就會重畫
   if (rafId || document.hidden || state.portrait) return;
   rafId = requestAnimationFrame(() => {
     rafId = 0;
@@ -113,7 +162,7 @@ function onEnterPortrait() {
   }
 }
 
-function onLeavePortrait() { requestRender(); }
+function onLeavePortrait() { requestRender(); startLoop(); }
 
 const gestures = new Gestures(canvas, camera, {
   isBlocked: () => state.portrait || state.phase !== 'play' || !$('#modal').hidden,
@@ -122,7 +171,7 @@ const gestures = new Gestures(canvas, camera, {
     if (ended && state.phase === 'play') markViewChanged();
   },
   onTap: (x, y) => {
-    const ant = renderer.hitTest(x, y, state.save);
+    const ant = renderer.hitTest(x, y, state.save, state.sim);
     state.selectedId = ant ? ant.id : null;
     updateSelCard();
     requestRender();
@@ -305,6 +354,13 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   if (clock.clockBack) toast('偵測到裝置時間比上次結算早，成長暫停到時間追上為止');
   if (save.view) camera.setState(save.view); else camera.reset();
 
+  // 移動模擬：位置與方向直接寫在存檔的個體上；路線等暫時狀態不存檔
+  state.geom = state.geom || tubeGeometry();
+  state.field = state.field || new NavField(state.geom);
+  state.sim = new AntSim(state.geom, save.colony.ants, { seed: save.colonyId + ':' + Date.now(), field: state.field });
+  state.navCheck = { frames: 0, ants: new Set(), since: Date.now() };
+  const repaired = state.sim.stats.repairs;
+
   hideScreen();
   $('#hud').hidden = false;
   setToolbar(!(save.settings && save.settings.toolbarCollapsed));
@@ -312,6 +368,13 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   updateSelCard();
   layout();
   requestRender();
+  startLoop();
+
+  if (repaired) {
+    addEvent(save, 'repair', `載入時把 ${repaired} 隻螞蟻移回可走範圍（原位置不在試管通道內）`);
+    touch();
+    await saveNow('repair');
+  }
 
   // 遊戲程式改版：先備份，再記下版本
   if (save.gameVersion !== APP_VERSION) {
@@ -661,8 +724,10 @@ function updateSelCard() {
     const idx = state.save.colony.ants.filter((x) => x.caste === 'worker').indexOf(a) + 1;
     label = `工蟻 ${idx} 號`;
   }
+  const p = state.sim && state.sim.pose(a.id);
+  const doing = !p ? '' : p.reversing && p.moving ? '倒退中' : p.moving ? '行走中' : p.mode === 'walk' ? '調整方向' : '休息中';
   card.innerHTML = '';
-  card.append(h('b', {}, label), h('div', { class: 'muted' }, `體長約 ${a.size} mm・${a.id}`));
+  card.append(h('b', {}, label + (doing ? `・${doing}` : '')), h('div', { class: 'muted' }, `體長約 ${a.size} mm・${a.id}`));
   card.hidden = false;
 }
 
@@ -789,6 +854,21 @@ function statusPanel() {
     ['持久儲存', state.storage.persisted === null ? '不支援或未知' : (state.storage.persisted ? '已允許' : '未允許')],
     ['已用空間', state.storage.usage === null ? '—' : `${Math.round(state.storage.usage / 1024)} KB`],
   ]));
+  if (state.sim) {
+    const st = state.sim.stats;
+    const mins = Math.max(0, (Date.now() - state.navCheck.since) / 60000);
+    wrap.append(h('h3', {}, '移動檢查（本次開啟後）'), kv([
+      ['觀察時間', `${mins.toFixed(1)} 分鐘`],
+      ['穿牆偵測', state.navCheck.frames ? h('span', { class: 'bad-text' }, `${state.navCheck.frames} 次（${state.navCheck.ants.size} 隻）`) : h('span', { class: 'ok-text' }, '0 次')],
+      ['瞬移', st.teleports ? h('span', { class: 'bad-text' }, String(st.teleports)) : h('span', { class: 'ok-text' }, '0 次')],
+      ['卡住後重新尋路', `${st.replans} 次（最長卡住 ${st.maxStuck.toFixed(1)} 秒）`],
+      ['載入時位置修正', `${st.repairs} 隻`],
+    ]), h('div', { class: 'btn-row' },
+      h('button', { type: 'button', class: 'btn small', id: 'btnDebugNav', onclick: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status'); } },
+        state.debugNav ? '隱藏可走範圍與路線' : '顯示可走範圍與路線'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => showPanel('status') }, '更新數字')),
+    h('p', { class: 'small muted' }, '藍色虛線是可走範圍，黃線是路線，綠圈是身體檢查點（變紅代表穿牆）。只影響畫面，不影響存檔。'));
+  }
   wrap.append(h('h3', {}, '開發者驗收'),
     h('p', { class: 'small muted' }, '自我測試使用獨立的測試資料庫，不會讀寫正式族群。'),
     h('div', { class: 'btn-row' }, h('a', { class: 'btn small', href: 'tests/index.html', style: 'text-decoration:none;display:inline-flex;align-items:center' }, '開啟自我測試頁')));
@@ -852,6 +932,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     layoutSoon();
     requestRender();
+    startLoop();
     if (state.phase === 'play') {
       const clock = settle(state.save, Date.now());
       if (clock.advancedMs > 0) touch();
@@ -887,6 +968,7 @@ $('#btnCollapse').addEventListener('click', () => { setToolbar(false); rememberT
 $('#btnExpand').addEventListener('click', () => { setToolbar(true); rememberToolbar(false); });
 
 window.__antarium.pwa = pwa;
+window.__antarium.saveNow = saveNow;
 boot().catch((err) => {
   console.error(err);
   state.phase = 'fatal';

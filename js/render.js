@@ -1,10 +1,18 @@
 // Canvas 2D 繪圖：房間、桌面、試管、螞蟻
-// 第 1 天為靜態繪圖；只在畫面需要更新時重畫，不逐幀繪製。
+// 不動的背景（房間、桌面、試管後半）與前景（棉塞、玻璃反光）畫在離屏畫布上，
+// 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
+// 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
 import { WORLD, MAX_DPR } from './config.js';
 import { seededRandom } from './util.js';
+import { bodyCircles, bodyOutside, ANT_SHAPE } from './geometry.js';
 
 const T = WORLD.tube;
 const R_OUT = T.r + T.glass;
+
+function makeLayer(alpha) {
+  const c = document.createElement('canvas');
+  return { c, ctx: c.getContext('2d', { alpha }), key: '' };
+}
 
 export class Renderer {
   constructor(canvas, camera) {
@@ -14,39 +22,74 @@ export class Renderer {
     this.dpr = 1;
     this.grain = makeGrain();
     this.fibers = makeFibers();
+    this.back = makeLayer(false);
+    this.front = makeLayer(true);
   }
 
   resize(w, h) {
     this.dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-    this.cv.width = Math.round(w * this.dpr);
-    this.cv.height = Math.round(h * this.dpr);
+    const W = Math.round(w * this.dpr); const H = Math.round(h * this.dpr);
+    this.cv.width = W; this.cv.height = H;
     this.cv.style.width = w + 'px';
     this.cv.style.height = h + 'px';
+    for (const L of [this.back, this.front]) { L.c.width = W; L.c.height = H; L.key = ''; }
   }
 
+  worldTransform(ctx) {
+    const s = this.cam.scale;
+    const [ox, oy] = this.cam.worldToScreen(0, 0);
+    ctx.setTransform(this.dpr * s, 0, 0, this.dpr * s, this.dpr * ox, this.dpr * oy);
+  }
+
+  // 鏡頭沒變就沿用上次的背景與前景
+  ensureLayers() {
+    const c = this.cam;
+    const key = `${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
+    if (this.back.key === key) return;
+    const s = c.scale;
+    const b = this.back.ctx;
+    b.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    drawRoom(b, c.vw, c.vh);
+    this.worldTransform(b);
+    drawDesk(b, this.grain, s);
+    drawTubeBack(b, s, this.fibers, this.dpr);
+    const f = this.front.ctx;
+    f.setTransform(1, 0, 0, 1, 0, 0);
+    f.clearRect(0, 0, this.front.c.width, this.front.c.height);
+    this.worldTransform(f);
+    drawTubeFront(f, s, this.fibers);
+    this.back.key = key; this.front.key = key;
+  }
+
+  // state：{ save, selectedId, sim, debugNav }
   draw(state) {
     const { ctx, cam } = this;
     const s = cam.scale;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    drawRoom(ctx, cam.vw, cam.vh);
-
-    // 世界座標
-    const [ox, oy] = cam.worldToScreen(0, 0);
-    ctx.setTransform(this.dpr * s, 0, 0, this.dpr * s, this.dpr * ox, this.dpr * oy);
-    drawDesk(ctx, this.grain, s);
-    drawTubeBack(ctx, s, this.fibers, this.dpr);
+    this.ensureLayers();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.back.c, 0, 0);
+    const sim = state && state.sim;
     if (state && state.save) {
+      this.worldTransform(ctx);
       const sel = state.selectedId;
-      for (const a of state.save.colony.ants) drawAnt(ctx, a, s, a.id === sel);
+      // 蟻后先畫，工蟻疊在上面
+      const ants = state.save.colony.ants;
+      for (const a of ants) if (a.caste === 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
+      for (const a of ants) if (a.caste !== 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
     }
-    drawTubeFront(ctx, s, this.fibers);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.front.c, 0, 0);
 
-    // 選取標示（畫面座標，字體大小固定）
+    if (state && state.debugNav && sim) this.drawDebug(state);
+
+    // 選取標示（畫面座標，線寬固定）
     if (state && state.save && state.selectedId) {
       const a = state.save.colony.ants.find((x) => x.id === state.selectedId);
       if (a) {
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-        const [sx, sy] = cam.worldToScreen(a.x, a.y);
+        const p = sim && sim.pose(a.id);
+        const mx = p ? (a.x + p.gx) / 2 : a.x; const my = p ? (a.y + p.gy) / 2 : a.y;
+        const [sx, sy] = cam.worldToScreen(mx, my);
         const rr = Math.max(22, a.size * 0.72 * s);
         ctx.strokeStyle = 'rgba(255, 214, 120, 0.95)';
         ctx.lineWidth = 2;
@@ -57,14 +100,49 @@ export class Renderer {
     }
   }
 
+  // 開發驗收用：可走區域、路線、身體檢查圓（綠色 = 在範圍內，紅色 = 穿牆）
+  drawDebug(state) {
+    const { ctx } = this;
+    const sim = state.sim; const s = this.cam.scale;
+    this.worldTransform(ctx);
+    ctx.lineWidth = 1.5 / s;
+    ctx.strokeStyle = 'rgba(80,220,255,0.95)';
+    ctx.setLineDash([4 / s, 3 / s]);
+    for (const r of sim.geom.regions) {
+      ctx.beginPath();
+      r.poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath(); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    for (const a of state.save.colony.ants) {
+      const ag = sim.agents.get(a.id);
+      if (!ag) continue;
+      if (ag.mode === 'walk' && ag.poly) {
+        ctx.strokeStyle = 'rgba(255,230,120,0.8)';
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        for (let i = ag.seg + 1; i < ag.poly.length; i++) ctx.lineTo(ag.poly[i][0], ag.poly[i][1]);
+        ctx.stroke();
+      }
+      const circles = bodyCircles(a, a.a, sim.backFn(ag), ag.plan);
+      const bad = new Set(bodyOutside(sim.geom, circles));
+      for (const c of circles) {
+        ctx.strokeStyle = bad.has(c.id) ? 'rgba(255,60,60,1)' : 'rgba(90,255,140,0.9)';
+        ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+  }
+
   // 依畫面距離找最近的個體；熱區半徑至少 22 CSS 像素（直徑 44）
-  hitTest(sx, sy, save) {
+  hitTest(sx, sy, save, sim) {
     if (!save) return null;
     const s = this.cam.scale;
     const [wx, wy] = this.cam.screenToWorld(sx, sy);
     let best = null; let bestD = Infinity;
     for (const a of save.colony.ants) {
-      const d = Math.hypot(a.x - wx, a.y - wy) * s;
+      const p = sim && sim.pose(a.id);
+      const mx = p ? (a.x + p.gx) / 2 : a.x; const my = p ? (a.y + p.gy) / 2 : a.y;
+      const d = Math.hypot(mx - wx, my - wy) * s;
       const lim = Math.max(22, a.size * 0.6 * s);
       if (d <= lim && d < bestD) { best = a; bestD = d; }
     }
@@ -342,122 +420,208 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// ---------- 螞蟻（第 1 天：簡單靜態繪圖） ----------
-export function drawAnt(ctx, a, s, selected) {
+
+// ---------- 螞蟻 ----------
+// 半寫實：頭、胸、腹三段，六足三腳交替步態，膝狀觸角。
+// 前半身（胸、頭）跟著頭的方向；腹部位置與方向來自移動模擬（沿走過的路線，身體可彎）。
+// 步態相位依走過的距離推進，所以縮放或幀率不同時，腳步和移動距離仍一致。
+const BODY = '#15110d';
+const LEG = '#1c1711';
+// 足：[成對編號, 基部 x, 基部 y, 足端 x, 足端 y]（以體長為單位，y 取正側）
+const LEGS = [
+  [0, 0.2, 0.05, 0.42, 0.27],
+  [1, 0.13, 0.06, 0.06, 0.35],
+  [2, 0.06, 0.055, -0.24, 0.32],
+];
+
+const frac = (v) => v - Math.floor(v);
+
+export function drawAnt(ctx, a, s, selected, pose) {
   const L = a.size;
   const q = a.caste === 'queen';
-  ctx.save();
-  ctx.translate(a.x, a.y);
-  ctx.rotate(a.a);
+  const S = ANT_SHAPE[q ? 'queen' : 'worker'];
+  const gx = pose ? pose.gx : a.x - Math.cos(a.a) * S.gaster.c * L;
+  const gy = pose ? pose.gy : a.y - Math.sin(a.a) * S.gaster.c * L;
+  const ga = pose ? pose.ga : a.a;
+  const gait = pose ? pose.gait : 0.2;
+  const ap = pose ? pose.antPhase : 0;
+  const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
 
   // 遠景簡化：螢幕上小於 9 像素時只畫輪廓（資料不變）
   if (L * s < 9) {
-    ctx.fillStyle = '#16110c';
-    ctx.beginPath(); ctx.ellipse(-L * 0.22, 0, L * (q ? 0.3 : 0.25), L * (q ? 0.2 : 0.16), 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(L * 0.2, 0, L * 0.22, L * 0.1, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = BODY;
+    ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
+    ctx.beginPath(); ctx.ellipse(0, 0, grx, gry, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
+    ctx.beginPath(); ctx.ellipse(0.24 * L, 0, 0.24 * L, 0.09 * L, 0, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
     return;
   }
-
-  const body = '#17120d';
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
   // 陰影
-  ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.beginPath(); ctx.ellipse(L * 0.02 + 0.4, 0.6, L * 0.5, L * 0.16, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.save(); ctx.translate(gx + 0.35, gy + 0.55); ctx.rotate(ga);
+  ctx.beginPath(); ctx.ellipse(0, 0, grx * 1.05, gry * 1.05, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(a.x + 0.35, a.y + 0.55); ctx.rotate(a.a);
+  ctx.beginPath(); ctx.ellipse(0.2 * L, 0, 0.25 * L, 0.1 * L, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
 
-  // 足：三對，前足朝前、中足朝側、後足朝後
-  ctx.strokeStyle = '#1d1712';
-  ctx.lineWidth = Math.max(0.28, L * 0.034);
-  const legs = [
-    // [基部x, 膝x, 膝y, 足端x, 足端y]
-    [0.16, 0.29, 0.19, 0.40, 0.31],
-    [0.10, 0.08, 0.24, 0.02, 0.39],
-    [0.04, -0.13, 0.22, -0.31, 0.36],
-  ];
+  // 足（在胸部座標系）
+  ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
+  drawLegs(ctx, L, q, gait);
+  ctx.restore();
+
+  // 腹部
+  ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
+  drawGaster(ctx, L, q, grx, gry, selected, s);
+  ctx.restore();
+
+  // 腹柄、胸、頭、觸角
+  ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
+  drawFront(ctx, L, q, ap, S);
+  ctx.restore();
+}
+
+function drawLegs(ctx, L, q, gait) {
+  const stride = 0.2 * L;
+  const reach = q ? 0.88 : 1;
   for (const side of [-1, 1]) {
-    for (const [bx, kx, ky, fx, fy] of legs) {
-      ctx.beginPath();
-      ctx.moveTo(bx * L, side * 0.04 * L);
-      ctx.lineTo(kx * L, side * ky * L);
-      ctx.lineTo(fx * L, side * fy * L);
-      ctx.stroke();
+    for (const [pair, bx, by, tx, ty] of LEGS) {
+      // 三腳交替：左前、右中、左後一組；右前、左中、右後一組
+      const groupA = (side < 0 && pair !== 1) || (side > 0 && pair === 1);
+      const u = frac(gait + (groupA ? 0 : 0.5));
+      let dx; let lift;
+      if (u < 0.55) { const t = u / 0.55; dx = stride * (0.5 - t); lift = 0; } else { const t = (u - 0.55) / 0.45; dx = stride * (-0.5 + t); lift = Math.sin(Math.PI * t); }
+      const B = [bx * L, side * by * L];
+      const P = [tx * L * reach + dx, side * (ty * L * reach - lift * 0.035 * L)];
+      const kneeOut = (pair === 0 ? 0.02 : pair === 2 ? -0.03 : 0) * L;
+      const K = [B[0] + (P[0] - B[0]) * 0.42 + kneeOut, B[1] + (P[1] - B[1]) * 0.42 + side * (0.075 - 0.025 * lift) * L];
+      ctx.strokeStyle = LEG;
+      ctx.lineWidth = 0.05 * L;
+      ctx.beginPath(); ctx.moveTo(B[0], B[1]); ctx.lineTo(K[0], K[1]); ctx.stroke();
+      ctx.lineWidth = 0.034 * L;
+      ctx.beginPath(); ctx.moveTo(K[0], K[1]); ctx.lineTo(P[0], P[1]); ctx.stroke();
+      // 跗節
+      const vx = P[0] - K[0]; const vy = P[1] - K[1]; const vl = Math.hypot(vx, vy) || 1;
+      ctx.lineWidth = 0.018 * L;
+      ctx.beginPath(); ctx.moveTo(P[0], P[1]); ctx.lineTo(P[0] + (vx / vl) * 0.07 * L, P[1] + (vy / vl) * 0.07 * L); ctx.stroke();
     }
   }
+}
 
-  // 觸角（膝狀：柄節＋鞭節）
-  ctx.lineWidth = Math.max(0.22, L * 0.024);
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.moveTo(L * 0.38, side * L * 0.045);
-    ctx.lineTo(L * 0.47, side * L * 0.17);
-    ctx.lineTo(L * 0.63, side * L * 0.13);
-    ctx.stroke();
+function drawGaster(ctx, L, q, rx, ry, selected, s) {
+  // 黑棘蟻腹部有金色短毛，看起來帶金屬光澤
+  const g = ctx.createRadialGradient(rx * 0.2, -ry * 0.35, ry * 0.08, 0, 0, rx * 1.1);
+  g.addColorStop(0, '#9a7a40');
+  g.addColorStop(0.3, '#4a3a22');
+  g.addColorStop(0.7, '#1e1810');
+  g.addColorStop(1, BODY);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+  // 腹節
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.lineWidth = 0.012 * L;
+  for (const k of [0.35, -0.1, -0.5]) {
+    ctx.beginPath(); ctx.arc(rx * k - ry * 1.15, 0, ry * 1.2, -0.72, 0.72); ctx.stroke();
   }
-
-  // 腹部（黑棘蟻腹部帶金色短毛的光澤）
-  const gx = -L * 0.27; const grx = L * (q ? 0.29 : 0.235); const gry = L * (q ? 0.2 : 0.165);
-  const gg = ctx.createRadialGradient(gx + grx * 0.25, -gry * 0.35, gry * 0.1, gx, 0, grx * 1.1);
-  gg.addColorStop(0, '#6a5532');
-  gg.addColorStop(0.35, '#2c2216');
-  gg.addColorStop(1, body);
-  ctx.fillStyle = gg;
-  ctx.beginPath(); ctx.ellipse(gx, 0, grx, gry, 0, 0, Math.PI * 2); ctx.fill();
-
-  // 腹柄與鉤刺
-  ctx.fillStyle = body;
-  ctx.beginPath(); ctx.ellipse(-L * 0.035, 0, L * 0.045, L * 0.06, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = body;
-  ctx.lineWidth = Math.max(0.25, L * 0.028);
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.moveTo(-L * 0.035, side * L * 0.04);
-    ctx.quadraticCurveTo(-L * 0.06, side * L * 0.14, -L * 0.14, side * L * 0.13);
-    ctx.stroke();
-    // 前伸腹節刺
-    ctx.beginPath();
-    ctx.moveTo(L * 0.03, side * L * 0.04);
-    ctx.lineTo(L * 0.0, side * L * 0.1);
-    ctx.stroke();
-  }
-
-  // 胸部
-  const tg = ctx.createLinearGradient(0, -L * 0.1, 0, L * 0.1);
-  tg.addColorStop(0, '#3a3128');
-  tg.addColorStop(0.5, body);
-  tg.addColorStop(1, '#0f0b08');
-  ctx.fillStyle = tg;
-  ctx.beginPath(); ctx.ellipse(L * 0.11, 0, L * (q ? 0.17 : 0.145), L * (q ? 0.11 : 0.08), 0, 0, Math.PI * 2); ctx.fill();
-  if (q) {
-    // 蟻后脫翅後的翅痕
-    ctx.fillStyle = 'rgba(150,125,90,0.55)';
-    for (const side of [-1, 1]) { ctx.beginPath(); ctx.ellipse(L * 0.1, side * L * 0.075, L * 0.03, L * 0.018, 0, 0, Math.PI * 2); ctx.fill(); }
-  }
-
-  // 頭
-  const hg = ctx.createRadialGradient(L * 0.34, -L * 0.03, L * 0.01, L * 0.32, 0, L * 0.12);
-  hg.addColorStop(0, '#4a3e30');
-  hg.addColorStop(1, body);
-  ctx.fillStyle = hg;
-  ctx.beginPath(); ctx.ellipse(L * 0.32, 0, L * 0.105, L * 0.095, 0, 0, Math.PI * 2); ctx.fill();
-  // 大顎
-  ctx.strokeStyle = '#2a1f14';
-  ctx.lineWidth = Math.max(0.25, L * 0.03);
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.moveTo(L * 0.41, side * L * 0.035);
-    ctx.lineTo(L * 0.465, side * L * 0.01);
-    ctx.stroke();
-  }
-  // 眼
-  ctx.fillStyle = 'rgba(120,110,95,0.8)';
-  for (const side of [-1, 1]) { ctx.beginPath(); ctx.arc(L * 0.33, side * L * 0.075, L * 0.018, 0, Math.PI * 2); ctx.fill(); }
-
+  // 輪廓微光
+  ctx.strokeStyle = 'rgba(210,180,120,0.18)';
+  ctx.lineWidth = 0.012 * L;
+  ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, -2.4, -0.4); ctx.stroke();
   if (selected) {
     ctx.strokeStyle = 'rgba(255,214,120,0.6)';
     ctx.lineWidth = Math.max(0.3, 1.2 / s);
-    ctx.beginPath(); ctx.ellipse(gx, 0, grx, gry, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
   }
-  ctx.restore();
+}
+
+function drawFront(ctx, L, q, ap, S) {
+  const th = S.thorax; const hd = S.head;
+  // 腹柄與一對向後彎的鉤刺（黑棘蟻的特徵）
+  ctx.fillStyle = BODY;
+  ctx.beginPath(); ctx.ellipse(0, 0, 0.045 * L, 0.06 * L, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = BODY;
+  ctx.lineWidth = 0.026 * L;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(0, side * 0.04 * L);
+    ctx.quadraticCurveTo(-0.01 * L, side * 0.17 * L, -0.12 * L, side * 0.16 * L);
+    ctx.stroke();
+  }
+  // 胸部，前胸與並胸腹節各有一對短刺
+  const tx = th.c * L; const trx = th.rx * L; const my = th.ry * L;
+  const tg = ctx.createLinearGradient(0, -my, 0, my);
+  tg.addColorStop(0, '#3e3329');
+  tg.addColorStop(0.45, BODY);
+  tg.addColorStop(1, '#0e0a07');
+  ctx.fillStyle = tg;
+  ctx.beginPath();
+  // 前寬後窄的胸部輪廓
+  ctx.moveTo(tx - trx, 0);
+  ctx.bezierCurveTo(tx - trx, -my * 0.9, tx + trx * 0.2, -my * 1.15, tx + trx, -my * 0.55);
+  ctx.quadraticCurveTo(tx + trx * 1.12, 0, tx + trx, my * 0.55);
+  ctx.bezierCurveTo(tx + trx * 0.2, my * 1.15, tx - trx, my * 0.9, tx - trx, 0);
+  ctx.fill();
+  ctx.strokeStyle = BODY;
+  ctx.lineWidth = 0.022 * L;
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(tx + trx * 0.75, side * my * 0.7); ctx.lineTo(tx + trx * 1.15, side * my * 1.45); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tx - trx * 0.75, side * my * 0.6); ctx.lineTo(tx - trx * 1.05, side * my * 1.3); ctx.stroke();
+  }
+  if (q) {
+    // 蟻后脫翅後留下的翅痕
+    ctx.fillStyle = 'rgba(160,135,95,0.55)';
+    for (const side of [-1, 1]) { ctx.beginPath(); ctx.ellipse(tx, side * my * 0.75, 0.03 * L, 0.018 * L, 0, 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.strokeStyle = 'rgba(210,180,120,0.15)';
+  ctx.lineWidth = 0.01 * L;
+  ctx.beginPath(); ctx.ellipse(tx, 0, trx, my, 0, -2.6, -0.5); ctx.stroke();
+
+  // 頭：後緣較寬、前端較窄
+  const hx = hd.c * L; const hrx = hd.rx * L; const hry = hd.ry * L;
+  const hg = ctx.createRadialGradient(hx + hrx * 0.2, -hry * 0.3, 0.01 * L, hx, 0, hrx * 1.3);
+  hg.addColorStop(0, '#4e4234');
+  hg.addColorStop(1, BODY);
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.moveTo(hx - hrx, 0);
+  ctx.bezierCurveTo(hx - hrx, -hry * 1.15, hx + hrx * 0.6, -hry * 1.1, hx + hrx, -hry * 0.35);
+  ctx.lineTo(hx + hrx, hry * 0.35);
+  ctx.bezierCurveTo(hx + hrx * 0.6, hry * 1.1, hx - hrx, hry * 1.15, hx - hrx, 0);
+  ctx.fill();
+  // 大顎
+  ctx.fillStyle = '#251b12';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(hx + hrx * 0.8, side * hry * 0.5);
+    ctx.quadraticCurveTo(S.mandible * L, side * hry * 0.45, (S.mandible + 0.01) * L, side * 0.008 * L);
+    ctx.lineTo(hx + hrx * 0.95, side * hry * 0.18);
+    ctx.closePath(); ctx.fill();
+  }
+  // 複眼
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = '#4e4638';
+    ctx.beginPath(); ctx.ellipse(hx + hrx * 0.1, side * hry * 0.8, 0.026 * L, 0.018 * L, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,240,210,0.35)';
+    ctx.beginPath(); ctx.arc(hx + hrx * 0.15, side * hry * 0.76, 0.007 * L, 0, Math.PI * 2); ctx.fill();
+  }
+  // 觸角：柄節往外、鞭節往前彎，像手肘；會輕輕擺動
+  ctx.strokeStyle = '#2a2018';
+  for (const side of [-1, 1]) {
+    const bx = hx + hrx * 0.55; const by = side * hry * 0.45;
+    const ts = side * (0.55 + 0.12 * Math.sin(ap + side * 0.8));
+    const ex = bx + Math.cos(ts) * 0.19 * L; const ey = by + Math.sin(ts) * 0.19 * L;
+    const tf = ts - side * (0.85 + 0.25 * Math.sin(1.3 * ap + side));
+    const fx = ex + Math.cos(tf) * 0.27 * L; const fy = ey + Math.sin(tf) * 0.27 * L;
+    const cx = ex + Math.cos(tf + side * 0.15) * 0.14 * L; const cy = ey + Math.sin(tf + side * 0.15) * 0.14 * L;
+    ctx.lineWidth = 0.024 * L;
+    ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.lineWidth = 0.018 * L;
+    ctx.beginPath(); ctx.moveTo(ex, ey); ctx.quadraticCurveTo(cx, cy, fx, fy); ctx.stroke();
+    // 末端膨大
+    ctx.lineWidth = 0.028 * L;
+    ctx.beginPath(); ctx.moveTo(fx - Math.cos(tf) * 0.07 * L, fy - Math.sin(tf) * 0.07 * L); ctx.lineTo(fx, fy); ctx.stroke();
+  }
 }

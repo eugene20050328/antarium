@@ -1,0 +1,236 @@
+// 導航：把可走區域轉成格網，算出每格到最近牆面的距離（淨空），再用 A* 找路。
+// 淨空以歐氏距離計算（Felzenszwalb 距離轉換），格子大小 0.25 mm。
+import { geomBounds, inWalkable } from './geometry.js';
+
+const INF = 1e20;
+
+// 一維平方距離轉換
+function edt1d(f, n, d, v, z) {
+  let k = 0;
+  v[0] = 0; z[0] = -INF; z[1] = INF;
+  for (let q = 1; q < n; q++) {
+    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+    k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    d[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
+  }
+}
+
+export class NavField {
+  constructor(geom, cell = 0.25) {
+    this.geom = geom;
+    this.cell = cell;
+    const b = geomBounds(geom, cell * 4);
+    this.x0 = b.x0; this.y0 = b.y0;
+    this.w = Math.ceil((b.x1 - b.x0) / cell);
+    this.h = Math.ceil((b.y1 - b.y0) / cell);
+    const { w, h } = this;
+    const walk = new Uint8Array(w * h);
+    const f = new Float64Array(w * h);
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w; i++) {
+        const k = j * w + i;
+        const ok = inWalkable(geom, this.x0 + (i + 0.5) * cell, this.y0 + (j + 0.5) * cell);
+        walk[k] = ok ? 1 : 0;
+        f[k] = ok ? INF : 0;
+      }
+    }
+    // 二維距離轉換：先做每一行，再做每一列
+    const n = Math.max(w, h);
+    const tmpF = new Float64Array(n); const tmpD = new Float64Array(n);
+    const v = new Int32Array(n); const z = new Float64Array(n + 1);
+    for (let i = 0; i < w; i++) {
+      for (let j = 0; j < h; j++) tmpF[j] = f[j * w + i];
+      edt1d(tmpF, h, tmpD, v, z);
+      for (let j = 0; j < h; j++) f[j * w + i] = tmpD[j];
+    }
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w; i++) tmpF[i] = f[j * w + i];
+      edt1d(tmpF, w, tmpD, v, z);
+      for (let i = 0; i < w; i++) f[j * w + i] = tmpD[i];
+    }
+    // 淨空 = 到最近「不可走格中心」的距離 − 一整格（下限估計：牆面可能落在格子內任何位置）
+    this.clear = new Float32Array(w * h);
+    for (let k = 0; k < w * h; k++) this.clear[k] = walk[k] ? Math.max(0, Math.sqrt(f[k]) * cell - cell) : 0;
+    this.walk = walk;
+  }
+
+  idx(i, j) { return j * this.w + i; }
+  cellOf(x, y) { return [Math.floor((x - this.x0) / this.cell), Math.floor((y - this.y0) / this.cell)]; }
+  center(i, j) { return [this.x0 + (i + 0.5) * this.cell, this.y0 + (j + 0.5) * this.cell]; }
+
+  // 任意點的淨空下限：距離函數每移動 1 mm 最多變化 1 mm，
+  // 所以取周圍四個格心的「格心淨空 − 到格心距離」中最大者
+  clearance(x, y) {
+    const fx = (x - this.x0) / this.cell - 0.5; const fy = (y - this.y0) / this.cell - 0.5;
+    const i = Math.floor(fx); const j = Math.floor(fy);
+    if (i < 0 || j < 0 || i + 1 >= this.w || j + 1 >= this.h) return 0;
+    const c = this.clear; const w = this.w; const cell = this.cell;
+    const ux = (fx - i) * cell; const uy = (fy - j) * cell;
+    const vx = cell - ux; const vy = cell - uy;
+    return Math.max(0,
+      c[j * w + i] - Math.hypot(ux, uy),
+      c[j * w + i + 1] - Math.hypot(vx, uy),
+      c[(j + 1) * w + i] - Math.hypot(ux, vy),
+      c[(j + 1) * w + i + 1] - Math.hypot(vx, vy));
+  }
+
+  // 個別螞蟻暫時避開的位置（卡住過的地方），只在 findPath 執行期間有效
+  avoided(x, y) {
+    const av = this._avoid;
+    if (!av) return false;
+    for (const c of av) if ((x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) < c.r * c.r) return true;
+    return false;
+  }
+
+  // 線段上每 1/4 格取樣，全部淨空都夠才算可直走
+  segmentClear(ax, ay, bx, by, need) {
+    const len = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.ceil(len / (this.cell * 0.25)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = ax + (bx - ax) * t; const y = ay + (by - ay) * t;
+      if (this.clearance(x, y) < need || this.avoided(x, y)) return false;
+    }
+    return true;
+  }
+
+  // 找離 (x,y) 最近、淨空足夠的格子（廣度搜尋）
+  nearestOpen(x, y, need, maxCells = 4000) {
+    // 起點在格網外時，先拉回最近的邊界格
+    let [si, sj] = this.cellOf(x, y);
+    si = Math.min(this.w - 1, Math.max(0, si)); sj = Math.min(this.h - 1, Math.max(0, sj));
+    const seen = new Set();
+    const q = [[si, sj]];
+    seen.add(si + ',' + sj);
+    while (q.length && seen.size < maxCells) {
+      const [i, j] = q.shift();
+      if (i >= 0 && j >= 0 && i < this.w && j < this.h && this.clear[this.idx(i, j)] >= need) return [i, j];
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ni = i + di; const nj = j + dj; const key = ni + ',' + nj;
+        if (!seen.has(key) && ni >= -2 && nj >= -2 && ni < this.w + 2 && nj < this.h + 2) { seen.add(key); q.push([ni, nj]); }
+      }
+    }
+    return null;
+  }
+
+  // 隨機挑一個淨空足夠的位置；filter(x,y) 可限制範圍
+  randomOpen(need, rnd, filter = null, tries = 200) {
+    for (let t = 0; t < tries; t++) {
+      const i = Math.floor(rnd() * this.w); const j = Math.floor(rnd() * this.h);
+      if (this.clear[this.idx(i, j)] >= need) {
+        const [x, y] = this.center(i, j);
+        if (!filter || filter(x, y)) return [x, y];
+      }
+    }
+    return null;
+  }
+
+  // A*：8 方向，靠牆的格子加一點成本，讓路線走在通道中間。回傳平滑後的路徑點。
+  findPath(sx, sy, tx, ty, need, avoid = null) {
+    this._avoid = avoid && avoid.length ? avoid : null;
+    try { return this.findPathInner(sx, sy, tx, ty, need); } finally { this._avoid = null; }
+  }
+
+  findPathInner(sx, sy, tx, ty, need) {
+    const { w, h } = this;
+    let start = this.cellOf(sx, sy);
+    if (!this.okCell(start[0], start[1], need)) { start = this.nearestOpen(sx, sy, need); if (!start) return null; }
+    let goal = this.cellOf(tx, ty);
+    if (!this.okCell(goal[0], goal[1], need)) { goal = this.nearestOpen(tx, ty, need); if (!goal) return null; }
+    const N = w * h;
+    const g = new Float32Array(N).fill(Infinity);
+    const came = new Int32Array(N).fill(-1);
+    const closed = new Uint8Array(N);
+    const heap = new MinHeap();
+    const s = this.idx(start[0], start[1]); const goalK = this.idx(goal[0], goal[1]);
+    const hfun = (i, j) => { const dx = Math.abs(i - goal[0]); const dy = Math.abs(j - goal[1]); return (dx + dy) + (Math.SQRT2 - 2) * Math.min(dx, dy); };
+    g[s] = 0;
+    heap.push(s, hfun(start[0], start[1]));
+    const dirs = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+    let found = false; let expanded = 0;
+    while (heap.size) {
+      const k = heap.pop();
+      if (closed[k]) continue;
+      closed[k] = 1;
+      if (k === goalK) { found = true; break; }
+      if (++expanded > 400000) break;
+      const i = k % w; const j = (k / w) | 0;
+      for (const [di, dj, c] of dirs) {
+        const ni = i + di; const nj = j + dj;
+        if (!this.okCell(ni, nj, need)) continue;
+        if (di && dj && (!this.okCell(i + di, j, need) || !this.okCell(i, j + dj, need))) continue; // 不切牆角
+        const nk = nj * w + ni;
+        if (closed[nk]) continue;
+        const wallCost = Math.max(0, need + 1.2 - this.clear[nk]) * 0.8;
+        const ng = g[k] + c * (1 + wallCost);
+        if (ng < g[nk]) { g[nk] = ng; came[nk] = k; heap.push(nk, ng + hfun(ni, nj)); }
+      }
+    }
+    if (!found) return null;
+    const cells = [];
+    for (let k = goalK; k !== -1; k = came[k]) cells.push(k);
+    cells.reverse();
+    const pts = cells.map((k) => this.center(k % w, (k / w) | 0));
+    pts[pts.length - 1] = this.clearance(tx, ty) >= need ? [tx, ty] : pts[pts.length - 1];
+    return this.smooth([sx, sy], pts, need);
+  }
+
+  okCell(i, j, need) {
+    if (!(i >= 0 && j >= 0 && i < this.w && j < this.h && this.clear[j * this.w + i] >= need)) return false;
+    return !this._avoid || !this.avoided(this.x0 + (i + 0.5) * this.cell, this.y0 + (j + 0.5) * this.cell);
+  }
+
+  // 拉直路線：能直走就跳過中間點
+  smooth(from, pts, need) {
+    const out = [];
+    let cur = from;
+    let i = 0;
+    while (i < pts.length) {
+      let j = pts.length - 1;
+      while (j > i && !this.segmentClear(cur[0], cur[1], pts[j][0], pts[j][1], need)) j--;
+      out.push(pts[j]);
+      cur = pts[j];
+      i = j + 1;
+    }
+    return out;
+  }
+}
+
+class MinHeap {
+  constructor() { this.k = []; this.p = []; }
+  get size() { return this.k.length; }
+  push(key, pri) {
+    const k = this.k; const p = this.p;
+    k.push(key); p.push(pri);
+    let i = k.length - 1;
+    while (i > 0) {
+      const par = (i - 1) >> 1;
+      if (p[par] <= p[i]) break;
+      [k[par], k[i]] = [k[i], k[par]]; [p[par], p[i]] = [p[i], p[par]];
+      i = par;
+    }
+  }
+  pop() {
+    const k = this.k; const p = this.p;
+    const top = k[0];
+    const lk = k.pop(); const lp = p.pop();
+    if (k.length) {
+      k[0] = lk; p[0] = lp;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1; const r = l + 1; let m = i;
+        if (l < k.length && p[l] < p[m]) m = l;
+        if (r < k.length && p[r] < p[m]) m = r;
+        if (m === i) break;
+        [k[m], k[i]] = [k[i], k[m]]; [p[m], p[i]] = [p[i], p[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}

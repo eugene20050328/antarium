@@ -6,6 +6,13 @@ export function isStandalone() {
     || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 }
 
+function withTimeout(promise, ms) {
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error('逾時')), ms);
+    promise.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
+  });
+}
+
 function ask(worker, msg, timeout = 5000) {
   return new Promise((res, rej) => {
     const ch = new MessageChannel();
@@ -37,22 +44,26 @@ export class PWA {
       this.set('unsupported', { reason: window.isSecureContext ? '瀏覽器不支援 Service Worker' : '需要 HTTPS 網址才能離線' });
       return;
     }
-    try {
-      this.reg = await navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
-    } catch (err) {
-      this.set('error', { reason: '無法註冊離線功能：' + err.message });
-      return;
-    }
-    const reg = this.reg;
-    if (reg.waiting && navigator.serviceWorker.controller) this.onUpdateReady(reg.waiting);
-    reg.addEventListener('updatefound', () => this.track(reg.installing));
-    if (reg.installing) this.track(reg.installing);
-
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (this.reloadRequested) { window.location.reload(); return; }
       this.refresh();
     });
-    await this.refresh();
+    // 先拿已經存在的註冊：離線時 register() 可能要等網路逾時才完成，不能讓離線狀態卡在這裡
+    let existing = null;
+    try { existing = await withTimeout(navigator.serviceWorker.getRegistration('./'), 3000); } catch (e) { existing = null; }
+    if (existing) { this.attach(existing); this.refresh(); }
+    // 註冊（或確認註冊）仍在背景進行；第一次安裝時才需要等它
+    const registering = navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
+      .then((reg) => { if (!this.reg) { this.attach(reg); this.refresh(); } return reg; })
+      .catch((err) => { if (!this.reg) this.set('error', { reason: '無法註冊離線功能：' + err.message }); return null; });
+    if (!existing) await registering;
+  }
+
+  attach(reg) {
+    this.reg = reg;
+    if (reg.waiting && navigator.serviceWorker.controller) this.onUpdateReady(reg.waiting);
+    reg.addEventListener('updatefound', () => this.track(reg.installing));
+    if (reg.installing) this.track(reg.installing);
   }
 
   track(worker) {
@@ -69,17 +80,23 @@ export class PWA {
     });
   }
 
-  async refresh() {
+  // 詢問 Service Worker 核心資源是否齊全。背景程式剛被系統喚醒時可能漏接一次訊息，
+  // 所以沒有回應時會再問三次（約 0.8、1.6、2.4 秒後），都失敗才顯示錯誤。
+  async refresh(attempt = 0) {
     const reg = this.reg;
     if (!reg) return this.status;
-    const target = reg.active;
+    const target = navigator.serviceWorker.controller || reg.active;
     if (!target) { this.set('installing'); return this.status; }
     try {
-      const r = await ask(target, { type: 'STATUS' });
-      if (r.version !== APP_VERSION) this.set('mismatch', { swVersion: r.version, missing: r.missing, total: r.total });
-      else if (r.missing.length) this.set('incomplete', { swVersion: r.version, missing: r.missing, total: r.total });
-      else this.set('ready', { swVersion: r.version, missing: [], total: r.total });
+      const r = await ask(target, { type: 'STATUS' }, 4000);
+      if (r.version !== APP_VERSION) this.set('mismatch', { swVersion: r.version, missing: r.missing, total: r.total, reason: '' });
+      else if (r.missing.length) this.set('incomplete', { swVersion: r.version, missing: r.missing, total: r.total, reason: '' });
+      else this.set('ready', { swVersion: r.version, missing: [], total: r.total, reason: '' });
     } catch (err) {
+      if (attempt < 3) {
+        await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+        return this.refresh(attempt + 1);
+      }
       this.set('error', { reason: err.message });
     }
     return this.status;
@@ -102,7 +119,7 @@ export class PWA {
     if (!navigator.onLine) return 'offline';
     this.lastCheck = Date.now();
     try {
-      await this.reg.update();
+      await withTimeout(this.reg.update(), 20000);
     } catch (err) {
       return 'error';
     }
