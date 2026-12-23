@@ -1,12 +1,14 @@
 // 《蟻境》自我測試：只使用暫時資料庫，不碰正式存檔
 import { APP_VERSION, FORMAT_VERSION, DB_NAME, MAX_LOCAL_BACKUPS } from '../js/config.js';
-import { createNewSave, validateSave, countAnts, settle, migrateSave, prepareSave, addEvent } from '../js/schema.js';
+import { createNewSave, validateSave, countAnts, migrateSave, prepareSave, addEvent } from '../js/schema.js';
 import { buildExport, parseImport } from '../js/backup.js';
 import { SaveStore, ConflictError } from '../js/storage.js';
 import { cleanName, deepClone, checksumOf } from '../js/util.js';
 import { WORLD } from '../js/config.js';
 import { tubeGeometry, testMazeGeometry, inWalkable, regionAt, bodyPlan } from '../js/geometry.js';
-import { NavField } from '../js/nav.js';
+import { NavField, routeLength } from '../js/nav.js';
+import * as Life from '../js/life.js';
+import { LIFE } from '../js/config.js';
 import { AntSim } from '../js/sim.js';
 
 const results = [];
@@ -52,24 +54,15 @@ async function run() {
   await t('驗證拒絕：兩隻蟻后', () => expect(!bad((s) => { s.colony.ants[1].caste = 'queen'; }).ok, '未拒絕'));
   await t('驗證拒絕：沒有蟻后', () => expect(!bad((s) => { s.colony.ants[0].caste = 'worker'; }).ok, '未拒絕'));
   await t('驗證拒絕：個體編號重複', () => expect(!bad((s) => { s.colony.ants[2].id = s.colony.ants[1].id; }).ok, '未拒絕'));
-  await t('驗證拒絕：負數的卵', () => expect(!bad((s) => { s.colony.brood.eggs = -1; }).ok, '未拒絕'));
+  await t('驗證拒絕：發育時間為負數的卵', () => expect(!bad((s) => { s.colony.brood.push({ id: 'b9', stage: 'egg', age: -1, dur: 100, hungry: 0 }); }).ok, '未拒絕'));
+  await t('驗證拒絕：負數的存糧', () => expect(!bad((s) => { s.colony.store.sugar = -0.5; }).ok, '未拒絕'));
+  await t('驗證拒絕：食物盤放在覓食區外', () => expect(!bad((s) => { s.feeders.sugar.x = 250; }).ok, '未拒絕'));
   await t('驗證拒絕：個體位置超出桌面', () => expect(!bad((s) => { s.colony.ants[3].x = 99999; }).ok, '未拒絕'));
   await t('驗證拒絕：較新的存檔格式', () => {
     const v = bad((s) => { s.formatVersion = FORMAT_VERSION + 1; });
     expect(!v.ok && v.status === 'newer', '狀態應為 newer');
   });
   await t('驗證拒絕：不是蟻境存檔', () => expect(!validateSave({ kind: 'x' }).ok, '未拒絕'));
-
-  await t('結算：時間前進會推進，時間倒退不回撥', () => {
-    const s = createNewSave('時鐘');
-    const t0 = s.lastSettledAt;
-    let r = settle(s, t0 + 60000);
-    expect(r.advancedMs === 60000 && s.lastSettledAt === t0 + 60000, '前進錯誤');
-    r = settle(s, t0 - 3600000);
-    expect(r.clockBack && r.advancedMs === 0 && s.lastSettledAt === t0 + 60000, '倒退時被回撥');
-    r = settle(s, t0 + 60000);
-    expect(r.advancedMs === 0, '重複結算');
-  });
 
   await t('格式轉換在副本上進行，原檔不變；缺轉換程式時失敗', () => {
     const s = createNewSave('轉換');
@@ -244,6 +237,149 @@ async function run() {
     expect(validateSave(s).ok, '修正後存檔不合法');
   });
 
+  // ---- 第 3、4 天：覓食、生命週期與離線結算（測試時鐘，不改手機時間） ----
+  const H = 3600e3;
+  const T0 = Date.UTC(2026, 11, 22, 10, 0, 0);
+  const wNeed = bodyPlan({ size: 6.8, caste: 'worker' }).pathRadius + 0.15;
+  const base = createNewSave('時鐘測試', T0);
+  for (const k of ['sugar', 'water']) base.feeders[k].dist = routeLength(tubeField, ...tube.home, base.feeders[k].x, base.feeders[k].y, wNeed);
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const growth = [];
+
+  await t('工蟻擠得過棉塞縫隙，蟻后過不去', () => {
+    const qNeed = bodyPlan({ size: 11, caste: 'queen' }).pathRadius + 0.15;
+    const bigW = bodyPlan({ size: 7.4, caste: 'worker' }).pathRadius + 0.15;
+    expect(routeLength(tubeField, ...tube.home, 392, 42, bigW) > 0, '最大的工蟻出不去');
+    expect(routeLength(tubeField, ...tube.home, 392, 42, qNeed) === null, '蟻后出得去');
+  });
+
+  await t('移動食物盤後路線跟著改變', () => {
+    const a = tubeField.findPath(...tube.home, 392, 42, wNeed);
+    const b = tubeField.findPath(...tube.home, 420, 84, wNeed);
+    const la = routeLength(tubeField, ...tube.home, 392, 42, wNeed); const lb = routeLength(tubeField, ...tube.home, 420, 84, wNeed);
+    expect(JSON.stringify(a[a.length - 1]) !== JSON.stringify(b[b.length - 1]) && Math.abs(la - lb) > 5, `路線長度 ${la.toFixed(0)} → ${lb.toFixed(0)}`);
+    const s = clone(base); Life.moveFeeder(s, 'sugar', 420, 84, lb);
+    expect(validateSave(s).ok && s.feeders.sugar.dist === Math.round(lb * 10) / 10, '移動後存檔不正確');
+  });
+
+  // 正常照顧：每小時打開一次並加滿
+  const careRun = (hours) => {
+    const s = clone(base);
+    for (let m = 1; m <= hours * 60; m++) {
+      const now = T0 + m * 60e3;
+      Life.settle(s, now);
+      if (m % 60 === 0) { Life.fillDish(s, 'sugar'); Life.fillDish(s, 'water'); }
+      Life.markActive(s, now);
+    }
+    return s;
+  };
+  const care = careRun(5);
+  await yieldUI();
+  const M = care.life.milestones; const at = (v) => (v - T0) / 60e3;
+  await t('生命週期時程（正常照顧）：3～5 分鐘見卵、15～30 分孵化、45～60 分化蛹、1～2 小時羽化、3～5 小時達 20 工', () => {
+    const r = [at(M.firstEgg), at(M.firstLarva), at(M.firstPupa), at(M.firstWorker), at(M.reached20)];
+    const ok = r[0] >= 3 && r[0] <= 5 && r[1] >= 15 && r[1] <= 30 && r[2] >= 45 && r[2] <= 60 && r[3] >= 60 && r[3] <= 120 && r[4] >= 180 && r[4] <= 300;
+    expect(ok, `實際：卵 ${r[0].toFixed(1)}、孵化 ${r[1].toFixed(1)}、化蛹 ${r[2].toFixed(1)}、羽化 ${r[3].toFixed(1)}、20 工 ${r[4] ? r[4].toFixed(0) : '未達'} 分鐘`);
+  });
+
+  for (const hours of [1, 5, 24]) {
+    await t(`走過 ${hours} 小時：一次結算、分段結算、每段存檔重開結算，結果完全相同`, async () => {
+      const end = T0 + hours * H;
+      const a = clone(base); Life.settle(a, end);
+      const b = clone(base); let tt = T0; let i = 0;
+      while (tt < end) { tt = Math.min(end, tt + 37e3 + (i++ * 7919) % 900e3); Life.settle(b, tt); }
+      let c = clone(base); tt = T0; i = 0;
+      while (tt < end) { tt = Math.min(end, tt + 600e3 + ((i++ * 104729) % 3) * H / 3); Life.settle(c, tt); c = clone(c); }
+      const ja = JSON.stringify(a);
+      expect(ja === JSON.stringify(b), '分段結算結果不同');
+      expect(ja === JSON.stringify(c), '存檔重開結算結果不同');
+      expect(validateSave(a).ok, '結算後存檔不合法');
+      const st = a.colony.store; const n = Life.counts(a);
+      expect([st.sugar, st.water, a.food.sugarWater, a.food.water].every((v) => v >= 0), '出現負數');
+      growth.push({ h: hours, ...n, sugar: st.sugar, water: st.water, dishS: a.food.sugarWater, dishW: a.food.water });
+      await yieldUI();
+    });
+  }
+
+  await t('短時間反覆開啟（每秒結算 1 次，共 30 分鐘）與一次結算相同', () => {
+    const a = clone(base); Life.settle(a, T0 + 1800e3);
+    const b = clone(base); for (let k = 1; k <= 1800; k++) Life.settle(b, T0 + k * 1000);
+    expect(JSON.stringify(a) === JSON.stringify(b), '結果不同');
+  });
+
+  await t('時間倒退：不回撥、不重複發放；時鐘追上後照常', () => {
+    const a = clone(base); Life.settle(a, T0 + 2 * H);
+    const snap = JSON.stringify(a.colony) + JSON.stringify(a.food) + a.life.tick;
+    const r = Life.settle(a, T0 + 0.5 * H);
+    expect(r.clockBack && r.ticks === 0, '倒退時有結算');
+    expect(snap === JSON.stringify(a.colony) + JSON.stringify(a.food) + a.life.tick, '倒退時資料改變');
+    Life.settle(a, T0 + 2 * H);
+    expect(snap === JSON.stringify(a.colony) + JSON.stringify(a.food) + a.life.tick, '回到原時間時重複發放');
+    const b = clone(base); Life.settle(b, T0 + 3 * H); Life.settle(a, T0 + 3 * H);
+    expect(JSON.stringify(a.colony) === JSON.stringify(b.colony), '追上後結果不同');
+  });
+
+  await t('休假 10 小時：期間不成長、不消耗、沒有事件；結束後不補算', () => {
+    const a = clone(base); Life.settle(a, T0 + 1 * H);
+    Life.startVacation(a, T0 + 1 * H);
+    const snap = JSON.stringify(a.colony) + JSON.stringify(a.food); const ev = a.events.length;
+    for (let k = 1; k <= 10; k++) Life.settle(a, T0 + (1 + k) * H);
+    expect(snap === JSON.stringify(a.colony) + JSON.stringify(a.food) && a.events.length === ev, '休假期間有變化');
+    Life.endVacation(a, T0 + 11 * H);
+    Life.settle(a, T0 + 12 * H);
+    const b = clone(base); Life.settle(b, T0 + 1 * H); Life.settle(b, T0 + 2 * H);
+    // 羽化時間（born）是實際時間，會晚 10 小時；比較時只看成長本身
+    const norm = (s) => JSON.stringify({ ...s.colony, ants: s.colony.ants.map(({ born, ...r }) => r) });
+    expect(norm(a) === norm(b), '休假後的進度不等於「少 10 小時」');
+    expect(a.colony.ants.filter((x) => x.born).every((x, i) => x.born - b.colony.ants.filter((y) => y.born)[i].born === 10 * H), '羽化時間沒有順延 10 小時');
+  });
+
+  await t('三天沒有食物也沒有開啟：保住蟻后與 5 隻工蟻，沒有負數', () => {
+    const a = clone(base); a.food.sugarWater = 0; a.food.water = 0; a.colony.store = { sugar: 0, water: 0 };
+    Life.settle(a, T0 + 72 * H);
+    const n = Life.counts(a);
+    expect(n.queens === 1 && n.workers >= LIFE.coreWorkers, `蟻后 ${n.queens}、工蟻 ${n.workers}`);
+    expect([a.colony.store.sugar, a.colony.store.water, a.food.sugarWater, a.food.water].every((v) => v >= 0), '出現負數');
+  });
+
+  await t('食物只扣一次：盤子、搬運中、存糧、消耗的數量完全對得上', () => {
+    const a = careRun(8); const S = a.life.stats;
+    for (const k of ['sugar', 'water']) {
+      const dish = k === 'sugar' ? a.food.sugarWater : a.food.water;
+      const transit = a.life.trips.filter((tr) => tr.kind === k && tr.taken).reduce((x, tr) => x + tr.taken, 0);
+      expect(Math.abs(LIFE.dishCapacity + S.filled[k] - dish - S.taken[k]) < 1e-6, `${k} 盤子數量不符`);
+      expect(Math.abs(S.taken[k] - S.delivered[k] - transit - S.lost[k]) < 1e-6, `${k} 搬運數量不符`);
+      expect(Math.abs(10 + S.delivered[k] - S.eaten[k] - a.colony.store[k]) < 1e-6, `${k} 存糧數量不符`);
+    }
+  });
+
+  await t('搬運途中存檔重開：不複製食物、不遺失工蟻', () => {
+    const a = clone(base); let tt = T0; let found = null;
+    while (!found && tt < T0 + H) { tt += 10e3; Life.settle(a, tt); found = a.life.trips.find((tr) => tr.taken > 0 && a.life.tick < tr.endTick); }
+    expect(found, '找不到搬運中的時刻');
+    const reopened = clone(a);
+    const ants = reopened.colony.ants.length;
+    const c = clone(a); Life.settle(c, tt + 120e3); Life.settle(reopened, tt + 120e3);
+    expect(JSON.stringify(c) === JSON.stringify(reopened), '重開後結果不同');
+    expect(reopened.colony.ants.length === ants && reopened.life.stats.delivered[found.kind] >= found.taken, '工蟻或食物對不上');
+  });
+
+  await t('加滿重複按：只補到滿，不會疊加', () => {
+    const a = clone(base); a.food.sugarWater = 12;
+    const x1 = Life.fillDish(a, 'sugar'); const x2 = Life.fillDish(a, 'sugar'); const x3 = Life.fillDish(a, 'sugar');
+    expect(x1 === LIFE.dishCapacity - 12 && x2 === 0 && x3 === 0 && a.food.sugarWater === LIFE.dishCapacity, `${x1}/${x2}/${x3}`);
+  });
+
+  await t('舊存檔（格式 v1）升級到 v2：名稱、編號、個體不變，生命週期從開啟時開始', () => {
+    const v1 = clone(base); v1.formatVersion = 1;
+    delete v1.feeders; delete v1.life; delete v1.colony.store; v1.colony.brood = { eggs: 0, larvae: 0, pupae: 0 };
+    const before = JSON.stringify({ n: v1.colony.name, id: v1.colonyId, ants: v1.colony.ants });
+    const p = prepareSave(v1);
+    expect(p.ok && p.migrated && p.save.formatVersion === 2, p.errors.join('；'));
+    expect(before === JSON.stringify({ n: p.save.colony.name, id: p.save.colonyId, ants: p.save.colony.ants }), '內容改變');
+    expect(p.save.life.origin === null && v1.formatVersion === 1, '起點或原檔不正確');
+  });
+
   // ---- IndexedDB（暫時資料庫） ----
   const store = new SaveStore(testDb);
   try {
@@ -320,6 +456,7 @@ async function run() {
     await SaveStore.deleteDatabase(testDb);
   }
 
+  window.__growth = growth;
   return results;
 }
 
@@ -338,6 +475,13 @@ function show() {
   const sum = document.getElementById('sum');
   sum.textContent = `${pass} / ${results.length} 項通過` + (pass === results.length ? '' : '（有失敗項目）');
   sum.className = 'sum ' + (pass === results.length ? 'pass' : 'fail');
+  const g = document.getElementById('growth');
+  if (g && window.__growth && window.__growth.length) {
+    g.innerHTML = '<h2 style="font-size:16px;margin:16px 0 4px">成長結算（測試時鐘，建群後不照顧）</h2>'
+      + '<table><thead><tr><th>經過</th><th>工蟻</th><th>卵／幼蟲／蛹</th><th>巢內糖／水</th><th>糖水盤／飲水盤</th></tr></thead><tbody>'
+      + window.__growth.map((r) => `<tr><td>${r.h} 小時</td><td>${r.workers}</td><td>${r.eggs}／${r.larvae}／${r.pupae}</td><td>${r.sugar.toFixed(1)}／${r.water.toFixed(1)}</td><td>${r.dishS.toFixed(0)}／${r.dishW.toFixed(0)}</td></tr>`).join('')
+      + '</tbody></table><p style="font-size:12px;color:#b9aa92">三種結算方式（一次、分段、每段存檔重開）的結果完全相同才算通過。</p>';
+  }
   document.body.dataset.done = '1';
   document.body.dataset.pass = String(pass);
   document.body.dataset.total = String(results.length);

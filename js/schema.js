@@ -4,6 +4,9 @@ import {
   MAX_EVENTS, NAME_MAX_LEN,
 } from './config.js';
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
+import { newLife, defaultFeeders } from './life.js';
+import { feederAllowed } from './geometry.js';
+import { LIFE } from './config.js';
 
 const T = WORLD.tube;
 
@@ -47,10 +50,13 @@ export function createNewSave(name, now = Date.now()) {
       species: SPECIES.id,
       nest: { type: 'test-tube', id: 'tube-1' },
       ants,
-      brood: { eggs: 0, larvae: 0, pupae: 0 },
+      brood: [],                       // v2：每一顆卵、幼蟲、蛹各自計時
+      store: { sugar: 10, water: 10 },  // v2：巢內存糧（滴）
     },
     economy: { coins: 0 },
-    food: { sugarWater: 0, water: 0, protein: 0 },
+    food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
+    feeders: defaultFeeders(),
+    life: newLife(now),
     events: [{ t: now, type: 'founded', text: `建立族群「${name}」：一后五工，住進試管` }],
     view: null,
     settings: {},
@@ -63,23 +69,14 @@ export function countAnts(save) {
     if (a.caste === 'queen') queens++;
     else if (a.caste === 'worker') workers++;
   }
-  const b = save.colony.brood;
-  return { queens, workers, eggs: b.eggs, larvae: b.larvae, pupae: b.pupae, adults: queens + workers };
+  let eggs = 0; let larvae = 0; let pupae = 0;
+  for (const b of save.colony.brood) { if (b.stage === 'egg') eggs++; else if (b.stage === 'larva') larvae++; else if (b.stage === 'pupa') pupae++; }
+  return { queens, workers, eggs, larvae, pupae, adults: queens + workers };
 }
 
 export function addEvent(save, type, text, now = Date.now()) {
   save.events.push({ t: now, type, text });
   if (save.events.length > MAX_EVENTS) save.events.splice(1, save.events.length - MAX_EVENTS); // 保留建群事件
-}
-
-// 時間結算。第 1 天沒有成長模擬，只推進「最後結算時間」。
-// 時間倒退時不回撥、不重複發放；等時鐘追上後才繼續。
-export function settle(save, now) {
-  if (!Number.isFinite(now)) return { advancedMs: 0, clockBack: false };
-  if (now < save.lastSettledAt) return { advancedMs: 0, clockBack: true };
-  const advancedMs = now - save.lastSettledAt;
-  save.lastSettledAt = now;
-  return { advancedMs, clockBack: false };
 }
 
 // ---------- 驗證 ----------
@@ -140,13 +137,45 @@ export function validateSave(save) {
     }
     if (queens !== 1) e.push(`蟻后數量應為 1，實際為 ${queens}`);
   }
-  const b = c.brood;
-  if (!b || !isCount(b.eggs, 1e6) || !isCount(b.larvae, 1e6) || !isCount(b.pupae, 1e6)) e.push('卵、幼蟲或蛹的數量無效');
+  if (!Array.isArray(c.brood) || c.brood.length > 100000) e.push('卵、幼蟲或蛹的資料無效');
+  else {
+    const bids = new Set();
+    for (const b of c.brood) {
+      if (!b || typeof b.id !== 'string' || bids.has(b.id)) { e.push('卵、幼蟲或蛹的編號無效或重複'); break; }
+      bids.add(b.id);
+      if (!['egg', 'larva', 'pupa'].includes(b.stage)) { e.push('發育階段無效'); break; }
+      if (![b.age, b.dur, b.hungry].every((v) => isNum(v) && v >= 0 && v <= 1e9)) { e.push('發育時間無效'); break; }
+    }
+  }
+  if (!c.store || ![c.store.sugar, c.store.water].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('巢內存糧無效');
 
   if (!save.economy || !isCount(save.economy.coins, 1e12)) e.push('金幣數量無效');
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
+  const fd = save.feeders;
+  if (!fd || !['sugar', 'water'].every((k) => fd[k] && isNum(fd[k].x) && isNum(fd[k].y) && feederAllowed(fd[k].x, fd[k].y) && (fd[k].dist === null || (isNum(fd[k].dist) && fd[k].dist > 0)))) e.push('食物盤位置無效');
+  const L = save.life;
+  if (!L || typeof L !== 'object') e.push('生命週期資料缺少');
+  else {
+    if (!(L.origin === null || isTime(L.origin))) e.push('生命週期起點無效');
+    if (!isCount(L.tick, 1e10) || !isNum(L.pausedMs) || L.pausedMs < 0 || !isNum(L.layAcc) || L.layAcc < 0) e.push('生命週期計數無效');
+    if (!(L.vacation === null || (L.vacation && isTime(L.vacation.since)))) e.push('休假資料無效');
+    if (!isNum(L.lastActiveAt) && L.lastActiveAt !== null) e.push('最後活動時間無效');
+    if (!L.hunger || !isNum(L.hunger.sugar) || !isNum(L.hunger.water)) e.push('飢餓資料無效');
+    if (!Array.isArray(L.trips)) e.push('覓食資料無效');
+    else if (Array.isArray(c.ants)) {
+      const antIds = new Set(c.ants.map((a) => a.id));
+      const seen = new Set();
+      for (const tr of L.trips) {
+        if (!tr || !antIds.has(tr.antId) || seen.has(tr.antId)) { e.push('覓食中的工蟻不存在或重複'); break; }
+        seen.add(tr.antId);
+        if (!['sugar', 'water'].includes(tr.kind) || !(tr.taken === null || (isNum(tr.taken) && tr.taken >= 0))) { e.push('覓食資料無效'); break; }
+        if (![tr.startTick, tr.dishTick, tr.endTick].every((v) => Number.isInteger(v) && v >= 0) || !(tr.startTick < tr.dishTick && tr.dishTick < tr.endTick)) { e.push('覓食時間無效'); break; }
+      }
+    }
+    if (!L.stats || typeof L.stats !== 'object') e.push('統計資料無效');
+  }
   if (!Array.isArray(save.events) || save.events.length > MAX_EVENTS) e.push('事件紀錄無效');
   else if (!save.events.every((ev) => ev && isNum(ev.t) && typeof ev.type === 'string' && typeof ev.text === 'string')) e.push('事件紀錄內容無效');
 
@@ -160,8 +189,32 @@ export function validateSave(save) {
 }
 
 // ---------- 格式轉換 ----------
-// MIGRATIONS[n] 把 v(n) 轉成 v(n+1)。第 1 天只有 v1，因此是空的。
-export const MIGRATIONS = {};
+// MIGRATIONS[n] 把 v(n) 轉成 v(n+1)。轉換一律在副本上進行。
+export const MIGRATIONS = {
+  // v1 → v2（0.3.0）：加入覓食區、巢內存糧、逐顆計時的卵／幼蟲／蛹與生命週期資料。
+  // 生命週期從「更新後第一次開啟」開始計時（origin = null），不追算升級前的時間。
+  1: (s) => {
+    const brood = [];
+    let n = 1;
+    const old = s.colony.brood || {};
+    for (const [stage, key] of [['egg', 'eggs'], ['larva', 'larvae'], ['pupa', 'pupae']]) {
+      for (let i = 0; i < (old[key] || 0); i++) {
+        const dur = { egg: 1140, larva: 1770, pupa: 2430 }[stage];
+        brood.push({ id: 'b' + n++, stage, age: 0, dur, hungry: 0 });
+      }
+    }
+    s.colony.brood = brood;
+    s.colony.store = { sugar: 10, water: 10 };
+    s.food = { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 };
+    s.feeders = defaultFeeders();
+    s.life = newLife(null);
+    s.life.nextId = n;
+    s.events.push({ t: s.savedAt, type: 'update', text: '加入覓食區、糖水與飲水；蟻后將在幾分鐘內開始產卵' });
+    if (s.events.length > MAX_EVENTS) s.events.splice(1, s.events.length - MAX_EVENTS);
+    s.formatVersion = 2;
+    return s;
+  },
+};
 
 // 在副本上轉換；原物件不會被修改。失敗會丟出錯誤。
 export function migrateSave(save, registry = MIGRATIONS, target = FORMAT_VERSION) {

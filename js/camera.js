@@ -4,15 +4,18 @@ import { WORLD } from './config.js';
 
 const T = WORLD.tube;
 // 起始畫面要容納的世界範圍（試管與四周）
-const FIT = { x0: T.x0 - 25, x1: T.x1 + 25, h: 64 };
-const HOME_DY = -7;   // 預設鏡頭稍微往上，讓牆面露出來
+const O = WORLD.outworld;
+// 起始畫面要容納試管與覓食區
+const FIT = { x0: T.x0 - 18, x1: O.x1 + 14, h: 78 };
+const HOME_X = (FIT.x0 + FIT.x1) / 2;
+const HOME_Y = 55;
 const Z_MIN = 0.45;
 const Z_MAX = 9;
 
 export class Camera {
   constructor() {
-    this.cx = (T.x0 + T.x1) / 2;
-    this.cy = T.cy + HOME_DY;
+    this.cx = HOME_X;
+    this.cy = HOME_Y;
     this.z = 1;
     this.vw = 1; this.vh = 1;
     this.insetTop = 0; this.insetBottom = 0;
@@ -62,16 +65,16 @@ export class Camera {
   }
 
   reset() {
-    this.cx = (T.x0 + T.x1) / 2;
-    this.cy = T.cy + HOME_DY;
+    this.cx = HOME_X;
+    this.cy = HOME_Y;
     this.z = 1;
   }
 
   clamp() {
     if (!Number.isFinite(this.z)) this.z = 1;
     this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
-    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : (T.x0 + T.x1) / 2));
-    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : T.cy + HOME_DY));
+    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : HOME_X));
+    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : HOME_Y));
   }
 
   getState() { return { cx: Math.round(this.cx * 100) / 100, cy: Math.round(this.cy * 100) / 100, z: Math.round(this.z * 1000) / 1000 }; }

@@ -3,11 +3,13 @@
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
 import { WORLD, MAX_DPR } from './config.js';
-import { seededRandom } from './util.js';
+import { seededRandom, fnv1a } from './util.js';
 import { bodyCircles, bodyOutside, ANT_SHAPE } from './geometry.js';
 
 const T = WORLD.tube;
+const O = WORLD.outworld;
 const R_OUT = T.r + T.glass;
+const GAP_Y = T.cy + T.r - T.plugGap;   // 棉塞下緣
 
 function makeLayer(alpha) {
   const c = document.createElement('canvas');
@@ -22,6 +24,8 @@ export class Renderer {
     this.dpr = 1;
     this.grain = makeGrain();
     this.fibers = makeFibers();
+    this.sand = makeSand();
+    this.broodPos = new Map();
     this.back = makeLayer(false);
     this.front = makeLayer(true);
   }
@@ -52,6 +56,7 @@ export class Renderer {
     drawRoom(b, c.vw, c.vh);
     this.worldTransform(b);
     drawDesk(b, this.grain, s);
+    drawOutworld(b, s, this.dpr, this.sand);
     drawTubeBack(b, s, this.fibers, this.dpr);
     const f = this.front.ctx;
     f.setTransform(1, 0, 0, 1, 0, 0);
@@ -74,8 +79,15 @@ export class Renderer {
       const sel = state.selectedId;
       // 蟻后先畫，工蟻疊在上面
       const ants = state.save.colony.ants;
+      // 食物盤、卵堆在螞蟻底下
+      if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s);
+      if (state.geom && state.geom.broodPile) this.drawBrood(ctx, state.save.colony.brood, state.geom.broodPile, s);
+      const carry = state.carry || null;
       for (const a of ants) if (a.caste === 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
-      for (const a of ants) if (a.caste !== 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
+      for (const a of ants) if (a.caste !== 'queen') {
+        drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
+        if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
+      }
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.front.c, 0, 0);
@@ -131,6 +143,18 @@ export class Renderer {
         ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.stroke();
       }
     }
+  }
+
+  // 點到食物盤：熱區至少 22 CSS 像素
+  hitDish(sx, sy, save) {
+    if (!save || !save.feeders) return null;
+    const s = this.cam.scale;
+    const [wx, wy] = this.cam.screenToWorld(sx, sy);
+    for (const kind of ['sugar', 'water']) {
+      const f = save.feeders[kind];
+      if (Math.hypot(f.x - wx, f.y - wy) * s <= Math.max(22, 5 * s)) return kind;
+    }
+    return null;
   }
 
   // 依畫面距離找最近的個體；熱區半徑至少 22 CSS 像素（直徑 44）
@@ -362,6 +386,10 @@ function drawTubeFront(ctx, s, fibers) {
   ctx.beginPath();
   ctx.rect(T.plugStart, T.cy - T.r, T.x1 - T.plugStart, 2 * T.r);
   ctx.ellipse(T.x1 + 3, T.cy, 7, T.r + 1.2, 0, 0, Math.PI * 2);
+  ctx.clip();
+  // 下緣留一條縫：工蟻從這裡進出覓食區（與 geometry.js 的 plug-gap 同一尺寸）
+  ctx.beginPath();
+  ctx.rect(T.plugStart - 1, T.cy - T.r - 3, 40, GAP_Y - (T.cy - T.r - 3));
   ctx.clip();
   ctx.fillStyle = '#e9e4da';
   ctx.fillRect(T.plugStart, T.cy - T.r - 2, T.x1 + 12 - T.plugStart, 2 * T.r + 4);
@@ -625,3 +653,134 @@ function drawFront(ctx, L, q, ap, S) {
     ctx.beginPath(); ctx.moveTo(fx - Math.cos(tf) * 0.07 * L, fy - Math.sin(tf) * 0.07 * L); ctx.lineTo(fx, fy); ctx.stroke();
   }
 }
+
+
+// ---------- 覓食區（透明盒） ----------
+function makeSand() {
+  const rnd = seededRandom('antarium-sand');
+  const g = [];
+  for (let i = 0; i < 520; i++) g.push({ x: O.x0 + rnd() * (O.x1 - O.x0), y: O.y0 + rnd() * (O.y1 - O.y0), r: 0.2 + rnd() * 0.55, l: rnd() });
+  return g;
+}
+
+function drawOutworld(ctx, s, dpr, sand) {
+  const w = O.wall;
+  // 投影
+  ctx.save();
+  const OFF = 4000 / s;
+  ctx.shadowColor = 'rgba(20,10,0,0.3)';
+  ctx.shadowBlur = Math.min(60, 7 * s * dpr);
+  ctx.shadowOffsetX = (OFF + 2) * s * dpr;
+  ctx.shadowOffsetY = 6 * s * dpr;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(O.x0 - w - OFF, O.y0 - w, O.x1 - O.x0 + 2 * w, O.y1 - O.y0 + 2 * w);
+  ctx.restore();
+  // 底部：細沙
+  const fl = ctx.createLinearGradient(0, O.y0, 0, O.y1);
+  fl.addColorStop(0, '#b89a6c');
+  fl.addColorStop(1, '#a88a5e');
+  ctx.fillStyle = fl;
+  ctx.fillRect(O.x0, O.y0, O.x1 - O.x0, O.y1 - O.y0);
+  for (const g of sand) {
+    ctx.fillStyle = g.l < 0.5 ? `rgba(90,62,30,${0.25 + g.l * 0.3})` : `rgba(255,240,210,${0.15 + (g.l - 0.5) * 0.4})`;
+    ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill();
+  }
+  // 內側陰影（盒壁擋光）
+  const ins = ctx.createLinearGradient(0, O.y0, 0, O.y0 + 8);
+  ins.addColorStop(0, 'rgba(40,25,10,0.35)'); ins.addColorStop(1, 'rgba(40,25,10,0)');
+  ctx.fillStyle = ins; ctx.fillRect(O.x0, O.y0, O.x1 - O.x0, 8);
+  // 壓克力盒壁
+  ctx.lineWidth = w;
+  ctx.strokeStyle = 'rgba(225,240,245,0.55)';
+  ctx.strokeRect(O.x0 - w / 2, O.y0 - w / 2, O.x1 - O.x0 + w, O.y1 - O.y0 + w);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 0.5;
+  ctx.strokeRect(O.x0 - w - 0.25, O.y0 - w - 0.25, O.x1 - O.x0 + 2 * w + 0.5, O.y1 - O.y0 + 2 * w + 0.5);
+  // 左牆上試管穿過的開孔
+  ctx.fillStyle = 'rgba(30,20,10,0.35)';
+  ctx.fillRect(O.x0 - w, T.cy - R_OUT - 0.6, w, 2 * R_OUT + 1.2);
+}
+
+// 瓶蓋做的食物盤：液面高低代表剩餘量
+function drawDish(ctx, kind, f, food, placing, s) {
+  if (!f) return;
+  const R = 4.6;
+  const amount = kind === 'sugar' ? food.sugarWater : food.water;
+  const frac = Math.max(0, Math.min(1, amount / 60));
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.ellipse(f.x + 0.5, f.y + 0.8, R + 0.4, R + 0.3, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = kind === 'sugar' ? '#f2efe8' : '#e9f1f4';
+  ctx.beginPath(); ctx.arc(f.x, f.y, R, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,110,100,0.6)'; ctx.lineWidth = 0.35;
+  ctx.beginPath(); ctx.arc(f.x, f.y, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(f.x, f.y, R - 0.9, 0, Math.PI * 2); ctx.stroke();
+  if (frac > 0) {
+    const col = kind === 'sugar' ? [214, 150, 50] : [90, 165, 215];
+    const g = ctx.createRadialGradient(f.x - 1, f.y - 1, 0.3, f.x, f.y, R - 1);
+    g.addColorStop(0, `rgba(${col[0] + 30},${col[1] + 40},${col[2] + 30},${0.35 + 0.55 * frac})`);
+    g.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},${0.3 + 0.6 * frac})`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(f.x, f.y, (R - 1) * (0.55 + 0.45 * frac), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath(); ctx.ellipse(f.x - 1.2, f.y - 1.3, 0.9, 0.45, -0.6, 0, Math.PI * 2); ctx.fill();
+  }
+  if (placing) {
+    ctx.strokeStyle = 'rgba(255,214,120,0.95)'; ctx.lineWidth = 1.6 / s;
+    ctx.setLineDash([4 / s, 3 / s]);
+    ctx.beginPath(); ctx.arc(f.x, f.y, R + 2, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeRect(O.x0 + 6, O.y0 + 6, O.x1 - O.x0 - 12, O.y1 - O.y0 - 12);
+    ctx.setLineDash([]);
+  }
+}
+
+function drawDroplet(ctx, a, kind) {
+  const L = a.size; const d = 0.5 * L;
+  const x = a.x + Math.cos(a.a) * d; const y = a.y + Math.sin(a.a) * d;
+  ctx.fillStyle = kind === 'sugar' ? 'rgba(235,170,60,0.92)' : 'rgba(120,190,235,0.92)';
+  ctx.beginPath(); ctx.arc(x, y, 0.1 * L, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.beginPath(); ctx.arc(x - 0.03 * L, y - 0.03 * L, 0.03 * L, 0, Math.PI * 2); ctx.fill();
+}
+
+// 卵、幼蟲、蛹依階段分開堆放：卵在最靠水的一側，蛹（繭）在外側
+Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
+  if (!brood || !brood.length) return;
+  const bands = { egg: [0, 0.38], larva: [0.28, 0.7], pupa: [0.6, 1] };
+  const W = pile.x1 - pile.x0; const H = pile.y1 - pile.y0;
+  for (const b of brood) {
+    let p = this.broodPos.get(b.id);
+    if (!p || p.stage !== b.stage) {
+      const h = parseInt(fnv1a('brood|' + b.id + '|' + b.stage), 16);
+      const u = (h & 0xffff) / 0xffff; const v = ((h >>> 16) & 0xffff) / 0xffff;
+      const [a0, a1] = bands[b.stage];
+      p = { stage: b.stage, x: pile.x0 + W * (a0 + (a1 - a0) * u), y: pile.y0 + H * (0.15 + 0.85 * v), rot: u * 6.28 };
+      this.broodPos.set(b.id, p);
+    }
+    const prog = Math.min(1, b.age / (b.dur || 1));
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+    if (b.stage === 'egg') {
+      ctx.fillStyle = 'rgba(250,247,238,0.95)';
+      ctx.beginPath(); ctx.ellipse(0, 0, 0.42, 0.28, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (b.stage === 'larva') {
+      const rx = 0.55 + 1.55 * prog; const ry = 0.38 + 0.62 * prog;
+      ctx.fillStyle = 'rgba(246,238,215,0.96)';
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(180,160,120,0.6)'; ctx.lineWidth = 0.08;
+      for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.moveTo(i * rx * 0.3, -ry * 0.85); ctx.lineTo(i * rx * 0.3, ry * 0.85); ctx.stroke(); }
+      if (b.hungry > 0) { ctx.fillStyle = 'rgba(150,120,80,0.35)'; ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
+    } else {
+      // 繭：長度約為工蟻體長的六成，一端有較深的斑點
+      ctx.fillStyle = '#cfb48a';
+      ctx.beginPath(); ctx.ellipse(0, 0, 2.0, 1.0, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(90,60,30,0.45)';
+      ctx.beginPath(); ctx.ellipse(1.6, 0, 0.38, 0.55, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,240,210,0.35)'; ctx.lineWidth = 0.1;
+      ctx.beginPath(); ctx.ellipse(0, 0, 2.0, 1.0, 0, -2.5, -0.6); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (this.broodPos.size > brood.length * 2 + 50) {
+    const keep = new Set(brood.map((b) => b.id));
+    for (const k of this.broodPos.keys()) if (!keep.has(k)) this.broodPos.delete(k);
+  }
+};

@@ -25,7 +25,8 @@
 <p><button id="run" type="button">重新執行</button></p>
 <p class="env" id="env"></p>
 <div class="sum" id="sum">執行中…</div>
+<div id="growth"></div>
 <table><thead><tr><th>結果</th><th>項目</th><th>說明</th></tr></thead><tbody id="rows"></tbody></table>
-<script type="module" src="selftest.js"></script>
+<script type="module">import { boot } from "./boot.js"; boot("./selftest.js");</script>
 </body>
 </html>

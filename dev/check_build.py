@@ -19,6 +19,11 @@ sw_v = re.search(r"const VERSION\s*=\s*'([^']+)'", sw).group(1)
 if app_v != sw_v:
     errors.append(f'版本不一致：config.js {app_v} / sw.js {sw_v}')
 
+boot = (root / 'tests/boot.js').read_text(encoding='utf-8')
+boot_v = re.search(r"EXPECTED = '([^']+)'", boot).group(1)
+if boot_v != app_v:
+    errors.append(f'tests/boot.js 的 EXPECTED（{boot_v}）與 APP_VERSION（{app_v}）不一致')
+
 core_block = re.search(r'const CORE = \[(.*?)\];', sw, re.S).group(1)
 core = re.findall(r"'([^']+)'", core_block)
 for c in core:

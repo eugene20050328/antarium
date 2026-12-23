@@ -3,7 +3,7 @@
 // 都不行就停在原地。卡住時重新尋路，連續失敗就換目的地。位置只會連續移動，不會跳。
 // 模擬只依時間（秒）與世界座標（公釐）計算，不讀鏡頭縮放。
 import { ANT_MOTION } from './config.js';
-import { bodyPlan, bodyCircles, straightBack, bodyOutside } from './geometry.js';
+import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt } from './geometry.js';
 import { NavField } from './nav.js';
 import { seededRandom } from './util.js';
 
@@ -139,12 +139,41 @@ export class AntSim {
     ag.antPhase += h * (ag.moving ? 7 : 2.2);
     if (ag.mode === 'idle') {
       ag.moving = false;
+      if (ag.task) {
+        // 有任務（例如外出覓食）：不在任務地點就出發，到了就停在那裡等
+        const tk = ag.task;
+        if (Math.hypot(tk.x - ag.ant.x, tk.y - ag.ant.y) > tk.r) {
+          ag.idleLeft -= h;
+          if (ag.idleLeft <= 0 && !this.goTo(ag.ant.id, tk.x, tk.y)) ag.idleLeft = 1;
+        }
+        return false;
+      }
       ag.idleLeft -= h;
       if (ag.idleLeft <= 0) this.chooseTarget(ag);
       return false;
     }
     return this.follow(ag, h);
   }
+
+  // 由結算模型指派的任務：前往 (x, y)。key 改變時立刻改道
+  setTask(id, x, y, key) {
+    const ag = this.agents.get(id);
+    if (!ag) return;
+    if (ag.task && ag.task.key === key) return;
+    ag.task = { x, y, key, r: 0.5 * ag.plan.L };
+    ag.idleLeft = 0;
+    if (!this.goTo(id, x, y)) { ag.mode = 'idle'; ag.idleLeft = 1; }
+  }
+
+  clearTask(id) {
+    const ag = this.agents.get(id);
+    if (!ag || !ag.task) return;
+    ag.task = null;
+    ag.mode = 'idle';
+    ag.idleLeft = 0.5 + this.rnd() * 1.5;
+  }
+
+  taskOf(id) { const ag = this.agents.get(id); return ag ? ag.task : null; }
 
   // 先用較寬鬆的淨空找路（走在通道中間），找不到才用剛好容得下身體的淨空
   plan(ag, tx, ty) {
@@ -178,10 +207,26 @@ export class AntSim {
   chooseTarget(ag) {
     const { ant } = ag;
     const zone = ant.caste === 'queen' && this.geom.queenZone;
-    const filter = zone ? (x) => x >= zone.x0 && x <= zone.x1 : null;
+    // 沒有任務的螞蟻待在巢內；約四成工蟻會去卵堆旁照顧
+    const hasZones = this.geom.regions.some((r) => r.zone);
+    const inNest = hasZones ? (x, y) => zoneAt(this.geom, x, y) === 'nest' : () => true;
+    const pile = this.geom.broodPile;
+    const nurse = !zone && pile && this.rnd() < 0.4;
+    const filter = zone ? (x, y) => x >= zone.x0 && x <= zone.x1 && inNest(x, y)
+      : nurse ? (x, y) => x >= pile.x0 && x <= pile.x1 + 12 && inNest(x, y)
+        : inNest;
     // 目的地要容得下整個身體（任何方向），避免把頭頂在牆上
-    const t = this.field.randomOpen(Math.max(ag.need + 0.3, 0.45 * ag.plan.L), this.rnd, filter)
-      || this.field.randomOpen(ag.need + 0.3, this.rnd, filter);
+    let box = null;
+    if (hasZones) {
+      box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const r of this.geom.regions) if (r.zone === 'nest') for (const [x, y] of r.poly) {
+        box.x0 = Math.min(box.x0, x); box.y0 = Math.min(box.y0, y); box.x1 = Math.max(box.x1, x); box.y1 = Math.max(box.y1, y);
+      }
+      if (zone) { box.x0 = Math.max(box.x0, zone.x0); box.x1 = Math.min(box.x1, zone.x1); }
+      if (nurse) { box.x0 = Math.max(box.x0, pile.x0); box.x1 = Math.min(box.x1, pile.x1 + 12); }
+    }
+    const t = this.field.randomOpen(Math.max(ag.need + 0.3, 0.45 * ag.plan.L), this.rnd, filter, 200, box)
+      || this.field.randomOpen(ag.need + 0.3, this.rnd, filter, 200, box);
     const path = t && this.plan(ag, t[0], t[1]);
     if (!path || !path.length) { ag.mode = 'idle'; ag.idleLeft = 0.5 + this.rnd(); return; }
     ag.target = t; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0;

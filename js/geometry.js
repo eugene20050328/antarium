@@ -9,21 +9,39 @@ export const rectPoly = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, 
 // ---------- 場景 ----------
 // 可走區域 = 多個多邊形的聯集。barriers 只用於繪圖標示與測試說明。
 export function tubeGeometry() {
+  const O = WORLD.outworld;
   return {
     id: 'test-tube',
-    name: '試管',
+    name: '試管＋覓食區',
     regions: [
-      { id: 'tube-dry', name: '試管乾燥區', poly: rectPoly(T.wetCottonEnd, T.cy - T.r, T.plugStart, T.cy + T.r) },
+      { id: 'tube-dry', zone: 'nest', name: '試管乾燥區', poly: rectPoly(T.wetCottonEnd, T.cy - T.r, T.plugStart, T.cy + T.r) },
+      // 棉塞下緣與玻璃之間的縫，一路通到覓食盒（穿過盒子左牆的開孔）
+      { id: 'plug-gap', zone: 'passage', name: '棉塞縫隙', poly: rectPoly(T.plugStart - 2, T.cy + T.r - T.plugGap, O.x0 + 2, T.cy + T.r) },
+      { id: 'outworld', zone: 'outworld', name: '覓食區', poly: rectPoly(O.x0, O.y0, O.x1, O.y1) },
     ],
     barriers: [
       { id: 'tube-wall-top', name: '上管壁', kind: 'wall', a: [T.x0, T.cy - T.r], b: [T.x1, T.cy - T.r] },
       { id: 'tube-wall-bottom', name: '下管壁', kind: 'wall', a: [T.x0, T.cy + T.r], b: [T.x1, T.cy + T.r] },
       { id: 'wet-cotton', name: '濕棉（封閉端）', kind: 'cotton', a: [T.wetCottonEnd, T.cy - T.r], b: [T.wetCottonEnd, T.cy + T.r] },
-      { id: 'plug', name: '棉塞（開口端）', kind: 'cotton', a: [T.plugStart, T.cy - T.r], b: [T.plugStart, T.cy + T.r] },
+      { id: 'plug', name: '棉塞（開口端，下緣留縫）', kind: 'cotton', a: [T.plugStart, T.cy - T.r], b: [T.plugStart, T.cy + T.r - T.plugGap] },
     ],
-    // 蟻后偏好待在靠近水源的一側
+    // 蟻后偏好待在靠近水源的一側；卵、幼蟲、蛹堆在蟻后身邊
     queenZone: { x0: T.wetCottonEnd + 6, x1: T.wetCottonEnd + 42 },
+    broodPile: { x0: T.wetCottonEnd + 4, x1: T.wetCottonEnd + 30, y0: T.cy - 1, y1: T.cy + T.r - 1.5 },
+    home: [T.wetCottonEnd + 38, T.cy + 4],     // 搬回的食物放這裡
+    spawn: [T.wetCottonEnd + 20, T.cy + 2],    // 新工蟻羽化的位置
   };
+}
+
+export function zoneAt(geom, x, y) {
+  for (const r of geom.regions) if (pointInPoly(x, y, r.poly)) return r.zone || 'nest';
+  return null;
+}
+
+// 食物盤可以放的範圍（離牆至少 6 mm）
+export function feederAllowed(x, y) {
+  const O = WORLD.outworld;
+  return x >= O.x0 + 6 && x <= O.x1 - 6 && y >= O.y0 + 6 && y <= O.y1 - 6;
 }
 
 // 測試用迷宮：兩間房、一條窄道（工蟻可過、蟻后過不去）、一條有兩個轉角的寬道。

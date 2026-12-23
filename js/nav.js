@@ -119,9 +119,14 @@ export class NavField {
   }
 
   // 隨機挑一個淨空足夠的位置；filter(x,y) 可限制範圍
-  randomOpen(need, rnd, filter = null, tries = 200) {
+  randomOpen(need, rnd, filter = null, tries = 200, box = null) {
+    // box：只在這個範圍內抽樣（範圍小時命中率高很多）
+    const [i0, j0] = box ? this.cellOf(box.x0, box.y0) : [0, 0];
+    const [i1, j1] = box ? this.cellOf(box.x1, box.y1) : [this.w - 1, this.h - 1];
+    const ci0 = Math.max(0, i0); const cj0 = Math.max(0, j0);
+    const ci1 = Math.min(this.w - 1, i1); const cj1 = Math.min(this.h - 1, j1);
     for (let t = 0; t < tries; t++) {
-      const i = Math.floor(rnd() * this.w); const j = Math.floor(rnd() * this.h);
+      const i = ci0 + Math.floor(rnd() * (ci1 - ci0 + 1)); const j = cj0 + Math.floor(rnd() * (cj1 - cj0 + 1));
       if (this.clear[this.idx(i, j)] >= need) {
         const [x, y] = this.center(i, j);
         if (!filter || filter(x, y)) return [x, y];
@@ -233,4 +238,13 @@ class MinHeap {
     }
     return top;
   }
+}
+
+// 兩點之間的實際路線長度（mm）；找不到路時回傳 null
+export function routeLength(field, ax, ay, bx, by, need) {
+  const pts = field.findPath(ax, ay, bx, by, need);
+  if (!pts || !pts.length) return null;
+  let len = 0; let x = ax; let y = ay;
+  for (const [px, py] of pts) { len += Math.hypot(px - x, py - y); x = px; y = py; }
+  return len;
 }

@@ -24,6 +24,7 @@
     <button id="colonyChip" class="glass colony-chip" type="button" aria-label="族群資訊">
       <span class="colony-name" id="hudName">—</span>
       <span class="colony-meta"><span id="hudId">#</span>・<span id="hudCounts">—</span></span>
+      <span class="colony-meta" id="hudBrood">—</span>
       <span class="colony-save" id="hudSave">尚未儲存</span>
     </button>
   </div>
@@ -31,11 +32,13 @@
   <div class="status-bar">
     <button id="offlineChip" class="glass chip" type="button">準備離線中…</button>
     <span id="modeChip" class="glass chip mode">—</span>
+    <button id="needsChip" class="glass chip warn" type="button" hidden>—</button>
   </div>
 
   <div id="banners" class="banners"></div>
 
   <nav id="toolbar" class="toolbar glass" hidden>
+    <button type="button" data-panel="feed" class="tool"><span class="ic">🍯</span><span>餵食</span></button>
     <button type="button" data-panel="colony" class="tool"><span class="ic">🐜</span><span>族群</span></button>
     <button type="button" data-panel="backup" class="tool"><span class="ic">💾</span><span>備份</span></button>
     <button type="button" id="btnFit" class="tool"><span class="ic">⤢</span><span>視角</span></button>

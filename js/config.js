@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.2.1';
-export const FORMAT_VERSION = 1;          // 存檔格式版本；結構改變才調升
+export const APP_VERSION = '0.3.0';
+export const FORMAT_VERSION = 2;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -39,7 +39,10 @@ export const WORLD = {
     waterEnd: 192,   // 水柱終點
     wetCottonEnd: 210,
     plugStart: 318,
+    plugGap: 4,      // 棉塞下緣與玻璃之間的縫（mm）：工蟻擠得過，蟻后過不去
   },
+  // 覓食區：透明盒，試管口從左側插入
+  outworld: { x0: 344, y0: 24, x1: 434, y1: 92, wall: 1.6 },
 };
 
 // 繪圖：裝置像素比上限（降低舊手機負擔，不影響遊戲資料）
@@ -52,4 +55,33 @@ export const ANT_MOTION = {
   reverseFactor: 0.45,     // 倒退速度比例
   margin: 0.15,            // 身體與牆面的安全距離
   simStep: 1 / 30,         // 固定模擬步長
+};
+
+// ---------- 第 3、4 天：食物與生命週期（遊戲參數，全部集中在這裡） ----------
+// 單位：時間為秒，食物為「滴」。這些是遊戲節奏，不是真實生物數據。
+export const LIFE = {
+  tick: 10,                    // 結算步長（秒）。只依實際經過時間，不依動畫幀數
+  firstEgg: [180, 300],        // 建群後首次產卵：3～5 分鐘
+  layPerHour: 6.2,             // 蟻后正常產卵速度（顆／小時）
+  egg: [960, 1320],            // 卵期 16～22 分鐘 → 首批孵化約 20～27 分鐘
+  larva: [1560, 1980],         // 幼蟲期 26～33 分鐘 → 首批化蛹約 46～60 分鐘
+  pupa: [2160, 2700],          // 蛹期 36～45 分鐘 → 首批羽化約 1.4～1.7 小時
+  workerSize: [6.2, 7.4],      // 新工蟻體長範圍（mm）
+  matureAfter: 600,            // 新工蟻羽化 10 分鐘後才開始外出覓食
+  nestCapacity: 40,            // 試管可容納的工蟻數；接近時產卵變慢（空間瓶頸）
+  coreWorkers: 5,              // 核心族群：缺乏照護時不會少於蟻后＋5 隻工蟻
+  // 每小時消耗（滴）
+  eat: { worker: { sugar: 0.2, water: 0.2 }, queen: { sugar: 0.6, water: 0.3 }, larva: { sugar: 0.5, water: 0.1 } },
+  storeBase: 8,                // 巢內存糧上限 = storeBase + 每隻成蟲 1 滴
+  dishCapacity: 60,            // 糖水盤、飲水盤的容量
+  load: 1,                     // 每趟搬運的量
+  forageShare: 0.25,           // 最多幾成工蟻同時外出覓食（至少 1 隻）
+  tripSpeed: 6.75,             // 結算用的往返速度（mm/秒），比畫面上的步行稍慢
+  drinkTicks: 1,               // 在食物旁停留的步數
+  // 長時間沒打開：超過 2 小時後消耗與死亡風險降低
+  offlineAfter: 7200, offlineEat: 0.35, offlineRisk: 0.2,
+  // 缺乏照護
+  larvaStarveDie: 6 * 3600,    // 幼蟲連續挨餓 6 小時後開始可能死亡
+  adultStarveDie: 12 * 3600,   // 成蟲連續缺糖或缺水 12 小時後開始可能死亡
+  dieChancePerHour: 0.08,
 };
