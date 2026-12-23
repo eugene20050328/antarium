@@ -1,6 +1,6 @@
 // 蟻境 Antarium — 遊戲主程式：畫面、存檔、面板與流程
 import {
-  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, DISH, NESTS, ECON, WORLD,
+  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, DISH, NESTS, ECON, HUNT, WORLD,
   MAX_IMPORT_BYTES, SPECIES, MAX_LOCAL_BACKUPS, SANDBOX,
 } from './config.js';
 import { shortId, fmtTime, fmtDateTime, cleanName, deepClone } from './util.js';
@@ -13,8 +13,9 @@ import { Renderer, drawNestPreview } from './render.js';
 import { sceneOf, sceneGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, blocksGate, bodyCircles } from './geometry.js';
 import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
-import { MoveDirector } from './move.js';
+import { MoveDirector, tripHome } from './move.js';
 import { makeSandboxSave } from './sandbox.js';
+import { HuntDirector, huntStatus, layPrey } from './hunt.js';
 import { PWA, isStandalone } from './pwa.js';
 import {
   $, h, toast, modal, closeModal, askName, banner, openPanel, closePanel, kv,
@@ -57,12 +58,17 @@ const state = {
   scene: null,             // 'tube'（試管）或 'acrylic'（已拔棉塞、接上壓克力巢）
   geom: null,              // 場景幾何
   mover: null,             // 搬家進行中的指揮
+  hunter: null,            // 狩獵進行中的指揮
+  huntSpeed: 0,            // HUNT.speeds 的第幾個（只影響觀看，不影響成長）
+  huntPaused: false,
+  lifted: null,            // 鑷子夾走獵物的短動畫（只在畫面上）
   field: null,             // 導航淨空場
   sim: null,               // 螞蟻移動模擬（不存檔，存檔只記位置與方向）
   debugNav: false,         // 顯示可走範圍與路線（開發驗收用，不存檔）
   placing: null,           // 正在放置的食物盤：'sugar' | 'water'
   carry: new Map(),        // 正在搬運的工蟻 → 'sugar' | 'water'（畫面用）
   frozen: false,           // 只給自動測試使用：暫停結算與移動
+  draws: 0,                // 實際重畫的次數（測試用）
   navCheck: { frames: 0, ants: new Set(), since: Date.now() },
 };
 window.__antarium = { state, store, camera, version: APP_VERSION }; // 方便驗收時從主控台檢查
@@ -75,6 +81,7 @@ let lastT = 0;
 let selTick = 0;
 let lifeTick = 0;
 let moveTick = 0;
+let huntSaveAt = 0;
 let checkFrom = 0;
 
 // 每秒一次：依實際時間結算生命週期與覓食，再把結果交給畫面
@@ -108,20 +115,84 @@ function syncTasks() {
     for (const tr of save.life.trips) {
       const ph = Life.tripPhase(save, tr, now);
       const f = save.feeders[tr.kind];
-      if (ph === 'back') sim.setTask(tr.antId, ...state.geom.home, `${tr.kind}:back`);
+      if (ph === 'back') { const home = tripHome(save, state.geom); sim.setTask(tr.antId, ...home, `${tr.kind}:back:${home[0]}`); }
       else sim.setDishTask(tr.antId, f, `${tr.kind}:out:${f.x},${f.y}`, state.geom.approach);
       if (ph === 'back' && tr.taken > 0) state.carry.set(tr.antId, tr.kind);
       active.add(tr.antId);
     }
   }
   if (save.move) return;          // 搬家時其他螞蟻由 stepMove 指揮
-  for (const a of save.colony.ants) if (!active.has(a.id) && sim.taskOf(a.id)) sim.clearTask(a.id);
+  const hunting = save.hunt ? save.hunt.roles : {};   // 參與狩獵的由 hunt.js 指揮
+  for (const a of save.colony.ants) if (!active.has(a.id) && !hunting[a.id] && sim.taskOf(a.id)) sim.clearTask(a.id);
+}
+
+// ---------- 狩獵 ----------
+// 播放倍率：暫停 0、正常 1、半速、四分之一速。只有放著獵物時才有作用
+const playRate = () => (!state.save.hunt ? 1 : state.huntPaused ? 0 : HUNT.speeds[state.huntSpeed]);
+
+function stepHunt(dt) {
+  if (!state.save.hunt || !state.hunter || dt <= 0) return;
+  const r = state.hunter.step(dt, Date.now());
+  if (r.changed) touch();
+  for (const text of r.texts) toast(text, 3000);
+  if (r.done) { endHunt(); return; }
+  // 重要的變化（發現、制伏、咬下或放好一份、死亡）立刻存檔；其餘每 5 秒存一次
+  if (r.important || Date.now() - huntSaveAt > 5000) { huntSaveAt = Date.now(); saveNow('hunt'); }
+}
+
+function endHunt() {
+  state.hunter = null; state.huntPaused = false; state.huntSpeed = 0;
+  const last = state.save.events[state.save.events.length - 1];
+  if (last && last.type === 'hunt') toast(last.text, 4000);
+  touch(); syncTasks(); updateHud(); showHuntBar(false); saveNow('hunt-end');
+  if (state.openPanelName) showPanel(state.openPanelName, true);
+}
+
+function showHuntBar(on) {
+  const has = !!(state.save && state.save.hunt);
+  $('#btnHunt').hidden = !has;
+  $('#huntBar').hidden = !(has && on);
+  if (has && on) { $('#toolbar').hidden = true; $('#btnExpand').hidden = true; } else setToolbar(!(state.save && state.save.settings && state.save.settings.toolbarCollapsed));
+  updateHuntBar();
+}
+
+function updateHuntBar() {
+  const s = state.save; if (!s || !s.hunt || $('#huntBar').hidden) return;
+  const st = huntStatus(s); const H = s.hunt;
+  $('#huntText').textContent = (state.huntPaused ? '已暫停・' : '') + st.text;
+  $('#huntPause .ic').textContent = state.huntPaused ? '▶' : '⏸';
+  $('#huntPause .lb').textContent = state.huntPaused ? '繼續' : '暫停';
+  $('#huntSpeed .ic').textContent = ['1×', '½×', '¼×'][state.huntSpeed];
+  const cool = Math.ceil(H.clampReady - H.t);
+  $('#huntClamp').disabled = H.state !== 'alive' || cool > 0;
+  $('#huntClamp .lb').textContent = H.clamp > 0 ? `夾住 ${Math.ceil(H.clamp)}` : cool > 0 && H.state === 'alive' ? `等 ${cool}` : '夾住';
+  $('#huntRemove').disabled = H.state === 'removed';
+}
+
+let removeArmed = 0;
+function onHuntRemove() {
+  const lb = $('#huntRemove .lb');
+  if (!removeArmed) {
+    // 防止誤觸：3 秒內再按一次才移除
+    lb.textContent = '再按一次';
+    removeArmed = setTimeout(() => { removeArmed = 0; lb.textContent = '移除'; }, 3000);
+    return;
+  }
+  clearTimeout(removeArmed); removeArmed = 0; lb.textContent = '移除';
+  const s = state.save;
+  if (!s || !s.hunt || !state.hunter || state.readOnly) return;
+  state.lifted = { seg: s.hunt.seg.map((p) => [...p]), meat: [...s.hunt.meat], dead: s.hunt.state !== 'alive', t0: performance.now() };
+  if (!state.hunter.remove(Date.now())) return;
+  state.huntPaused = false;
+  touch();
+  if (!s.hunt) endHunt(); else { toast('已用鑷子移除，工蟻停止追捕'); saveNow('hunt-remove'); updateHuntBar(); }
+  requestRender();
 }
 
 // 搬家：每 0.25 秒依現場位置決定下一步。只在畫面進行中時執行
 function stepMove() {
   if (!state.save.move || !state.mover) return;
-  const before = { found: state.save.move.found, queenGo: state.save.move.queenGo };
+  const before = { found: state.save.move.found, queenGo: state.save.move.queenGo, started: state.save.move.started };
   const r = state.mover.tick(Date.now());
   if (r.changed) touch();
   if (r.done) {
@@ -133,7 +204,8 @@ function stepMove() {
     saveNow('move-done');
     toast('搬家完成，全群住進透明壓克力巢', 4000);
     if (state.openPanelName) showPanel(state.openPanelName, true);
-  } else if (r.changed && (before.found !== state.save.move.found || before.queenGo !== state.save.move.queenGo)) {
+  } else if (r.changed && (before.found !== state.save.move.found || before.queenGo !== state.save.move.queenGo || before.started !== state.save.move.started)) {
+    if (!before.started && state.save.move.started) toast('探路的工蟻回來通知同伴，開始搬家', 3000);
     if (!before.queenGo && state.save.move.queenGo) toast('蟻后出發前往新巢');
     saveNow('move-stage');
   }
@@ -159,17 +231,25 @@ function frame(t) {
   if (needsLayout()) layout();
   const dt = Math.min(0.1, Math.max(0, (t - lastT) / 1000));
   lastT = t;
-  if (!state.frozen && state.sim.step(dt)) {
+  const rate = playRate();
+  if (!state.frozen && rate > 0 && state.sim.step(dt * rate)) {
     state.mutations++;          // 位置有變，下一次定期存檔會寫入
     checkPenetration();
   }
+  if (!state.frozen) stepHunt(dt * rate);
   lifeTick += dt;
   if (lifeTick >= 1) { lifeTick = 0; if (!state.frozen) runLife(); }
   moveTick += dt;
   if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) stepMove(); }
-  renderer.draw(state);
+  // 螞蟻每秒移動 30 次，螢幕每秒更新 60 次。畫面沒有變化的那一次不重畫，減少發熱；
+  // 拖曳、縮放時 requestRender 會標記需要重畫，仍然每次都畫。
+  if (viewDirty || state.sim.stats.ticks !== drawnTick || t - drawnAt > 1000) {
+    viewDirty = false; drawnTick = state.sim.stats.ticks; drawnAt = t;
+    renderer.draw(state);
+    state.draws++;
+  }
   selTick += dt;
-  if (selTick > 0.5) { selTick = 0; if (state.selectedId) updateSelCard(); }
+  if (selTick > 0.5) { selTick = 0; if (state.selectedId) updateSelCard(); updateHuntBar(); }
   loopId = requestAnimationFrame(frame);
 }
 
@@ -187,7 +267,9 @@ function checkPenetration() {
   }
 }
 
+let viewDirty = true; let drawnTick = -1; let drawnAt = 0;
 function requestRender() {
+  viewDirty = true;
   if (loopId) return;             // 迴圈中，下一幀就會重畫
   if (rafId || document.hidden || state.portrait) return;
   rafId = requestAnimationFrame(() => {
@@ -243,7 +325,7 @@ function layoutSoon() {
 function onEnterPortrait() {
   gestures.cancel(true);       // 取消誤拖，鏡頭回到手勢前
   if (state.phase === 'play') {
-    // 第 6 天起：這裡也要暫停狩獵。日常時間照常以時鐘計算。
+    // 迴圈停止後狩獵與搬家都停在原地；日常時間照常以時鐘計算。
     syncView();
     if (isDirty()) saveNow('portrait');
   }
@@ -499,12 +581,14 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   if (clock.ticks > 0 || distFixed) touch();
   state.sim = new AntSim(state.geom, save.colony.ants, { seed: save.colonyId + ':' + Date.now(), field: state.field });
   state.mover = save.move ? new MoveDirector(save, state.sim) : null;
+  state.hunter = save.hunt ? new HuntDirector(save, state.sim, state.geom) : null;
+  state.huntPaused = false; state.huntSpeed = 0; state.lifted = null;
   state.navCheck = { frames: 0, ants: new Set(), since: Date.now() };
   const repaired = state.sim.stats.repairs;
 
   hideScreen();
   $('#hud').hidden = false;
-  setToolbar(!(save.settings && save.settings.toolbarCollapsed));
+  showHuntBar(true);
   updateHud();
   updateSelCard();
   layout();
@@ -746,6 +830,7 @@ function showScreen(card) {
   sc.hidden = false;
   $('#hud').hidden = true;
   $('#toolbar').hidden = true;
+  $('#huntBar').hidden = true;
   $('#btnExpand').hidden = true;
   $('#selCard').hidden = true;
   closePanel();
@@ -854,7 +939,7 @@ function updateHud() {
   $('#hudCoins').textContent = `金幣 ${state.save.economy.coins}`;
   const L = state.save.life;
   const out = L.trips.length;
-  $('#hudBrood').textContent = `卵 ${c.eggs}・幼蟲 ${c.larvae}・蛹 ${c.pupae}` + (L.vacation ? '｜休假中' : state.save.move ? '｜搬家中' : out ? `｜覓食 ${out} 隻` : '');
+  $('#hudBrood').textContent = `卵 ${c.eggs}・幼蟲 ${c.larvae}・蛹 ${c.pupae}` + (L.vacation ? '｜休假中' : state.save.move ? '｜搬家中' : state.save.hunt ? '｜狩獵中' : out ? `｜覓食 ${out} 隻` : '');
   updateNeedsChip();
   const el = $('#hudSave');
   el.className = 'colony-save';
@@ -886,8 +971,13 @@ function updateSelCard() {
     const held = mv.carry[a.id] && state.save.colony.brood.find((b) => b.id === mv.carry[a.id]);
     if (held) doing = `把${{ egg: '卵', larva: '幼蟲', pupa: '蛹' }[held.stage]}搬往新巢`;
     else if (task && task.key.startsWith('move:pick')) doing = '回試管搬運';
+    else if (task && task.key.startsWith('move:scout')) doing = '探路，查看新巢';
+    else if (task && task.key === 'move:report') doing = '回試管通知同伴';
+    else if (task && task.key.startsWith('move:escort')) doing = '陪著蟻后';
     else if (task && task.key.startsWith('move:')) doing = '前往新巢';
   }
+  const role = state.save.hunt && state.save.hunt.roles[a.id];
+  if (role) doing = { patrol: '外出巡邏', inspect: '靠近查看獵物', recruit: '回巢召集同伴', attack: '趕去圍捕', grip: '咬住麵包蟲', recoil: '被甩開，退後', retreat: '撤回巢內', cut: '分解獵物', carry: '把獵物搬回巢內' }[role.r] || doing;
   if (a.adaptTick) doing = `適應中，還要約 ${Life.fmtDur(Life.adaptLeft(state.save, a))}`;
   const age = a.born ? `羽化 ${Life.fmtDur((Date.now() - a.born) / 1000)}・` : '';
   card.innerHTML = '';
@@ -964,9 +1054,16 @@ function feedPanel() {
       h('p', { class: 'small' }, `剩 ${Math.floor(amt)} / ${LIFE.dishCapacity} 滴`, amt <= 0 ? h('b', { class: 'bad-text' }, '（空了）') : null),
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn primary', id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => fill(kind) }, fillLabel(q, amt)),
-        h('button', { type: 'button', class: 'btn', id: `btnMove-${kind}`, disabled: state.readOnly || !!s.move, onclick: () => startPlacing(kind) }, '移動位置')));
+        h('button', { type: 'button', class: 'btn', id: `btnMove-${kind}`, disabled: state.readOnly || !!s.move || !!s.hunt, onclick: () => startPlacing(kind) }, '移動位置')));
   }
+  const block = Life.preyBlock(s); const P = HUNT.mealworm; const R = L.stats.hunts;
+  wrap.append(h('h3', {}, `活餌：${P.name}（${P.price} 金幣）`),
+    s.hunt ? h('p', { class: 'small' }, huntStatus(s).text) : h('p', { class: 'small muted' }, '放進覓食區後，要等工蟻自己發現、回巢召集同伴。工蟻太少時可能圍不住而撤退；掙扎時可能有工蟻死亡。'),
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnPrey', disabled: state.readOnly || !!block, onclick: () => startPlacing('prey') }, `放入${P.name}`)),
+    block && !s.hunt ? h('p', { class: 'small muted' }, block) : null);
   wrap.append(h('h3', {}, '巢內存糧'), kv([
+    ['蛋白質', `${s.colony.store.protein.toFixed(1)} 份${s.colony.store.protein > 0 ? '（幼蟲長得較快）' : ''}`],
+    ['狩獵', `成功 ${R.won} 次・搬回 ${R.meat} 份・損失 ${R.lost} 隻`],
     ['糖', `${L.hunger.sugar > 0 ? '0（缺糖）' : s.colony.store.sugar.toFixed(1)} / ${cap} 滴`],
     ['水', `${L.hunger.water > 0 ? '0（缺水）' : s.colony.store.water.toFixed(1)} / ${cap} 滴`],
     ['每小時消耗約', `糖 ${use.sugar.toFixed(1)}・水 ${use.water.toFixed(1)} 滴`],
@@ -1000,9 +1097,10 @@ async function fill(kind) {
 function startPlacing(kind) {
   state.placing = kind;
   hidePanel();
+  const prey = kind === 'prey';
   banner('placing', {
     kind: 'info',
-    text: `點一下覓食區內的位置，把${Life.KIND_NAME[kind]}盤放過去（拖曳仍然是移動畫面）`,
+    text: prey ? `點一下覓食區內的位置，把${HUNT.mealworm.name}放進去（${HUNT.mealworm.price} 金幣；拖曳仍然是移動畫面）` : `點一下覓食區內的位置，把${Life.KIND_NAME[kind]}盤放過去（拖曳仍然是移動畫面）`,
     actions: [{ label: '取消', onClick: stopPlacing }],
   });
   requestRender();
@@ -1014,8 +1112,26 @@ function stopPlacing() {
   requestRender();
 }
 
+async function placePreyAt(wx, wy) {
+  const s = state.save;
+  if (zoneAt(state.geom, wx, wy) !== 'outworld') { toast('只能放在覓食區（透明盒）裡'); return; }
+  const body = layPrey(s.feeders, wx, wy);
+  if (!body) { toast('這裡放不下，離盒壁和盤子遠一點'); return; }
+  if (s.colony.ants.some((a) => body.seg.some((p) => Math.hypot(a.x - p[0], a.y - p[1]) < 4))) { toast('那裡有螞蟻，換個位置或等牠走開'); return; }
+  Life.settle(s, Date.now());
+  const why = Life.preyBlock(s);
+  if (why || !Life.placePrey(s, body, Date.now())) { stopPlacing(); toast(why || '沒有放入'); return; }
+  stopPlacing();
+  state.hunter = new HuntDirector(s, state.sim, state.geom);
+  state.huntPaused = false; state.huntSpeed = 0;
+  touch(); updateHud(); showHuntBar(true); startLoop();
+  await saveNow('prey');
+  toast('已放入麵包蟲，等工蟻發現');
+}
+
 async function placeAt(wx, wy) {
   const kind = state.placing;
+  if (kind === 'prey') { await placePreyAt(wx, wy); return; }
   if (!feederAllowed(wx, wy)) { toast('只能放在覓食區（透明盒）裡，離盒壁遠一點'); return; }
   const other = state.save.feeders[kind === 'sugar' ? 'water' : 'sugar'];
   if (Math.hypot(other.x - wx, other.y - wy) < 11) { toast('離另一個盤子太近了'); return; }
@@ -1047,7 +1163,8 @@ function updateNeedsChip() {
   const list = state.save ? Life.needs(state.save) : [];
   if (state.save && state.save.move) {
     const c = Life.moveCensus(state.save); const all = state.save.colony.ants.length;
-    list.unshift({ level: 'good', text: `搬家中：${c.nest.queens + c.nest.workers} / ${all} 隻已進新巢`, where: 'shop' });
+    const early = state.save.move.scouts && !state.save.move.started;
+    list.unshift({ level: 'good', text: early ? '搬家中：工蟻正在探路' : `搬家中：${c.nest.queens + c.nest.workers} / ${all} 隻已進新巢`, where: 'shop' });
   }
   if (!list.length || state.phase !== 'play') { chip.hidden = true; return; }
   const top = list.find((n) => n.level === 'bad') || list.find((n) => n.level === 'good') || list[0];
@@ -1076,8 +1193,8 @@ function growthSection(s) {
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnVacationEnd', disabled: state.readOnly, onclick: toggleVacation }, '結束休假')));
   } else {
     wrap.append(h('p', { class: 'small muted' }, '要好幾天不能照顧時使用。休假期間族群完全暫停，回來後從暫停的地方繼續。平常短時間離開不需要開啟，離開超過 2 小時消耗和死亡風險會自動降低。'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnVacationStart', disabled: state.readOnly || !!s.move, onclick: toggleVacation }, '開始休假')));
-    if (s.move) wrap.append(h('p', { class: 'small muted' }, '搬家完成後才能開始休假。'));
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnVacationStart', disabled: state.readOnly || !!s.move || !!s.hunt, onclick: toggleVacation }, '開始休假')));
+    if (s.move || s.hunt) wrap.append(h('p', { class: 'small muted' }, '搬家或狩獵結束後才能開始休假。'));
   }
   return wrap;
 }
@@ -1166,13 +1283,14 @@ function shopPanel() {
 
   // 收支與參數
   wrap.append(h('h3', {}, '收支'), kv([
-    ['搬回食物', `+${E.earned.delivery}`], ['產卵', `+${E.earned.egg}`],
+    ['搬回食物', `+${E.earned.delivery}`], ['產卵', `+${E.earned.egg}`], ['搬回獵物', `+${E.earned.meat}`],
     E.earned.backpay ? ['升級補發', `+${E.earned.backpay}`] : null,
-    ['糖水', `−${E.spent.sugar}`], ['飲水', `−${E.spent.water}`], ['補購工蟻', `−${E.spent.worker}`], ['巢', `−${E.spent.nest}`],
+    ['糖水', `−${E.spent.sugar}`], ['飲水', `−${E.spent.water}`], ['補購工蟻', `−${E.spent.worker}`], ['麵包蟲', `−${E.spent.prey}`], ['巢', `−${E.spent.nest}`],
   ].filter(Boolean)));
   wrap.append(h('h3', {}, '參數表（暫定）'), kv([
     ['每搬回 1 滴', `+${ECON.income.delivery} 金幣`], ['每產下 1 顆卵', `+${ECON.income.egg} 金幣`],
     ['糖水／飲水每滴', `${ECON.price.sugar}／${ECON.price.water} 金幣`], ['工蟻每隻', `${p} 金幣`],
+    [`${HUNT.mealworm.name}每隻`, `${HUNT.mealworm.price} 金幣，搬回 1 份 +${ECON.income.meat}`],
     ['適應時間', Life.fmtDur(ECON.adaptSeconds)], ['搬家門檻', `已適應工蟻 ${ECON.moveWorkers} 隻`],
     [nest.name, `${nest.price} 金幣，容納 ${nest.capacity} 隻`],
   ]));
@@ -1236,7 +1354,7 @@ async function beginMove() {
     const ok = await modal({
       title: '購買壓克力巢並搬家？', id: 'moveConfirm',
       body: h('div', {}, h('p', {}, `花費 ${nest.price} 金幣，剩 ${s.economy.coins - nest.price} 金幣。`),
-        h('p', { class: 'small muted' }, '會拔掉試管的棉塞，工蟻先去探路，再把卵、幼蟲、蛹一顆一顆搬過去，最後蟻后走過去。整個過程約 2～5 分鐘，中途可以關掉再回來接著搬。')),
+        h('p', { class: 'small muted' }, '會拔掉試管的棉塞，3 隻工蟻先去探路，回來通知同伴後，再把卵、幼蟲、蛹一顆一顆搬過去，最後蟻后由工蟻陪著走過去。整個過程約 3～5 分鐘，中途可以關掉再回來接著搬。')),
       buttons: [{ label: '取消', value: false }, { label: '購買並搬家', kind: 'primary', value: true }], dismissValue: false,
     });
     if (!ok || state.save !== s) return;
@@ -1366,8 +1484,9 @@ function statusPanel() {
   }
   wrap.append(h('h3', {}, '開發者驗收'),
     h('p', { class: 'small muted' }, '自我測試使用獨立的測試資料庫，不會讀寫正式族群。'),
-    h('p', { class: 'small muted' }, '搬家測試使用另外的存檔，可以直接檢查 19 隻與 20 隻的差別，也不會動到正式族群。'),
+    h('p', { class: 'small muted' }, '以下使用另外的存檔，可以直接檢查搬家門檻，以及比較少量和較多工蟻的狩獵，不會動到正式族群。'),
     h('div', { class: 'btn-row' }, h('a', { class: 'btn linkbtn', id: 'goW19', href: BASE_PATH + '?sandbox=w19' }, '測試：19 隻工蟻'), h('a', { class: 'btn linkbtn', id: 'goW20', href: BASE_PATH + '?sandbox=w20' }, '測試：20 隻工蟻')),
+    h('div', { class: 'btn-row' }, h('a', { class: 'btn linkbtn', id: 'goH5', href: BASE_PATH + '?sandbox=h5' }, '狩獵：5 隻工蟻'), h('a', { class: 'btn linkbtn', id: 'goH24', href: BASE_PATH + '?sandbox=h24' }, '狩獵：24 隻工蟻')),
     h('div', { class: 'btn-row' }, h('a', { class: 'btn small', href: 'tests/index.html', style: 'text-decoration:none;display:inline-flex;align-items:center' }, '開啟自我測試頁')));
   return wrap;
 }
@@ -1457,6 +1576,16 @@ function rememberToolbar(collapsed) {
   state.save.settings.toolbarCollapsed = collapsed;
   touch();
 }
+$('#huntPause').addEventListener('click', () => {
+  state.huntPaused = !state.huntPaused;
+  if (state.huntPaused) saveNow('hunt-pause');
+  updateHuntBar();
+});
+$('#huntSpeed').addEventListener('click', () => { state.huntSpeed = (state.huntSpeed + 1) % HUNT.speeds.length; updateHuntBar(); });
+$('#huntClamp').addEventListener('click', () => { if (state.hunter && state.hunter.clampPrey()) { touch(); updateHuntBar(); } });
+$('#huntRemove').addEventListener('click', onHuntRemove);
+$('#huntMenu').addEventListener('click', () => showHuntBar(false));
+$('#btnHunt').addEventListener('click', () => { hidePanel(); showHuntBar(true); });
 $('#btnCollapse').addEventListener('click', () => { setToolbar(false); rememberToolbar(true); });
 $('#btnExpand').addEventListener('click', () => { setToolbar(true); rememberToolbar(false); });
 

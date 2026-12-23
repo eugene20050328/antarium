@@ -303,6 +303,11 @@ export function portalPath(field, geom, sx, sy, tx, ty, need, lane = 0, avoid = 
   if (end < 0) return null;
   const via = [];
   for (let k = end; k >= 0; k = prev[k]) via.unshift(nodes[k].at);
+  // 已經走過第一個對正點、可以直接走到對面，就不必折回去
+  if (via.length >= 2) {
+    const [p, q] = via; const L2 = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 || 1;
+    if (((sx - p[0]) * (q[0] - p[0]) + (sy - p[1]) * (q[1] - p[1])) / L2 > 0 && field.segmentClear(sx, sy, q[0], q[1], need)) via.shift();
+  }
   // 房內能直走就直走；被食物盤擋住才搜尋
   const out = []; let cur = [sx, sy];
   for (const g of [...via, [tx, ty]]) {

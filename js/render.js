@@ -2,7 +2,7 @@
 // 不動的背景（房間、桌面、試管後半）與前景（棉塞、玻璃反光）畫在離屏畫布上，
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
-import { WORLD, MAX_DPR, DISH, LIFE } from './config.js';
+import { WORLD, MAX_DPR, DISH, LIFE, HUNT } from './config.js';
 import { SITES, sceneOf, nestRooms, nestCorridors } from './geometry.js';
 import { seededRandom, fnv1a } from './util.js';
 import { bodyCircles, bodyOutside, pilePoint, ANT_SHAPE } from './geometry.js';
@@ -88,6 +88,8 @@ export class Renderer {
       // 食物盤、卵堆在螞蟻底下
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s);
       this.drawBrood(ctx, state.save, false);
+      const H = state.save.hunt;
+      if (H && H.state !== 'removed') drawPrey(ctx, H.seg, H.meat, H.state === 'dead', 1);
       const carry = state.carry || null;
       for (const a of ants) if (a.caste === 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
       for (const a of ants) if (a.caste !== 'queen') {
@@ -95,6 +97,22 @@ export class Renderer {
         if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
       }
       if (state.save.move) this.drawBrood(ctx, state.save, true);   // 正在搬運的畫在工蟻嘴邊
+      if (H) {
+        for (const a of ants) if (H.roles[a.id] && H.roles[a.id].r === 'carry') drawMeat(ctx, a);
+        if (H.clamp > 0) drawTweezers(ctx, H.seg[4], H.seg[3], 1);
+      }
+      if (state.lifted) {
+        // 鑷子夾起來帶走：0.6 秒的收尾畫面，不影響任何資料
+        const u = (performance.now() - state.lifted.t0) / 600;
+        if (u >= 1) state.lifted = null;
+        else {
+          ctx.save(); ctx.globalAlpha = 1 - u * u; ctx.translate(0, -14 * u * u);
+          drawPrey(ctx, state.lifted.seg, state.lifted.meat, state.lifted.dead, 1);
+          const live = state.lifted.meat.findIndex((m) => m > 0); const k = Math.max(1, live < 0 ? 4 : Math.min(4, Math.max(live, 1)));
+          drawTweezers(ctx, state.lifted.seg[k], state.lifted.seg[k - 1], 1);
+          ctx.restore();
+        }
+      }
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.front.c, 0, 0);
@@ -969,7 +987,10 @@ function drawLoosePlug(ctx, fibers) {
   ctx.beginPath(); ctx.ellipse(T.plugStart + 15, T.cy, 17, 9.4, 0, 0, Math.PI * 2); ctx.clip();
   ctx.fillStyle = '#e2dccf'; ctx.fillRect(T.plugStart - 4, T.cy - 12, 40, 24);
   for (const f of fibers.plug) { const c = 200 + Math.round(f.l * 50); ctx.fillStyle = `rgba(${c},${c - 4},${c - 12},0.9)`; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill(); }
-  ctx.fillStyle = 'rgba(60,40,20,0.12)'; ctx.fillRect(T.plugStart - 4, T.cy + 3, 40, 9);
+  // 上亮下暗的漸層：棉塞是圓的，沒有分界線
+  const sh = ctx.createRadialGradient(T.plugStart + 11, T.cy - 5, 2, T.plugStart + 15, T.cy, 18);
+  sh.addColorStop(0, 'rgba(255,255,255,0.22)'); sh.addColorStop(0.5, 'rgba(120,100,75,0.05)'); sh.addColorStop(1, 'rgba(70,50,28,0.34)');
+  ctx.fillStyle = sh; ctx.fillRect(T.plugStart - 4, T.cy - 12, 40, 24);
   ctx.restore();
 }
 
@@ -982,4 +1003,70 @@ export function drawNestPreview(canvas, labels = true) {
   ctx.fillStyle = '#85572f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(dpr * s, 0, 0, dpr * s, -(N.x0 - 6) * s * dpr, -(N.y0 - 6) * s * dpr);
   drawNest(ctx, s, dpr, labels);
+}
+
+// ---------- 麵包蟲 ----------
+// 每一節的位置來自 save.hunt.seg；已經搬走的節不畫
+function drawPrey(ctx, seg, meat, dead) {
+  const n = seg.length; const R = HUNT.mealworm.r; const gap = HUNT.mealworm.gap;
+  const dir = (i) => { const a = seg[Math.max(0, i - 1)]; const b = seg[Math.min(n - 1, i + 1)]; return Math.atan2(a[1] - b[1], a[0] - b[0]); };
+  const taper = (i) => (i === 0 ? 0.82 : i === n - 1 ? 0.7 : i === n - 2 ? 0.9 : 1);
+  const here = (i) => !dead || meat[i] > 0;
+  ctx.fillStyle = 'rgba(40,20,5,0.28)';
+  for (let i = 0; i < n; i++) if (here(i)) { ctx.beginPath(); ctx.ellipse(seg[i][0] + 0.5, seg[i][1] + 0.9, gap * 0.85, R * taper(i), dir(i), 0, Math.PI * 2); ctx.fill(); }
+  // 胸部三對短足
+  ctx.strokeStyle = '#7a4a1c'; ctx.lineWidth = 0.32; ctx.lineCap = 'round';
+  for (const i of [1, 2, 3]) if (here(i)) {
+    const t = dir(i); const c = Math.cos(t); const q = Math.sin(t);
+    for (const side of [-1, 1]) {
+      const bx = seg[i][0] - q * R * 0.8 * side; const by = seg[i][1] + c * R * 0.8 * side;
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - q * 0.9 * side + c * 0.55, by + c * 0.9 * side + q * 0.55); ctx.stroke();
+    }
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    if (!here(i)) continue;
+    const ry = R * taper(i); const half = dead && meat[i] < HUNT.mealworm.meat[i];
+    ctx.save(); ctx.translate(seg[i][0], seg[i][1]); ctx.rotate(dir(i));
+    const g = ctx.createLinearGradient(0, -ry, 0, ry);
+    const [c0, c1, c2] = dead ? ['#cfae73', '#b48a4a', '#8a6430'] : ['#f0c877', '#d29a42', '#96631f'];
+    g.addColorStop(0, c0); g.addColorStop(0.45, i === 0 ? '#a86a28' : c1); g.addColorStop(1, c2);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(0, 0, gap * (half ? 0.5 : 0.85), ry, 0, 0, Math.PI * 2); ctx.fill();
+    // 節與節之間的深色環紋
+    ctx.strokeStyle = 'rgba(95,55,15,0.55)'; ctx.lineWidth = 0.24;
+    ctx.beginPath(); ctx.ellipse(-gap * 0.42, 0, 0.35, ry * 0.92, 0, Math.PI * 0.5, Math.PI * 1.5); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,245,210,0.4)';
+    ctx.beginPath(); ctx.ellipse(gap * 0.1, -ry * 0.45, gap * 0.45, ry * 0.16, 0, 0, Math.PI * 2); ctx.fill();
+    if (i === 0) {
+      ctx.fillStyle = '#5b3410'; ctx.beginPath(); ctx.ellipse(gap * 0.62, 0, 0.55, ry * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#5b3410'; ctx.lineWidth = 0.2;
+      for (const side of [-1, 1]) { ctx.beginPath(); ctx.moveTo(gap * 0.8, side * 0.45); ctx.lineTo(gap * 1.15, side * 0.8); ctx.stroke(); }
+    } else if (i === n - 1) {
+      ctx.fillStyle = '#6b3f14'; ctx.beginPath(); ctx.ellipse(-gap * 0.8, 0, 0.35, 0.3, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// 工蟻嘴上的一份獵物
+function drawMeat(ctx, a) {
+  const d = 0.55 * a.size; const x = a.x + Math.cos(a.a) * d; const y = a.y + Math.sin(a.a) * d;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(a.a);
+  ctx.fillStyle = '#c79a55'; ctx.beginPath(); ctx.ellipse(0, 0, 0.85, 1.15, 0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(95,55,15,0.7)'; ctx.lineWidth = 0.2; ctx.beginPath(); ctx.moveTo(-0.25, -0.95); ctx.quadraticCurveTo(0.2, 0, -0.25, 0.95); ctx.stroke();
+  ctx.restore();
+}
+
+// 鑷子：兩片金屬從右上方伸下來，夾在那一節兩側
+function drawTweezers(ctx, p, next) {
+  const t = Math.atan2(next[1] - p[1], next[0] - p[0]); const nx = -Math.sin(t); const ny = Math.cos(t); const R = HUNT.mealworm.r + 0.25;
+  const hx = p[0] + 46; const hy = p[1] - 58;
+  for (const [side, off] of [[-1, -1.6], [1, 1.6]]) {
+    const x = p[0] + nx * R * side; const y = p[1] + ny * R * side;
+    const g = ctx.createLinearGradient(hx, hy, x, y); g.addColorStop(0, '#d9dee2'); g.addColorStop(0.7, '#9aa4ab'); g.addColorStop(1, '#cfd6da');
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineCap = 'round'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(x + 0.8, y + 1.2); ctx.lineTo(hx + off + 0.8, hy + 1.2); ctx.stroke();
+    ctx.strokeStyle = g; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(hx + off, hy); ctx.stroke();
+  }
 }

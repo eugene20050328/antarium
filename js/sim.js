@@ -52,8 +52,18 @@ export class AntSim {
       moving: false, reversing: false,
       win: { t: 0, rem: Infinity }, stuckFor: 0, retries: 0, poly: null, seg: 0,
     };
-    if (!this.poseValid(ag, ant.x, ant.y, ant.a, ag.g)) this.repair(ag);
+    if (!this.poseValid(ag, ant.x, ant.y, ant.a, ag.g) && !this.findBend(ag)) this.repair(ag);
     return ag;
+  }
+
+  // 存檔只記頭的方向。關閉時若正彎著身體，重開後先試著恢復成彎的，不必移動位置
+  findBend(ag) {
+    const { ant } = ag;
+    for (let k = 1; k <= 14; k++) for (const s of [1, -1]) {
+      const g = wrapAngle(ant.a + s * k / 14 * ANT_MOTION.maxBend);
+      if (this.poseValid(ag, ant.x, ant.y, ant.a, g)) { ag.g = g; return true; }
+    }
+    return false;
   }
 
   // 換場景（拔掉棉塞、接上新巢）：螞蟻留在原地，路線與任務重算
@@ -137,6 +147,8 @@ export class AntSim {
   }
 
   update(ag, h) {
+    // 正在咬住獵物或被甩開：由 hunt.js 決定位置
+    if (ag.hold) { ag.antPhase += h * 6; return true; }
     ag.antPhase += h * (ag.moving ? 7 : 2.2);
     if (ag.mode === 'idle') {
       ag.moving = false;
@@ -180,10 +192,11 @@ export class AntSim {
 
   // 到食物盤取食：停在盤緣，面向盤心，只有頭伸過盤緣。
   // 每隻工蟻挑不同角度的位置；from 是巢口方向，優先選靠近巢口的一側。
-  setDishTask(id, dish, key, from) {
+  // opts：stand 停在離中心多遠、free(x, y) 這個位置有沒有空、narrow 盡量從最近的一側靠近（狩獵用）
+  setDishTask(id, dish, key, from, opts = {}) {
     const ag = this.agents.get(id);
     if (!ag || (ag.task && ag.task.key === key)) return;
-    ag.task = { x: dish.x, y: dish.y, key, dish: { x: dish.x, y: dish.y }, stand: DISH.mouthR + ag.plan.shape.mandible * ag.plan.L, from, tried: 0, blocked: 0 };
+    ag.task = { x: dish.x, y: dish.y, key, dish: { x: dish.x, y: dish.y }, stand: opts.stand || DISH.mouthR + ag.plan.shape.mandible * ag.plan.L, free: opts.free || null, narrow: !!opts.narrow, from, tried: 0, blocked: 0 };
     this.goToDish(ag);
   }
 
@@ -192,11 +205,11 @@ export class AntSim {
     const base = Math.atan2(tk.from[1] - tk.dish.y, tk.from[0] - tk.dish.x);
     const used = [];
     for (const o of this.agents.values()) if (o !== ag && o.task && o.task.dish && o.task.spot !== undefined && Math.hypot(o.task.dish.x - tk.dish.x, o.task.dish.y - tk.dish.y) < 0.5) used.push(o.task.spot);
-    const want = base + (this.rnd() - 0.5) * 2.2;
+    const want = base + (this.rnd() - 0.5) * (tk.narrow ? 0.8 : 2.2);
     const cand = [];
     for (let k = 0; k < 24; k++) {
       const t = (k / 24) * TAU;
-      if (used.some((u) => Math.abs(wrapAngle(u - t)) < 0.75)) continue;
+      if (tk.free ? !tk.free(tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand) : used.some((u) => Math.abs(wrapAngle(u - t)) < 0.75)) continue;
       if (!this.poseValid(ag, tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand, t + Math.PI, t + Math.PI)) continue;
       cand.push([Math.abs(wrapAngle(t - want)), t]);
     }

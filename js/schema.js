@@ -6,7 +6,7 @@ import {
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
 import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
-import { LIFE, NESTS, ECON } from './config.js';
+import { LIFE, NESTS, ECON, HUNT } from './config.js';
 
 const T = WORLD.tube;
 
@@ -52,10 +52,11 @@ export function createNewSave(name, now = Date.now()) {
       equipment: [{ id: 'tube-1', type: 'test-tube', boughtAt: now, price: 0 }],   // v3：擁有的巢
       ants,
       brood: [],                       // v2：每一顆卵、幼蟲、蛹各自計時
-      store: { sugar: 10, water: 10 },  // v2：巢內存糧（滴）
+      store: { sugar: 10, water: 10, protein: 0 },  // v2：巢內存糧（滴）；v4：蛋白質（份）
     },
     economy: newEconomy(0),
     move: null,                        // v3：搬家進行中的紀錄（中途關閉也能接續）
+    hunt: null,                        // v4：狩獵進行中的紀錄
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
     life: newLife(now),
@@ -152,14 +153,15 @@ export function validateSave(save) {
       if (![b.age, b.dur, b.hungry].every((v) => isNum(v) && v >= 0 && v <= 1e9)) { e.push('發育時間無效'); break; }
     }
   }
-  if (!c.store || ![c.store.sugar, c.store.water].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('巢內存糧無效');
+  if (!c.store || ![c.store.sugar, c.store.water, c.store.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('巢內存糧無效');
 
   const E = save.economy;
   if (!E || !isCount(E.coins, 1e12)) e.push('金幣數量無效');
-  else if (!E.earned || !['delivery', 'egg', 'backpay'].every((k) => isCount(E.earned[k], 1e12))
-    || !E.spent || !['sugar', 'water', 'worker', 'nest'].every((k) => isCount(E.spent[k], 1e12))
+  else if (!E.earned || !['delivery', 'egg', 'meat', 'backpay'].every((k) => isCount(E.earned[k], 1e12))
+    || !E.spent || !['sugar', 'water', 'worker', 'nest', 'prey'].every((k) => isCount(E.spent[k], 1e12))
     || !E.aidTick || !['sugar', 'water'].every((k) => E.aidTick[k] === null || isCount(E.aidTick[k], 1e10))) e.push('收支紀錄無效');
   validateMove(save, e);
+  validateHunt(save, e);
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
@@ -207,6 +209,9 @@ function validateMove(save, e) {
     || !(mv.found === null || isTime(mv.found)) || typeof mv.queenGo !== 'boolean'
     || !Array.isArray(mv.placed) || !mv.carry || typeof mv.carry !== 'object' || !mv.loose || typeof mv.loose !== 'object') { e.push('搬家資料無效'); return; }
   if (c.nest && c.nest.type === mv.type) e.push('搬家目的地與目前住處相同');
+  // 0.4.4 加入的探路紀錄；0.4.0 的存檔沒有這幾項
+  if (mv.scouts !== undefined && (!mv.scouts || typeof mv.scouts !== 'object' || !Object.values(mv.scouts).every((q) => q && isCount(q.route, 2) && isCount(q.at, 3) && ['go', 'back', 'home'].includes(q.s))
+    || !Array.isArray(mv.told) || !(mv.started === null || isTime(mv.started)) || typeof mv.open !== 'boolean' || !(mv.escort === null || Array.isArray(mv.escort)))) { e.push('探路資料無效'); return; }
   if (!Array.isArray(c.ants) || !Array.isArray(c.brood)) return;
   if (Array.isArray(c.equipment) && !c.equipment.some((q) => q && q.id === mv.id)) e.push('搬家目的地不在設備清單');
   const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id));
@@ -214,8 +219,27 @@ function validateMove(save, e) {
   const all = [...mv.placed, ...Object.values(mv.carry), ...Object.keys(mv.loose)];
   if (new Set(all).size !== all.length) e.push('同一顆卵、幼蟲或蛹出現在兩個地方');
   if (!all.every((id) => brood.has(id))) e.push('搬家紀錄裡有不存在的卵、幼蟲或蛹');
-  if (!Object.keys(mv.carry).every((id) => workers.has(id))) e.push('搬運的工蟻不存在');
+  if (![...Object.keys(mv.carry), ...Object.keys(mv.scouts || {}), ...(mv.told || []), ...(mv.escort || [])].every((id) => workers.has(id))) e.push('搬運的工蟻不存在');
   if (!Object.values(mv.loose).every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]))) e.push('搬家位置無效');
+}
+
+// 狩獵紀錄：獵物在覓食區內，參與的工蟻都存在
+const ROLES = ['patrol', 'inspect', 'recruit', 'attack', 'grip', 'recoil', 'retreat', 'cut', 'carry'];
+function validateHunt(save, e) {
+  const H = save.hunt;
+  if (H === null) return;
+  const P = HUNT.mealworm; const O = WORLD.outworld;
+  if (!H || typeof H !== 'object' || typeof H.id !== 'string' || H.kind !== 'mealworm' || !['alive', 'dead', 'removed'].includes(H.state)
+    || !['t', 'heading', 'hp', 'stamina', 'burst', 'clamp', 'clampReady', 'wary', 'firstGrip'].every((k) => isNum(H[k])) || H.t < 0 || H.hp < 0 || H.hp > P.hp
+    || !['delivered', 'dropped', 'taken', 'lost', 'tries', 'maxGrip'].every((k) => isCount(H[k], 1e6)) || !H.roles || typeof H.roles !== 'object') { e.push('狩獵資料無效'); return; }
+  if (!Array.isArray(H.seg) || H.seg.length !== P.segs || !H.seg.every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && p[0] >= O.x0 && p[0] <= O.x1 && p[1] >= O.y0 && p[1] <= O.y1)) e.push('獵物位置無效');
+  if (!Array.isArray(H.meat) || H.meat.length !== P.segs || !H.meat.every((v, i) => isCount(v, P.meat[i]))) e.push('獵物份數無效');
+  if (save.move) e.push('搬家與狩獵不能同時進行');
+  if (Array.isArray(save.colony.ants)) {
+    const workers = new Set(save.colony.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id));
+    if (!Object.entries(H.roles).every(([id, q]) => workers.has(id) && q && ROLES.includes(q.r))) e.push('參與狩獵的工蟻資料無效');
+    if (!Object.values(H.roles).every((q) => q.r !== 'grip' || (Number.isInteger(q.seg) && q.seg >= 0 && q.seg < P.segs && isNum(q.ang) && isNum(q.st)))) e.push('咬住的位置無效');
+  }
 }
 
 // ---------- 格式轉換 ----------
@@ -255,6 +279,16 @@ export const MIGRATIONS = {
     s.events.push({ t: s.savedAt, type: 'update', text: `加入金幣與搬家；依過去的產卵和搬運紀錄補發 ${pay} 金幣` });
     if (s.events.length > MAX_EVENTS) s.events.splice(1, s.events.length - MAX_EVENTS);
     s.formatVersion = 3;
+    return s;
+  },
+  // v3 → v4（0.5.0）：加入狩獵與蛋白質。搬到一半的存檔照樣接著搬。
+  3: (s) => {
+    s.hunt = null;
+    s.colony.store.protein = 0;
+    s.economy.earned.meat = s.economy.earned.meat || 0;
+    s.economy.spent.prey = s.economy.spent.prey || 0;
+    s.life.stats.hunts = { won: 0, removed: 0, meat: 0, lost: 0 };
+    s.formatVersion = 4;
     return s;
   },
 };

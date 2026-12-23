@@ -39,6 +39,7 @@
   <div id="banners" class="banners"></div>
 
   <nav id="toolbar" class="toolbar glass" hidden>
+    <button type="button" id="btnHunt" class="tool" hidden><span class="ic">🎯</span><span>狩獵</span></button>
     <button type="button" data-panel="feed" class="tool"><span class="ic">🍯</span><span>餵食</span></button>
     <button type="button" data-panel="colony" class="tool"><span class="ic">🐜</span><span>族群</span></button>
     <button type="button" data-panel="shop" class="tool"><span class="ic">🪙</span><span>商店</span></button>
@@ -46,6 +47,14 @@
     <button type="button" id="btnFit" class="tool"><span class="ic">⤢</span><span>視角</span></button>
     <button type="button" data-panel="status" class="tool"><span class="ic">ⓘ</span><span>狀態</span></button>
     <button type="button" id="btnCollapse" class="tool tool-collapse" aria-label="收合工具列"><span class="ic">⌄</span><span>收合</span></button>
+  </nav>
+  <nav id="huntBar" class="toolbar glass hunt-bar" hidden>
+    <span id="huntText" class="hunt-text">—</span>
+    <button type="button" id="huntPause" class="tool"><span class="ic">⏸</span><span class="lb">暫停</span></button>
+    <button type="button" id="huntSpeed" class="tool"><span class="ic">1×</span><span class="lb">速度</span></button>
+    <button type="button" id="huntClamp" class="tool"><span class="ic">🤏</span><span class="lb">夾住</span></button>
+    <button type="button" id="huntRemove" class="tool"><span class="ic">✕</span><span class="lb">移除</span></button>
+    <button type="button" id="huntMenu" class="tool"><span class="ic">☰</span><span class="lb">選單</span></button>
   </nav>
   <button type="button" id="btnExpand" class="glass expand-btn" aria-label="展開工具列" hidden>☰</button>
 

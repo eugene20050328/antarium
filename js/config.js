@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.4.0';
-export const FORMAT_VERSION = 3;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家）
+export const APP_VERSION = '0.5.4';
+export const FORMAT_VERSION = 4;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,9 +10,9 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19 或 w20）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5 或 h24）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -110,7 +110,8 @@ export const LIFE = {
   matureAfter: 600,            // 新工蟻羽化 10 分鐘後才開始外出覓食
   coreWorkers: 5,              // 核心族群：缺乏照護時不會少於蟻后＋5 隻工蟻
   // 每小時消耗（滴）
-  eat: { worker: { sugar: 0.2, water: 0.2 }, queen: { sugar: 0.6, water: 0.3 }, larva: { sugar: 0.5, water: 0.1 } },
+  eat: { worker: { sugar: 0.2, water: 0.2 }, queen: { sugar: 0.6, water: 0.3 }, larva: { sugar: 0.5, water: 0.1, protein: 0.25 } },
+  proteinBoost: 0.25,          // 有蛋白質可吃時，幼蟲發育快 25%
   storeBase: 8,                // 巢內存糧上限 = storeBase + 每隻成蟲 1 滴
   dishCapacity: 60,            // 糖水盤、飲水盤的容量
   load: 1,                     // 每趟搬運的量
@@ -131,9 +132,38 @@ export const NESTS = {
   acrylic: { name: '透明壓克力巢', capacity: 150, price: 240 },   // capacity：可容納的工蟻數，接近時產卵變慢
 };
 export const ECON = {
-  income: { delivery: 4, egg: 8 },         // 每搬回 1 滴食物或水、每產下 1 顆卵的收入
+  income: { delivery: 4, egg: 8, meat: 2 }, // 每搬回 1 滴食物或水、每產下 1 顆卵、每搬回 1 份獵物的收入
   price: { sugar: 2, water: 1, worker: 20 }, // 糖水與飲水每滴、補購工蟻每隻
   adaptSeconds: 1800,                      // 補購的工蟻要適應 30 分鐘
   moveWorkers: 20,                         // 搬家門檻：已適應的工蟻數
   aid: { drops: 15, whenBelow: 5, cooldown: 3600 },  // 急難補給：盤子快空又買不起 10 滴時，每小時可免費領 15 滴
+};
+
+// ---------- 第 6 天：狩獵（麵包蟲）。都是遊戲參數，不是真實生物數據 ----------
+export const HUNT = {
+  mealworm: {
+    name: '麵包蟲', price: 20,
+    segs: 9, gap: 2, r: 1.55,       // 身體 9 節、每節間隔 2 mm、半徑 1.55 mm（全長約 19 mm）
+    crawl: 3, flee: 6.5, turn: 2.4, // 平常與受驚時的爬行速度（mm/秒）、轉向速度（弧度/秒）
+    radius: 5, bend: 0.5,           // 轉彎半徑（mm）、每一節最多彎多少（弧度，約 29 度）
+    hp: 100, heal: 0.25,            // 體力；沒有被咬時每秒恢復
+    bite: 0.5,                      // 每隻咬住的工蟻每秒造成的損耗
+    holdPerGrip: 0.14,              // 每隻咬住的工蟻減少多少速度（約 7 隻就能按住）
+    wriggle: 15,                    // 掙扎時身體左右擺動的速度（mm/秒）
+    throwBase: 0.9, throwShare: 0.55, // 掙扎一次甩開工蟻的機率：同伴越多、牠越累，越甩不開
+    kill: 0.03,                     // 被甩開時死亡的機率（族群大於 safeWorkers 才會發生）
+    meat: [1, 1, 2, 2, 2, 1, 1, 1, 1],  // 每一節可以分成幾份（共 12 份）
+  },
+  detect: 11,          // 頭部離獵物多近才會發現（mm）
+  callRange: 13,       // 召集時，離多近的同伴會被叫來（mm）
+  perRecruiter: 5,     // 一次回巢最多召集幾隻
+  share: 0.6, maxHunters: 14,   // 最多幾成工蟻參與、最多幾隻
+  minAllies: 3,        // 被甩開後，身邊至少有幾隻同伴才會再上
+  maxTries: 1,         // 退回巢內後再召集幾次
+  wary: 90,            // 放棄後幾秒內不再靠近
+  elbow: 2.3,          // 兩隻工蟻咬住的位置至少隔多遠（mm）
+  cutSeconds: 2.5,     // 停在旁邊咬多久才能帶走一份
+  safeWorkers: 8,      // 工蟻不多於這個數字時，狩獵不會造成死亡
+  clampSeconds: 5, clampCooldown: 12,   // 鑷子夾住的時間與再次使用的間隔（狩獵時間）
+  speeds: [1, 0.5, 0.25],
 };

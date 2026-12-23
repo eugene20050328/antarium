@@ -4,7 +4,7 @@
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, NESTS, ECON } from './config.js';
+import { LIFE, NESTS, ECON, HUNT } from './config.js';
 import { SITES, siteOf } from './geometry.js';
 import { fnv1a, newAntId } from './util.js';
 
@@ -39,6 +39,7 @@ export function newLife(origin) {
       laid: 0, hatched: 0, pupated: 0, eclosed: 0, diedWorkers: 0, diedBrood: 0,
       filled: { sugar: 0, water: 0 }, taken: { sugar: 0, water: 0 }, delivered: { sugar: 0, water: 0 },
       eaten: { sugar: 0, water: 0 }, lost: { sugar: 0, water: 0 },
+      hunts: { won: 0, removed: 0, meat: 0, lost: 0 },
     },
     milestones: {},
   };
@@ -51,8 +52,8 @@ export function defaultFeeders() {
 export function newEconomy(coins = 0) {
   return {
     coins,                                                   // 整數。永遠等於 earned 合計 − spent 合計
-    earned: { delivery: 0, egg: 0, backpay: coins },
-    spent: { sugar: 0, water: 0, worker: 0, nest: 0 },
+    earned: { delivery: 0, egg: 0, meat: 0, backpay: coins },
+    spent: { sugar: 0, water: 0, worker: 0, nest: 0, prey: 0 },
     aidTick: { sugar: null, water: null },                   // 上次領急難補給的步數
   };
 }
@@ -203,6 +204,9 @@ function step(save, k) {
           S.eaten.water = round3(S.eaten.water + w);
           b.hungry = 0;
           b.age += dt;
+          // 有獵物的蛋白質可吃時長得快一點
+          const meat = LIFE.eat.larva.protein * dt / 3600 * eatF;
+          if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; }
         } else {
           b.hungry += dt;
           if (b.hungry > LIFE.larvaStarveDie && rand(seed, 'larva-die', b.id, k) < LIFE.dieChancePerHour * riskF * dt / 3600) {
@@ -316,15 +320,17 @@ function eclose(save, b, t, away) {
   if (w >= 20 && !L.milestones.reached20) { L.milestones.reached20 = t; event(save, 'milestone', '工蟻達到 20 隻，可以準備搬進透明壓克力巢', t, away); }
 }
 
-export function removeWorker(save, id, t, away) {
+export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時間缺乏食物或飲水而死亡') {
   const L = save.life;
   for (const tr of L.trips) if (tr.antId === id && tr.taken > 0) L.stats.lost[tr.kind] = round3(L.stats.lost[tr.kind] + tr.taken);
   L.trips = L.trips.filter((tr) => tr.antId !== id);
   const mv = save.move; const dead = save.colony.ants.find((a) => a.id === id);
   if (mv && mv.carry[id]) { mv.loose[mv.carry[id]] = [round3(dead.x), round3(dead.y)]; delete mv.carry[id]; }   // 搬運中的卵留在原地，等別隻來搬
+  if (mv && mv.scouts) { delete mv.scouts[id]; mv.told = mv.told.filter((x) => x !== id); if (mv.escort) mv.escort = mv.escort.filter((x) => x !== id); }
   save.colony.ants = save.colony.ants.filter((a) => a.id !== id);
   L.stats.diedWorkers++;
-  event(save, 'death', '一隻工蟻因為長時間缺乏食物或飲水而死亡', t, away);
+  if (save.hunt) { const q = save.hunt.roles[id]; if (q && q.r === 'carry') save.hunt.dropped++; delete save.hunt.roles[id]; }
+  event(save, 'death', text, t, away);
 }
 
 function startTrips(save, k, t) {
@@ -334,6 +340,8 @@ function startTrips(save, k, t) {
   if (L.trips.length >= max) return;
   const busy = new Set(L.trips.map((tr) => tr.antId));
   if (save.move) for (const id of Object.keys(save.move.carry)) busy.add(id);   // 正在搬卵的不派去覓食
+  if (save.move) for (const id of [...Object.keys(save.move.scouts || {}).filter((k) => save.move.scouts[k].s !== 'home'), ...(save.move.escort || [])]) busy.add(id);   // 探路與陪蟻后的也不派
+  if (save.hunt) for (const id of Object.keys(save.hunt.roles)) busy.add(id);        // 參與狩獵的也不派
   const ready = workers.filter((a) => !busy.has(a.id) && !a.adaptTick && (!a.born || t - a.born >= LIFE.matureAfter * 1000));
   if (!ready.length) return;
   const cap = storeCap(save);
@@ -427,12 +435,73 @@ export function buyWorkers(save, n, now, spots) {
   return true;
 }
 
+// ---------- 狩獵 ----------
+export const note = (save, type, text, now) => event(save, type, text, now, false);
+
+// 回傳不能放獵物的原因；可以放則回傳 null
+export function preyBlock(save) {
+  if (save.hunt) return '一次只能放一隻獵物';
+  if (save.move) return '搬家中不能放獵物';
+  if (save.life.vacation) return '休假中不能放獵物';
+  const short = HUNT.mealworm.price - save.economy.coins;
+  return short > 0 ? `金幣不足，還差 ${short}` : null;
+}
+
+// body：{ seg, heading }，由 hunt.js 的 layPrey 算出
+export function placePrey(save, body, now) {
+  if (preyBlock(save) || !body) return false;
+  spend(save, 'prey', HUNT.mealworm.price);
+  save.hunt = {
+    id: `hunt-${save.life.nextHunt || 1}`, kind: 'mealworm', placedAt: now,
+    state: 'alive',        // alive 活著｜dead 已制伏、搬運中｜removed 已用鑷子移除、等手上的搬完
+    t: 0,                  // 狩獵經過的秒數（暫停、關閉、半速都照實反映在這裡）
+    seg: body.seg, heading: body.heading, hp: HUNT.mealworm.hp, stamina: 1, burst: 0, clamp: 0, clampReady: 0,
+    touched: false, found: null, firstGrip: 0, maxGrip: 0, tries: 0, wary: 0, lost: 0,
+    meat: [...HUNT.mealworm.meat], delivered: 0, dropped: 0, taken: 0,
+    roles: {},             // 工蟻編號 → { r: 正在做什麼, … }
+  };
+  save.life.nextHunt = (save.life.nextHunt || 1) + 1;
+  event(save, 'hunt', `在覓食區放入一隻麵包蟲（${HUNT.mealworm.price} 金幣）`, now, false);
+  return true;
+}
+
+// 一份肉放進巢裡
+export function storeMeat(save) {
+  save.colony.store.protein = round3(save.colony.store.protein + 1);
+  earn(save, 'meat', ECON.income.meat);
+}
+
+// 用鑷子移除：獵物立刻消失，沒搬走的部分不算食物；已經咬在嘴上的照樣搬回去
+export function removePrey(save, now) {
+  const H = save.hunt;
+  if (!H || H.state === 'removed') return false;
+  H.taken = H.meat.reduce((p, q) => p + q, 0);
+  H.meat = H.meat.map(() => 0);
+  H.clamp = 0; H.burst = 0;
+  for (const id of Object.keys(H.roles)) if (H.roles[id].r !== 'carry') delete H.roles[id];
+  const wasAlive = H.state === 'alive';
+  H.state = 'removed'; H.endedAlive = wasAlive;
+  event(save, 'hunt', wasAlive ? '用鑷子移除麵包蟲，工蟻停止追捕' : '用鑷子移除剩下的麵包蟲', now, false);
+  if (!Object.keys(H.roles).length) finishHunt(save, now);
+  return true;
+}
+
+export function finishHunt(save, now) {
+  const H = save.hunt; if (!H) return;
+  const S = save.life.stats.hunts;
+  if (H.state === 'dead') S.won++; else S.removed++;
+  S.meat += H.delivered; S.lost += H.lost;
+  if (H.state === 'dead' || H.delivered) event(save, 'hunt', `狩獵結束：搬回 ${H.delivered} 份食物${H.lost ? `，損失 ${H.lost} 隻工蟻` : '，沒有損失'}`, now, false);
+  save.hunt = null;
+}
+
 // 回傳不能搬家的原因清單；空陣列代表可以搬
 export function moveBlocks(save, type = 'acrylic') {
   const out = [];
   if (save.move) return ['已經在搬家了'];
   if (save.colony.nest.type === type) return ['已經住在這種巢裡'];
   if (save.life.vacation) out.push('休假中不能搬家');
+  if (save.hunt) out.push('狩獵還沒結束');
   const w = workforce(save);
   if (w.missing > 0) out.push(`已適應的工蟻 ${w.adapted} / ${w.need} 隻`);
   const short = NESTS[type].price - save.economy.coins;
@@ -446,7 +515,11 @@ export function startMove(save, now, type = 'acrylic') {
   spend(save, 'nest', NESTS[type].price);
   save.move = {
     type, id: `${type}-1`, price: NESTS[type].price, startedAt: now,
-    found: null,        // 偵察工蟻抵達新巢的時間
+    found: null,        // 第一隻探路的工蟻走進新巢的時間
+    scouts: {},         // 探路的工蟻：編號 → { route 路線, at 看到第幾間, s: go 去｜back 回程｜home 已回到試管 }
+    started: null,      // 探路的回來、開始搬的時間
+    told: [], open: false,   // 已經知道要搬的工蟻；open = 全群都知道
+    escort: null,       // 陪蟻后走的工蟻
     queenGo: false,     // 蟻后是否已出發
     placed: [],         // 已放進新巢的卵、幼蟲、蛹編號
     carry: {},          // 正在搬運：工蟻編號 → 卵、幼蟲或蛹的編號
@@ -487,7 +560,7 @@ export function moveFeeder(save, kind, x, y, dist) {
 
 export function startVacation(save, now) {
   settle(save, now);
-  if (save.life.vacation || save.move) return false;   // 搬家中不能開始休假
+  if (save.life.vacation || save.move || save.hunt) return false;   // 搬家或狩獵中不能開始休假
   save.life.vacation = { since: now };
   event(save, 'vacation', '開始休假：成長、消耗與事件暫停', now, false);
   return true;
