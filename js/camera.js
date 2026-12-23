@@ -5,18 +5,19 @@ import { WORLD } from './config.js';
 const T = WORLD.tube;
 // 起始畫面要容納的世界範圍（試管與四周）
 const O = WORLD.outworld;
-// 起始畫面要容納試管與覓食區
-const FIT = { x0: T.x0 - 18, x1: O.x1 + 14, h: 78 };
-const HOME_X = (FIT.x0 + FIT.x1) / 2;
-const HOME_Y = 55;
+// 「視角」按鈕對應的範圍：住試管時看試管與覓食區；搬家時看全部；搬完看覓食區與新巢
+const FITS = {
+  tube: { x0: T.x0 - 18, x1: O.x1 + 14, h: 78, y: 55 },
+  move: { x0: T.wetCottonEnd - 12, x1: WORLD.acrylic.x1 + 8, h: 110, y: 58 },
+  nest: { x0: O.x0 - 8, x1: WORLD.acrylic.x1 + 8, h: 110, y: 58 },
+};
 const Z_MIN = 0.45;
 const Z_MAX = 9;
 
 export class Camera {
   constructor() {
-    this.cx = HOME_X;
-    this.cy = HOME_Y;
-    this.z = 1;
+    this.fit = FITS.tube; this.fitName = 'tube';
+    this.reset();
     this.vw = 1; this.vh = 1;
     this.insetTop = 0; this.insetBottom = 0;
   }
@@ -30,7 +31,7 @@ export class Camera {
   // 依目前可用寬高計算基準比例，不寫死螢幕像素
   get base() {
     const usableH = Math.max(80, this.vh - this.insetTop - this.insetBottom);
-    return Math.min(this.vw / (FIT.x1 - FIT.x0), usableH / FIT.h);
+    return Math.min(this.vw / (this.fit.x1 - this.fit.x0), usableH / this.fit.h);
   }
 
   get scale() { return this.base * this.z; }
@@ -65,16 +66,24 @@ export class Camera {
   }
 
   reset() {
-    this.cx = HOME_X;
-    this.cy = HOME_Y;
+    this.cx = (this.fit.x0 + this.fit.x1) / 2;
+    this.cy = this.fit.y;
     this.z = 1;
+  }
+
+  // 換場景的基準範圍；keep = true 時畫面上的大小與位置不變，只換之後「視角」回到哪裡
+  setFit(name, keep = false) {
+    if (!FITS[name] || this.fitName === name) return;
+    const s = this.scale;
+    this.fit = FITS[name]; this.fitName = name;
+    if (keep) { this.z = s / this.base; this.clamp(); }
   }
 
   clamp() {
     if (!Number.isFinite(this.z)) this.z = 1;
     this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
-    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : HOME_X));
-    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : HOME_Y));
+    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : 290));
+    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : 55));
   }
 
   getState() { return { cx: Math.round(this.cx * 100) / 100, cy: Math.round(this.cy * 100) / 100, z: Math.round(this.z * 1000) / 1000 }; }

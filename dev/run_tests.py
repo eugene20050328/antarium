@@ -8,6 +8,7 @@
   /antarium-test/→ 測試網址
 """
 import json
+import os
 import pathlib
 import platform
 import re
@@ -33,6 +34,8 @@ IGNORE = shutil.ignore_patterns('dev', 'test-output', '*.zip', '__pycache__')
 
 results = []
 page_errors = []
+# 巢的尺寸直接從 config.js 讀出，不在測試裡另寫一份
+NEST_JSON = subprocess.run(['node', '--input-type=module', '-e', f"const m = await import('{(SRC / 'js/config.js').as_uri()}'); console.log(JSON.stringify(m.WORLD.acrylic))"], capture_output=True, text=True).stdout.strip()
 
 
 def record(tid, name, ok, expected, actual, steps):
@@ -40,7 +43,6 @@ def record(tid, name, ok, expected, actual, steps):
     results.append({'id': tid, 'name': name, 'status': status,
                     'expected': expected, 'actual': actual, 'steps': steps})
     print({'已通過': 'PASS ', '失敗': 'FAIL ', '未測': 'SKIP '}[status] + tid + ' ' + name + ' — ' + actual, flush=True)
-    import os
     if os.environ.get('ANTARIUM_STOP_AFTER') == tid:
         raise SystemExit(0)
 
@@ -69,7 +71,6 @@ def deploy(build, path='antarium'):
     now = time.time()
     for f in dest.rglob('*'):
         if f.is_file():
-            import os
             os.utime(f, (now, now))
 
 
@@ -129,6 +130,159 @@ def attach(page, label):
     page.on('console', lambda m: page_errors.append(f'[{label}] console.{m.type}: {m.text}') if m.type == 'error' else None)
 
 
+# ---------- 第 5 天：金幣、補購、搬家（使用測試存檔與測試時鐘） ----------
+S = 'window.__antarium.state'
+CENSUS = '''(() => { const A = window.__antarium; const s = A.state.save; const c = A.Life.moveCensus(s); const n = A.Life.counts(s);
+  const sum = (k) => c.old[k] + c.between[k] + c.nest[k];
+  return { q: sum('queens'), w: sum('workers'), b: sum('brood'), workers: n.workers, brood: n.brood, moving: !!s.move, go: !!(s.move && s.move.queenGo), found: !!(s.move && s.move.found),
+    carry: s.move ? Object.keys(s.move.carry).length : 0, coins: s.economy.coins, nest: s.economy.spent.nest, type: s.colony.nest.type, id: s.colonyId,
+    qx: s.colony.ants[0].x, pen: A.state.navCheck.frames, rep: A.state.sim.stats.repairs, tele: A.state.sim.stats.teleports,
+    ids: s.colony.ants.map(a => a.id).sort().join(), sites: [c.old.workers, c.between.workers, c.nest.workers] }; })()'''
+
+
+def day5(browser, base):
+    main_db = lambda pg: pg.evaluate(JS_READ, DB)['rec']
+    # P42 19 隻邊界
+    try:
+        ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
+        pg = ctx.new_page(); attach(pg, 'w19'); pg.clock.install(time=1798000000)
+        pg.goto(base); pg.wait_for_selector('#btnCreate')
+        pg.click('#btnCreate'); pg.fill('#nameInput', '正式族群'); pg.click('#modal .btn.primary'); wait_play(pg); pg.clock.run_for(1000)
+        pg.evaluate("window.__antarium.saveNow('t')"); pg.clock.run_for(500)
+        pg.click('.tool[data-panel=status]'); pg.clock.run_for(200)
+        with pg.expect_navigation():
+            pg.click('#goW19')
+        wait_play(pg); pg.clock.run_for(800)
+        official = json.dumps(main_db(pg)['save'], sort_keys=True)
+        pg.click('.tool[data-panel=shop]'); pg.clock.run_for(300)
+        a = pg.evaluate("({ hint: document.querySelector('#moveHint').textContent, dis: document.querySelector('#btnMoveNest').disabled, lack: document.querySelector('#btnBuyLack').textContent })")
+        pg.screenshot(path=str(OUT / 'shop_w19.png'))
+        pg.click('#btnBuyLack'); pg.clock.run_for(100); pg.locator('#modal .btn.primary').dblclick(); pg.clock.run_for(800)
+        b = pg.evaluate("({ hint: document.querySelector('#moveHint').textContent, dis: document.querySelector('#btnMoveNest').disabled, lack: !!document.querySelector('#btnBuyLack'), ok: (document.querySelector('#lackOk')||{}).textContent, coins: window.__antarium.state.save.economy.coins, hud: document.querySelector('#hudCounts').textContent })")
+        pg.clock.fast_forward(29 * 60 * 1000); pg.clock.run_for(1500); pg.click('#panelClose'); pg.click('.tool[data-panel=shop]'); pg.clock.run_for(300)
+        c1 = pg.evaluate("({ w: window.__antarium.Life.workforce(window.__antarium.state.save), dis: document.querySelector('#btnMoveNest').disabled })")
+        pg.clock.fast_forward(90 * 1000); pg.clock.run_for(1500); pg.click('#panelClose'); pg.click('.tool[data-panel=shop]'); pg.clock.run_for(300)
+        c2 = pg.evaluate("({ w: window.__antarium.Life.workforce(window.__antarium.state.save), dis: document.querySelector('#btnMoveNest').disabled })")
+        ok = (a['dis'] and '19 / 20' in a['hint'] and '1 隻（20 金幣）' in a['lack'] and b['dis'] and not b['lack'] and '不用再買' in (b['ok'] or '') and b['coins'] == 380
+              and '適應中 1' in b['hud'] and c1['dis'] and c1['w']['adapted'] == 19 and not c2['dis'] and c2['w']['adapted'] == 20)
+        record('P42', '19 隻不能搬：補足差額只買 1 隻，連點只扣一次；適應滿 30 分鐘變 20 隻才能搬', ok, '搬家鈕停用 → 買 1 隻剩 380 金幣、不再提供購買差額 → 29 分鐘仍停用 → 30 分鐘後可用',
+               f"{a['hint']}；按鈕「{a['lack']}」；購買後 {b['coins']} 金幣、{b['hud']}；29 分鐘後 {c1['w']['adapted']} 隻（{'停用' if c1['dis'] else '可用'}）；30 分鐘後 {c2['w']['adapted']} 隻（{'停用' if c2['dis'] else '可用'}）",
+               '狀態 → 測試：19 隻工蟻 → 商店')
+        pg.click('#panelClose'); pg.click('#sandboxChip'); pg.clock.run_for(100)
+        with pg.expect_navigation():
+            pg.click('#modal .btn.primary')
+        wait_play(pg)
+        name = pg.text_content('#hudName'); hid = pg.is_hidden('#sandboxChip')
+        # 回到正式族群前，正式資料庫一個字都沒變
+        now_id = main_db(pg)['save']['colonyId']
+        record('P43', '測試模式使用分開的資料庫，離開後正式族群不變', json.loads(official)['colony']['name'] == '正式族群' and name == '正式族群' and hid and now_id == json.loads(official)['colonyId'],
+               '測試期間正式存檔不變；離開後回到原本的族群', f'離開後顯示「{name}」，族群編號相同：{now_id == json.loads(official)["colonyId"]}', '測試模式 → 點右上角 → 回到正式族群')
+        ctx.close()
+    except Exception as e:
+        record('P42', '19／20 隻邊界', False, '符合', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+
+    # P44～P47 搬家中途關閉
+    try:
+        ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
+        pg = ctx.new_page(); attach(pg, 'move'); pg.clock.install(time=1798000000)
+        pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); pg.clock.run_for(800)
+        rep0 = pg.evaluate(CENSUS)
+        pg.click('.tool[data-panel=shop]'); pg.clock.run_for(300)
+        prev = pg.evaluate('''() => { const c = document.querySelector('#nestPreview'); const g = c.getContext('2d'); const N = %s; const k = c.width / (N.x1 - N.x0 + 12);
+          const lum = (x, y) => { const d = g.getImageData(Math.round((x - N.x0 + 6) * k), Math.round((y - N.y0 + 6) * k), 1, 1).data; return 0.3 * d[0] + 0.59 * d[1] + 0.11 * d[2]; };
+          return { rooms: N.rooms.map(r => Math.round(lum((r.r[0] + r.r[2]) / 2, (r.r[1] + r.r[3]) / 2))), wall: Math.round(lum(520, 33)) }; }''' % NEST_JSON)
+        pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.locator('#modal .btn.primary').dblclick(); pg.clock.run_for(1000)
+        first = pg.evaluate(CENSUS)
+        log = []; bad = []; stages = {'偵察中': lambda c: c['moving'] and not c['found'], '搬運中': lambda c: c['carry'] >= 2, '蟻后在路上': lambda c: c['go'] and 330 < c['qx'] < 440}
+        done_t = 0; last = first
+        for step in range(400):
+            pg.clock.run_for(1000); done_t += 1
+            c = pg.evaluate(CENSUS); last = c
+            if c['q'] != 1 or c['w'] != c['workers'] or c['b'] != c['brood']: bad.append((done_t, c))
+            hit = next((k for k, f in stages.items() if f(c)), None)
+            if hit:
+                stages.pop(hit)
+                pg.screenshot(path=str(OUT / f'move_{len(log)}.png'))
+                if hit == '搬運中':
+                    ctx.set_offline(True)       # 離線重開
+                pg.evaluate("window.__antarium.freeze(true)"); c = pg.evaluate(CENSUS); pg.evaluate("window.__antarium.saveNow('t')"); pg.clock.run_for(300)
+                if hit == '蟻后在路上':
+                    # 真的關掉分頁再開新分頁
+                    pg.close(); pg = ctx.new_page(); attach(pg, 'move-reopen'); pg.clock.install(time=1798000000 + 3600); pg.goto(base + '?sandbox=w20')
+                else:
+                    pg.reload()
+                wait_play(pg); d = pg.evaluate(CENSUS)
+                if hit == '搬運中': ctx.set_offline(False)
+                same = d['q'] == 1 and set(c['ids'].split(',')) <= set(d['ids'].split(',')) and d['b'] == d['brood'] and d['w'] == d['workers'] and d['nest'] == 240 and d['id'] == c['id'] and d['rep'] == 0 and d['moving'] and abs(d['qx'] - c['qx']) < 3
+                if hit != '蟻后在路上': same = same and d['ids'] == c['ids']   # 隔 1 小時才重開的那次會有新工蟻羽化
+                log.append((hit, same, d['sites'], d['carry'], d['coins']))
+            if not c['moving'] and c['type'] == 'acrylic': break
+        ok = len(log) == 3 and all(x[1] for x in log) and not bad
+        record('P44', '搬到一半關閉再開啟（偵察中、搬運中離線、蟻后在路上），蟻后唯一、合計正確、不重複扣款', ok,
+               '三次重開後（第三次隔 1 小時）：蟻后 1、原有個體都在、試管＋路上＋新巢＝全群、巢只扣 240、蟻后位置不變、不需位置修正',
+               '；'.join(f"{h}：{'一致' if s else '不一致'}（試管／路上／新巢工蟻 {'/'.join(map(str, st))}，搬運中 {cr}，金幣 {co}）" for h, s, st, cr, co in log) + (f'；異常 {bad[:1]}' if bad else ''), '測試：20 隻工蟻 → 購買並搬家 → 不同階段重新載入或關閉分頁')
+        pg.clock.run_for(1500)
+        dbs = pg.evaluate(JS_READ, 'antarium-sandbox::/antarium/::w20'); sv = dbs['rec']['save']
+        ok = (last['type'] == 'acrylic' and last['nest'] == 240 and first['nest'] == 240 and first['coins'] == 160 and set(rep0['ids'].split(',')) <= set(last['ids'].split(',')) and last['id'] == rep0['id'] and last['pen'] == 0 and last['tele'] == 0
+              and sv['colony']['nest']['type'] == 'acrylic' and sv['move'] is None and 'before-move' in [b['reason'] for b in dbs['backups']])
+        record('P45', '搬家完成：同一個族群編號、個體一隻不少、金幣只扣一次、先自動備份，資料庫同步', ok, '住處變成壓克力巢；穿牆 0、瞬移 0；連點「購買並搬家」只扣 240',
+               f"{done_t} 秒完成；族群編號{'相同' if last['id'] == rep0['id'] else '不同'}；原有個體{'都在' if set(rep0['ids'].split(',')) <= set(last['ids'].split(',')) else '有遺失'}；巢扣款 {last['nest']}；穿牆 {last['pen']}；瞬移 {last['tele']}；備份 {[b['reason'] for b in dbs['backups']]}", '等到右上角的搬家進度消失')
+
+        # P46 關掉房間名稱仍分得出房間與牆
+        pg.click('#btnFit'); pg.clock.run_for(400); pg.screenshot(path=str(OUT / 'nest_labels.png'))
+        pg.click('.tool[data-panel=shop]'); pg.clock.run_for(200); pg.click('#btnLabels'); pg.clock.run_for(300); pg.click('#panelClose'); pg.clock.run_for(300)
+        pg.screenshot(path=str(OUT / 'nest_nolabels.png'))
+        lum = pg.evaluate('''() => { const A = window.__antarium; const cv = document.querySelector('#stage'); const g = cv.getContext('2d'); const N = %s; const k = cv.width / cv.clientWidth;
+          const lum = (x, y) => { const [sx, sy] = A.camera.worldToScreen(x, y); const d = g.getImageData(Math.round(sx * k) - 3, Math.round(sy * k) - 3, 7, 7).data; const v = []; for (let i = 0; i < d.length; i += 4) v.push(0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]); return v.sort((a, b) => a - b)[Math.floor(v.length * 0.7)]; };
+          return { rooms: N.rooms.map(r => Math.round(Math.max(lum(r.r[0] + 5, r.r[3] - 4), lum(r.r[2] - 4, r.r[3] - 4)))), walls: [[520, 33], [499, 46], [499, 70], [560, 46], [560, 70], [520, 83], [464, 38], [464, 78]].map(p => Math.round(lum(...p))) }; }''' % NEST_JSON)
+        kept = pg.evaluate("window.__antarium.state.save.settings.nestLabels") is False
+        ok = min(lum['rooms']) - max(lum['walls']) > 60 and kept
+        record('P46', '關掉房間名稱後，房間、走道和牆仍分得清楚', ok, '每間房的地面都比每一處牆亮至少 60（0～255）', f"房間亮度 {lum['rooms']}；牆亮度 {lum['walls']}", '商店 → 隱藏房間名稱')
+        record('P47', '商品預覽與到貨一致：同一份尺寸、同一個繪圖函式', min(prev['rooms']) - prev['wall'] > 60 and len(prev['rooms']) == 7, '預覽圖在每間房的位置都是淺色地面，牆的位置是深色', f"預覽房間亮度 {prev['rooms']}；牆 {prev['wall']}", '商店 → 透明壓克力巢')
+
+        # P48 搬完後照常覓食與產卵
+        t0 = pg.evaluate("({ d: window.__antarium.state.save.life.stats.delivered.sugar + window.__antarium.state.save.life.stats.delivered.water, c: window.__antarium.state.save.economy.earned.delivery, l: window.__antarium.state.save.life.stats.laid })")
+        carried = 0
+        for _ in range(60):
+            pg.clock.run_for(5000)
+            carried = max(carried, pg.evaluate("window.__antarium.state.carry.size"))
+        t1 = pg.evaluate("({ d: window.__antarium.state.save.life.stats.delivered.sugar + window.__antarium.state.save.life.stats.delivered.water, c: window.__antarium.state.save.economy.earned.delivery, l: window.__antarium.state.save.life.stats.laid, old: window.__antarium.Life.moveCensus(window.__antarium.state.save).old, pen: window.__antarium.state.navCheck.frames })")
+        ok = t1['d'] > t0['d'] and t1['c'] - t0['c'] > 0 and carried > 0 and t1['pen'] == 0 and t1['old']['workers'] == 0
+        record('P48', '搬完後工蟻從新巢外出覓食、搬回儲藏室並有收入，沒有螞蟻跑回試管', ok, '5 分鐘內有搬回與收入，試管內 0 隻', f"搬回 {t1['d'] - t0['d']:.0f} 滴、收入 +{t1['c'] - t0['c']}；試管內工蟻 {t1['old']['workers']}；穿牆 {t1['pen']}", '搬完後觀察 5 分鐘')
+        ctx.close()
+    except Exception as e:
+        record('P44', '搬家流程', False, '完成', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+
+    # P49 旋轉暫停
+    try:
+        ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
+        pg = ctx.new_page(); attach(pg, 'rotate'); pg.clock.install(time=1798000000)
+        pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.clock.run_for(500)
+        pg.click('.tool[data-panel=shop]'); pg.clock.run_for(200); pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.click('#modal .btn.primary'); pg.clock.run_for(45000)
+        P = "JSON.stringify(window.__antarium.state.save.colony.ants.map(a => [a.x, a.y]))"
+        pg.set_viewport_size({'width': 414, 'height': 736}); time.sleep(0.4); pg.clock.run_for(500); p1 = pg.evaluate(P); pg.clock.run_for(8000); p2 = pg.evaluate(P)
+        shown = pg.is_visible('#rotate')
+        pg.set_viewport_size({'width': 736, 'height': 414}); time.sleep(0.4); pg.clock.run_for(6000); p3 = pg.evaluate(P); c = pg.evaluate(CENSUS)
+        record('P49', '搬家時轉成直向：顯示橫放提示、螞蟻停住；轉回後繼續搬', shown and p1 == p2 and p3 != p2 and c['q'] == 1 and c['w'] == c['workers'] and c['moving'],
+               '直向 8 秒內位置完全不變；轉回後繼續移動', f"提示{'顯示' if shown else '未顯示'}；直向時位置{'不變' if p1 == p2 else '改變'}；轉回後{'繼續移動' if p3 != p2 else '停住'}", '搬家中轉直向再轉回')
+        # P50 小螢幕版面與觸控尺寸
+        pg.evaluate("location.href = location.pathname"); pg.wait_for_selector('#btnCreate'); pg.click('#btnCreate'); pg.fill('#nameInput', '版面'); pg.click('#modal .btn.primary'); wait_play(pg); pg.clock.run_for(300)
+        out = []; good = True
+        for w, hh in [(568, 320), (667, 375), (736, 414)]:
+            pg.set_viewport_size({'width': w, 'height': hh}); pg.clock.run_for(2500)
+            tb = pg.evaluate("(() => { const r = document.querySelector('#toolbar').getBoundingClientRect(); return [r.left, r.right, innerWidth, Math.min(...[...document.querySelectorAll('.tool')].map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height)))]; })()")
+            if pg.is_hidden('#panel'): pg.click('.tool[data-panel=shop]')
+            pg.clock.run_for(200)
+            bt = pg.evaluate("(() => { const b = [...document.querySelectorAll('#panelBody button')]; const p = document.querySelector('#panelBody'); return [Math.min(...b.map(x => x.getBoundingClientRect().height)), p.scrollWidth <= p.clientWidth]; })()")
+            pg.screenshot(path=str(OUT / f'shop_{w}.png')); pg.click('#panelClose')
+            g = tb[0] >= 0 and tb[1] <= tb[2] and tb[3] >= 44 and bt[0] >= 44 and bt[1]; good = good and g
+            out.append(f'{w}×{hh}：工具列 {tb[0]:.0f}～{tb[1]:.0f}、最小鍵 {tb[3]:.0f}、商店鈕 {bt[0]:.0f}')
+        record('P50', '七個工具鈕與商店面板在三種橫向尺寸都放得下，觸控熱區至少 44 點', good, '不超出畫面、熱區 ≥ 44', '；'.join(out), '改變視窗大小')
+        ctx.close()
+    except Exception as e:
+        record('P49', '搬家時旋轉', False, '暫停', repr(e)[:300] + traceback.format_exc(limit=2), '旋轉')
+
+
 def run():
     # ---------- 準備網站 ----------
     SRV.mkdir(parents=True)
@@ -149,6 +303,10 @@ def run():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='chrome')
+        if os.environ.get('ANTARIUM_ONLY_DAY5'):
+            day5(browser, base)
+            browser.close(); httpd.shutdown()
+            return
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2, accept_downloads=True)
         page = ctx.new_page()
         attach(page, 'main')
@@ -271,7 +429,6 @@ def run():
             page = ctx.new_page()
             cdp_page.close()
             attach(page, 'offline')
-            import os
             if os.environ.get('ANTARIUM_DEBUG'):
                 page.on('console', lambda m: print('   [offline console]', m.type, m.text, flush=True))
             page.goto(base)
@@ -826,18 +983,19 @@ def run():
         # P34 連續點「加滿」不會重複
         try:
             fp.evaluate("window.__antarium.freeze(true)")
-            fp.evaluate("window.__antarium.state.save.food.sugarWater = 20")
+            fp.evaluate("(() => { const s = window.__antarium.state.save; s.food.sugarWater = 20; s.economy.coins += 500; s.economy.earned.backpay += 500; })()")
+            coins0 = fp.evaluate("window.__antarium.state.save.economy.coins")
             filled0 = fp.evaluate("window.__antarium.state.save.life.stats.filled.sugar")
             if not fp.is_hidden('#panel'):
                 fp.click('#panelClose')
             fp.click('.tool[data-panel="feed"]')
             fp.locator('#btnFill-sugar').click(click_count=3)
             time.sleep(0.8)
-            m = fp.evaluate("({ dish: window.__antarium.state.save.food.sugarWater, filled: window.__antarium.state.save.life.stats.filled.sugar })")
+            m = fp.evaluate("({ dish: window.__antarium.state.save.food.sugarWater, filled: window.__antarium.state.save.life.stats.filled.sugar, coins: window.__antarium.state.save.economy.coins })")
             fp.evaluate("window.__antarium.freeze(false)")
-            ok = m['dish'] == 60 and abs(m['filled'] - filled0 - 40) < 1e-6
-            record('P34', '連續點三下「加滿」：只補到滿，不會重複', ok, '盤子 20 → 60，補充量只記 40 滴',
-                   f"盤子 {m['dish']}；補充量增加 {m['filled'] - filled0:.0f} 滴", '把糖水盤設為 20 滴 → 連點三下加滿')
+            ok = m['dish'] == 60 and abs(m['filled'] - filled0 - 40) < 1e-6 and coins0 - m['coins'] == 80
+            record('P34', '連續點三下「加滿」：只補到滿，金幣只扣一次', ok, '盤子 20 → 60，補充量只記 40 滴，扣 80 金幣',
+                   f"盤子 {m['dish']}；補充量增加 {m['filled'] - filled0:.0f} 滴；扣款 {coins0 - m['coins']} 金幣", '把糖水盤設為 20 滴 → 連點三下加滿')
         except Exception as e:
             record('P34', '加滿', False, '不重複', repr(e)[:200], '連點')
         fctx.close()
@@ -1084,7 +1242,6 @@ def run():
             record('P24', '轉回橫向時回報舊尺寸', False, '736', repr(e)[:200], '固定舊尺寸轉向')
 
         # P30 真實升級路徑：已驗收的舊版（例如 0.1.1）建群 → 換成目前版本 → 同一窩、螞蟻開始走動
-        import os
         old = os.environ.get('ANTARIUM_OLD_BUILD')
         if not old or not pathlib.Path(old, 'index.html').exists():
             record('P30', '從已驗收的舊版升級到目前版本', '未測', '同一窩、螞蟻正常走動', '未提供舊版路徑（設定 ANTARIUM_OLD_BUILD）', '—')
@@ -1127,7 +1284,7 @@ def run():
                 uctx.close()
                 ok = (before['id'] == after['id'] and before['ants'] == after['ants'] and after['v'] == cur_v and after['sim']
                       and after['repairs'] == 0 and after['pen'] == 0 and after['t'] > 2)
-                if fv == 2 and 'before-migration' not in mig and before['v'] < '0.3':
+                if before['v'] < '0.4' and 'before-migration' not in mig:
                     ok = False   # 存檔格式升級時必須先備份原檔
                 record('P30', f'從已驗收的 {old_v} 升級到 {cur_v}：同一窩，螞蟻開始走動', ok,
                        '族群編號與六隻個體編號相同；不需位置修正；走動中穿牆 0',
@@ -1136,6 +1293,7 @@ def run():
             except Exception as e:
                 record('P30', '從舊版升級', False, '同一窩', repr(e)[:200] + traceback.format_exc(limit=2), '升級')
 
+        day5(browser, base)
         browser.close()
     httpd.shutdown()
 

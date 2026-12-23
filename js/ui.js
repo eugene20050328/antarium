@@ -121,6 +121,7 @@ export function openPanel(title, content) {
   body.innerHTML = '';
   body.append(content);
   $('#panel').hidden = false;
+  body.scrollTop = 0;
   document.body.classList.add('panel-open');
 }
 

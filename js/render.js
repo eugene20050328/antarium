@@ -3,11 +3,13 @@
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
 import { WORLD, MAX_DPR, DISH, LIFE } from './config.js';
+import { SITES, sceneOf, nestRooms, nestCorridors } from './geometry.js';
 import { seededRandom, fnv1a } from './util.js';
 import { bodyCircles, bodyOutside, pilePoint, ANT_SHAPE } from './geometry.js';
 
 const T = WORLD.tube;
 const O = WORLD.outworld;
+const N = WORLD.acrylic;
 const R_OUT = T.r + T.glass;
 const GAP_Y = T.cy + T.r - T.plugGap;   // 棉塞下緣
 
@@ -46,9 +48,10 @@ export class Renderer {
   }
 
   // 鏡頭沒變就沿用上次的背景與前景
-  ensureLayers() {
+  ensureLayers(scene = 'tube', labels = true) {
     const c = this.cam;
-    const key = `${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
+    const open = scene === 'acrylic';
+    const key = `${scene}${labels ? '+' : '-'}|${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
     if (this.back.key === key) return;
     const s = c.scale;
     const b = this.back.ctx;
@@ -56,13 +59,15 @@ export class Renderer {
     drawRoom(b, c.vw, c.vh);
     this.worldTransform(b);
     drawDesk(b, this.grain, s);
-    drawOutworld(b, s, this.dpr, this.sand);
+    drawOutworld(b, s, this.dpr, this.sand, open);
+    if (open) { drawLoosePlug(b, this.fibers); drawNest(b, s, this.dpr, labels); drawLink(b); }
     drawTubeBack(b, s, this.fibers, this.dpr);
     const f = this.front.ctx;
     f.setTransform(1, 0, 0, 1, 0, 0);
     f.clearRect(0, 0, this.front.c.width, this.front.c.height);
     this.worldTransform(f);
-    drawTubeFront(f, s, this.fibers);
+    drawTubeFront(f, s, this.fibers, open);
+    if (open) drawNestGloss(f);
     this.back.key = key; this.front.key = key;
   }
 
@@ -70,7 +75,8 @@ export class Renderer {
   draw(state) {
     const { ctx, cam } = this;
     const s = cam.scale;
-    this.ensureLayers();
+    const save = state && state.save;
+    this.ensureLayers(sceneOf(save), !(save && save.settings && save.settings.nestLabels === false));
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.back.c, 0, 0);
     const sim = state && state.sim;
@@ -81,13 +87,14 @@ export class Renderer {
       const ants = state.save.colony.ants;
       // 食物盤、卵堆在螞蟻底下
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s);
-      if (state.geom && state.geom.broodPile) this.drawBrood(ctx, state.save.colony.brood, state.geom.broodPile, s);
+      this.drawBrood(ctx, state.save, false);
       const carry = state.carry || null;
       for (const a of ants) if (a.caste === 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
       for (const a of ants) if (a.caste !== 'queen') {
         drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
         if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
       }
+      if (state.save.move) this.drawBrood(ctx, state.save, true);   // 正在搬運的畫在工蟻嘴邊
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.front.c, 0, 0);
@@ -381,8 +388,13 @@ function drawTubeBack(ctx, s, fibers, dpr) {
   ctx.restore();
 }
 
-function drawTubeFront(ctx, s, fibers) {
-  // 乾棉塞（伸出管口）
+function drawTubeFront(ctx, s, fibers, open) {
+  // 乾棉塞（伸出管口）。搬家時已拔掉
+  if (!open) drawPlug(ctx, fibers);
+  drawTubeGlass(ctx);
+}
+
+function drawPlug(ctx, fibers) {
   ctx.save();
   ctx.beginPath();
   ctx.rect(T.plugStart, T.cy - T.r, T.x1 - T.plugStart, 2 * T.r);
@@ -406,7 +418,9 @@ function drawTubeFront(ctx, s, fibers) {
   ctx.fillStyle = sh;
   ctx.fillRect(T.plugStart, T.cy - T.r - 2, T.x1 + 12 - T.plugStart, 2 * T.r + 4);
   ctx.restore();
+}
 
+function drawTubeGlass(ctx) {
   // 玻璃管壁
   const lw = T.glass;
   ctx.lineWidth = lw;
@@ -502,6 +516,18 @@ export function drawAnt(ctx, a, s, selected, pose) {
   drawLegs(ctx, L, q, gait);
   ctx.restore();
 
+  if (!q && !selected && L * s < 34) {
+    const sp = antSprite(L, s);
+    ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
+    ctx.drawImage(sp.gaster.c, sp.gaster.x, sp.gaster.y, sp.gaster.w, sp.gaster.h);
+    ctx.restore();
+    ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
+    ctx.drawImage(sp.front.c, sp.front.x, sp.front.y, sp.front.w, sp.front.h);
+    drawAntennae(ctx, L, ap, S);
+    ctx.restore();
+    return;
+  }
+
   // 腹部
   ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
   drawGaster(ctx, L, q, grx, gry, selected, s);
@@ -516,6 +542,8 @@ export function drawAnt(ctx, a, s, selected, pose) {
 function drawLegs(ctx, L, q, gait) {
   const stride = 0.2 * L;
   const reach = q ? 0.88 : 1;
+  // 六隻腳分成粗、中、細三段，各用一條路徑一次畫完（外觀相同，筆畫數由 18 減為 3）
+  const seg = [];
   for (const side of [-1, 1]) {
     for (const [pair, bx, by, tx, ty] of LEGS) {
       // 三腳交替：左前、右中、左後一組；右前、左中、右後一組
@@ -523,21 +551,47 @@ function drawLegs(ctx, L, q, gait) {
       const u = frac(gait + (groupA ? 0 : 0.5));
       let dx; let lift;
       if (u < 0.55) { const t = u / 0.55; dx = stride * (0.5 - t); lift = 0; } else { const t = (u - 0.55) / 0.45; dx = stride * (-0.5 + t); lift = Math.sin(Math.PI * t); }
-      const B = [bx * L, side * by * L];
-      const P = [tx * L * reach + dx, side * (ty * L * reach - lift * 0.035 * L)];
+      const B0 = bx * L; const B1 = side * by * L;
+      const P0 = tx * L * reach + dx; const P1 = side * (ty * L * reach - lift * 0.035 * L);
       const kneeOut = (pair === 0 ? 0.02 : pair === 2 ? -0.03 : 0) * L;
-      const K = [B[0] + (P[0] - B[0]) * 0.42 + kneeOut, B[1] + (P[1] - B[1]) * 0.42 + side * (0.075 - 0.025 * lift) * L];
-      ctx.strokeStyle = LEG;
-      ctx.lineWidth = 0.05 * L;
-      ctx.beginPath(); ctx.moveTo(B[0], B[1]); ctx.lineTo(K[0], K[1]); ctx.stroke();
-      ctx.lineWidth = 0.034 * L;
-      ctx.beginPath(); ctx.moveTo(K[0], K[1]); ctx.lineTo(P[0], P[1]); ctx.stroke();
-      // 跗節
-      const vx = P[0] - K[0]; const vy = P[1] - K[1]; const vl = Math.hypot(vx, vy) || 1;
-      ctx.lineWidth = 0.018 * L;
-      ctx.beginPath(); ctx.moveTo(P[0], P[1]); ctx.lineTo(P[0] + (vx / vl) * 0.07 * L, P[1] + (vy / vl) * 0.07 * L); ctx.stroke();
+      const K0 = B0 + (P0 - B0) * 0.42 + kneeOut; const K1 = B1 + (P1 - B1) * 0.42 + side * (0.075 - 0.025 * lift) * L;
+      const vl = Math.hypot(P0 - K0, P1 - K1) || 1;
+      seg.push([B0, B1, K0, K1, P0, P1, P0 + ((P0 - K0) / vl) * 0.07 * L, P1 + ((P1 - K1) / vl) * 0.07 * L]);
     }
   }
+  ctx.strokeStyle = LEG;
+  for (const [w, i] of [[0.05, 0], [0.034, 2], [0.018, 4]]) {
+    ctx.lineWidth = w * L;
+    ctx.beginPath();
+    for (const g of seg) { ctx.moveTo(g[i], g[i + 1]); ctx.lineTo(g[i + 2], g[i + 3]); }
+    ctx.stroke();
+  }
+}
+
+// 遠看時（螢幕上小於約 34 px）腹部與頭胸改用預先畫好的小圖，只有腳和觸角逐幀畫。
+// 用的是同一組繪圖函式，外觀相同；個體很多時負擔小很多。
+const spriteCache = new Map();
+function antSprite(L, s) {
+  const bucket = Math.ceil(Math.log(s) / Math.log(1.2));
+  const key = `${L}|${bucket}`;
+  let sp = spriteCache.get(key);
+  if (sp) return sp;
+  if (spriteCache.size > 160) spriteCache.clear();
+  const k = Math.pow(1.2, bucket) * MAX_DPR;            // 每 mm 幾個像素
+  const S = ANT_SHAPE.worker; const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
+  const mk = (x0, y0, x1, y1, fn) => {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil((x1 - x0) * k)); c.height = Math.max(1, Math.ceil((y1 - y0) * k));
+    const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, -x0 * k, -y0 * k); g.lineCap = 'round'; g.lineJoin = 'round';
+    fn(g);
+    return { c, x: x0, y: y0, w: c.width / k, h: c.height / k };
+  };
+  sp = {
+    gaster: mk(-grx * 1.15, -gry * 1.15, grx * 1.15, gry * 1.15, (g) => drawGaster(g, L, false, grx, gry, false, s)),
+    front: mk(-0.16 * L, -0.22 * L, 0.52 * L, 0.22 * L, (g) => drawFrontBody(g, L, false, S)),
+  };
+  spriteCache.set(key, sp);
+  return sp;
 }
 
 function drawGaster(ctx, L, q, rx, ry, selected, s) {
@@ -567,6 +621,11 @@ function drawGaster(ctx, L, q, rx, ry, selected, s) {
 }
 
 function drawFront(ctx, L, q, ap, S) {
+  drawFrontBody(ctx, L, q, S);
+  drawAntennae(ctx, L, ap, S);
+}
+
+function drawFrontBody(ctx, L, q, S) {
   const th = S.thorax; const hd = S.head;
   // 腹柄與一對向後彎的鉤刺（黑棘蟻的特徵）
   ctx.fillStyle = BODY;
@@ -636,7 +695,11 @@ function drawFront(ctx, L, q, ap, S) {
     ctx.fillStyle = 'rgba(255,240,210,0.35)';
     ctx.beginPath(); ctx.arc(hx + hrx * 0.15, side * hry * 0.76, 0.007 * L, 0, Math.PI * 2); ctx.fill();
   }
-  // 觸角：柄節往外、鞭節往前彎，像手肘；會輕輕擺動
+}
+
+// 觸角：柄節往外、鞭節往前彎，像手肘；會輕輕擺動
+function drawAntennae(ctx, L, ap, S) {
+  const hx = S.head.c * L; const hrx = S.head.rx * L; const hry = S.head.ry * L;
   ctx.strokeStyle = '#2a2018';
   for (const side of [-1, 1]) {
     const bx = hx + hrx * 0.55; const by = side * hry * 0.45;
@@ -664,7 +727,7 @@ function makeSand() {
   return g;
 }
 
-function drawOutworld(ctx, s, dpr, sand) {
+function drawOutworld(ctx, s, dpr, sand, open) {
   const w = O.wall;
   // 投影
   ctx.save();
@@ -700,6 +763,7 @@ function drawOutworld(ctx, s, dpr, sand) {
   // 左牆上試管穿過的開孔
   ctx.fillStyle = 'rgba(30,20,10,0.35)';
   ctx.fillRect(O.x0 - w, T.cy - R_OUT - 0.6, w, 2 * R_OUT + 1.2);
+  if (open) { ctx.fillStyle = '#a88a5e'; ctx.fillRect(O.x1 - 0.2, N.link[1], w + 0.6, N.link[3] - N.link[1]); }
 }
 
 // 瓶蓋做的食物盤：液面高低代表剩餘量
@@ -743,29 +807,43 @@ function drawDroplet(ctx, a, kind) {
   ctx.beginPath(); ctx.arc(x - 0.03 * L, y - 0.03 * L, 0.03 * L, 0, Math.PI * 2); ctx.fill();
 }
 
-// 卵、幼蟲、蛹各自成堆：卵在最靠水的一側，蛹（繭）在外側。
-// 每一顆占一個位置（slot），羽化或孵化後空出來給下一顆，所以不會整堆跳動。
-Renderer.prototype.layoutBrood = function layoutBrood(brood, pile) {
+// 卵、幼蟲、蛹各自成堆。每一顆占一個位置（slot），羽化或孵化後空出來給下一顆，所以不會整堆跳動。
+// 搬家時分成舊巢與新巢兩處；正在搬運的跟著工蟻走。
+Renderer.prototype.layoutBrood = function layoutBrood(brood, siteFor) {
   const alive = new Map(brood.map((b) => [b.id, b.stage]));
-  const used = { egg: new Set(), larva: new Set(), pupa: new Set() };
+  const used = {};
+  const slots = (site, stage) => (used[site + stage] = used[site + stage] || new Set());
   for (const [id, p] of this.broodPos) {
-    if (alive.get(id) === p.stage) used[p.stage].add(p.slot); else this.broodPos.delete(id);
+    if (alive.get(id) === p.stage && siteFor(id) === p.site) slots(p.site, p.stage).add(p.slot); else this.broodPos.delete(id);
   }
   for (const b of brood) {
-    if (this.broodPos.has(b.id)) continue;
+    const site = siteFor(b.id);
+    if (this.broodPos.has(b.id) || !SITES[site]) continue;
+    const u0 = slots(site, b.stage);
     let slot = 0;
-    while (used[b.stage].has(slot)) slot++;
-    used[b.stage].add(slot);
+    while (u0.has(slot)) slot++;
+    u0.add(slot);
     const u = (parseInt(fnv1a('brood|' + b.id + '|' + b.stage), 16) & 0xffff) / 0xffff;
-    this.broodPos.set(b.id, { stage: b.stage, slot, ...pilePoint(pile, b.stage, slot), rot: b.stage === 'egg' ? u * 6.28 : (u - 0.5) * 1.6 });
+    this.broodPos.set(b.id, { site, stage: b.stage, slot, ...pilePoint(SITES[site].broodPile, b.stage, slot), rot: b.stage === 'egg' ? u * 6.28 : (u - 0.5) * 1.6 });
   }
 };
 
-Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
-  this.layoutBrood(brood || [], pile);
-  if (!brood || !brood.length) return;
+Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly) {
+  const brood = save.colony.brood; const mv = save.move;
+  const placed = mv && new Set(mv.placed);
+  const holder = new Map(); if (mv) for (const [ant, id] of Object.entries(mv.carry)) holder.set(id, ant);
+  const siteFor = (id) => (!mv ? (save.colony.nest.type === 'acrylic' ? 'nest' : 'old') : holder.has(id) ? 'hand' : placed.has(id) ? 'nest' : mv.loose[id] ? 'loose' : 'old');
+  if (!carriedOnly) this.layoutBrood(brood, siteFor);
   for (const b of brood) {
-    const p = this.broodPos.get(b.id);
+    let p = this.broodPos.get(b.id);
+    if (carriedOnly !== holder.has(b.id)) continue;
+    if (holder.has(b.id)) {
+      const a = save.colony.ants.find((q) => q.id === holder.get(b.id));
+      if (!a) continue;
+      const d = (0.5 + (b.stage === 'egg' ? 0.03 : 0.1)) * a.size;
+      p = { x: a.x + Math.cos(a.a) * d, y: a.y + Math.sin(a.a) * d, rot: a.a + Math.PI / 2 };
+    } else if (mv && mv.loose[b.id]) p = { x: mv.loose[b.id][0], y: mv.loose[b.id][1], rot: 0 };
+    if (!p) continue;
     const prog = Math.min(1, b.age / (b.dur || 1));
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
     if (b.stage === 'egg') {
@@ -792,3 +870,116 @@ Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
     ctx.restore();
   }
 };
+
+// ---------- 透明壓克力巢 ----------
+const polyPath = (ctx, list, dx = 0, dy = 0) => {
+  ctx.beginPath();
+  for (const q of list) { q.poly.forEach(([x, y], i) => (i ? ctx.lineTo(x + dx, y + dy) : ctx.moveTo(x + dx, y + dy))); ctx.closePath(); }
+};
+const NEST_ROOMS = nestRooms(); const NEST_ALL = [...NEST_ROOMS, ...nestCorridors()];
+const NEST_GRIT = (() => {
+  const rnd = seededRandom('antarium-nest'); const g = [];
+  for (let i = 0; i < 700; i++) g.push({ x: N.x0 + rnd() * (N.x1 - N.x0), y: N.y0 + rnd() * (N.y1 - N.y0), r: 0.12 + rnd() * 0.32, l: rnd() });
+  return g;
+})();
+
+// 房間、走道、牆面全部來自 config.js 的 WORLD.acrylic，與尋路用的是同一份尺寸。
+// 商店裡的商品預覽也呼叫這個函式。
+export function drawNest(ctx, s, dpr, labels) {
+  const W = N.x1 - N.x0; const H = N.y1 - N.y0;
+  // 投影：只畫在外框之外，透明的本體底下維持桌面原本的亮度
+  ctx.save();
+  const OFF = 4000 / s;
+  ctx.beginPath(); ctx.rect(N.x0 - 60, N.y0 - 60, W + 120, H + 120); ctx.rect(N.x0 + 1, N.y0 + 1, W - 2, H - 2); ctx.clip('evenodd');
+  ctx.shadowColor = 'rgba(20,10,0,0.36)';
+  ctx.shadowBlur = Math.min(60, 8 * s * dpr);
+  ctx.shadowOffsetX = (OFF + 2.5) * s * dpr; ctx.shadowOffsetY = 6 * s * dpr;
+  ctx.fillStyle = '#000';
+  roundRect(ctx, N.x0 - OFF, N.y0, W, H, 3); ctx.fill();
+  ctx.restore();
+  // 壓克力塊本體：透出桌面、偏冷
+  roundRect(ctx, N.x0, N.y0, W, H, 3);
+  const body = ctx.createLinearGradient(N.x0, N.y0, N.x1, N.y1);
+  body.addColorStop(0, 'rgba(190,220,232,0.34)'); body.addColorStop(0.5, 'rgba(130,170,188,0.24)'); body.addColorStop(1, 'rgba(165,200,214,0.32)');
+  ctx.fillStyle = body; ctx.fill();
+  // 側面厚度與亮邊
+  ctx.strokeStyle = 'rgba(235,250,255,0.75)'; ctx.lineWidth = 0.9; roundRect(ctx, N.x0 + 0.45, N.y0 + 0.45, W - 0.9, H - 0.9, 2.6); ctx.stroke();
+  ctx.strokeStyle = 'rgba(40,70,85,0.35)'; ctx.lineWidth = 0.5; roundRect(ctx, N.x0 + 1.6, N.y0 + 1.6, W - 3.2, H - 3.2, 2); ctx.stroke();
+  // 挖空處的邊緣：先畫粗線再填滿，只有外輪廓會留下來
+  ctx.lineJoin = 'round';
+  polyPath(ctx, NEST_ALL); ctx.strokeStyle = 'rgba(38,58,68,0.55)'; ctx.lineWidth = 2.6; ctx.stroke();
+  polyPath(ctx, NEST_ALL); ctx.strokeStyle = 'rgba(238,250,255,0.92)'; ctx.lineWidth = 1.3; ctx.stroke();
+  // 地面：淺色石膏底，上緣與左緣有牆的陰影
+  ctx.save();
+  polyPath(ctx, NEST_ALL); ctx.clip();
+  ctx.fillStyle = '#9d907a'; ctx.fillRect(N.x0, N.y0, W, H);
+  polyPath(ctx, NEST_ALL, 0.9, 1.5); ctx.fillStyle = '#d9cdb6'; ctx.fill();
+  for (const g of NEST_GRIT) {
+    ctx.fillStyle = g.l < 0.5 ? 'rgba(110,90,60,0.22)' : 'rgba(255,252,240,0.4)';
+    ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+  // 固定螺絲
+  for (const [x, y] of [[N.x0 + 4, N.y0 + 4], [N.x1 - 4, N.y0 + 4], [N.x0 + 4, N.y1 - 4], [N.x1 - 4, N.y1 - 4]]) {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.arc(x + 0.3, y + 0.5, 1.9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#b9c2c6'; ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#59636a'; ctx.lineWidth = 0.45; ctx.beginPath(); ctx.moveTo(x - 1.1, y - 0.6); ctx.lineTo(x + 1.1, y + 0.6); ctx.stroke();
+  }
+  if (labels) {
+    // 字級至少約 10 px；畫在螞蟻底下
+    const fs = Math.max(2.6, Math.min(4.2, 10 / s));
+    ctx.font = `600 ${fs}px -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif`;
+    ctx.textBaseline = 'top'; ctx.fillStyle = 'rgba(70,52,30,0.72)';
+    for (const q of N.rooms) ctx.fillText(q.name, q.r[0] + 2.2, q.r[1] + 1.8);
+  }
+}
+
+// 覓食區 → 前廳的透明管
+function drawLink(ctx) {
+  const [, y0, , y1] = N.link; const x0 = O.x1 + O.wall; const x1 = N.x0;
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x0, y1 + 0.6, x1 - x0, 3.2);
+  ctx.fillStyle = '#cbbfa6'; ctx.fillRect(x0 - O.wall, y0, x1 - x0 + O.wall + 1, y1 - y0);
+  // 巢的外牆開口：接到前廳
+  ctx.fillStyle = '#d3c7af'; ctx.fillRect(x1 - 0.2, y0, N.rooms[0].r[0] - x1 + 1.4, y1 - y0);
+  ctx.fillStyle = 'rgba(40,30,15,0.22)'; ctx.fillRect(x0 - O.wall, y0, N.rooms[0].r[0] - x0 + O.wall, 1.3);
+  ctx.fillStyle = 'rgba(232,248,254,0.9)';
+  ctx.fillRect(x0, y0 - 1.2, N.rooms[0].r[0] - x0, 1.2); ctx.fillRect(x0, y1, N.rooms[0].r[0] - x0, 1.2);
+  // 兩端套環
+  ctx.fillStyle = 'rgba(150,180,192,0.95)';
+  for (const x of [x0, x1 - 1.6]) { ctx.fillRect(x, y0 - 2.2, 1.6, 2); ctx.fillRect(x, y1 + 0.2, 1.6, 2); }
+}
+
+function drawNestGloss(ctx) {
+  // 上蓋的淡淡反光：斜向兩道
+  ctx.save();
+  roundRect(ctx, N.x0, N.y0, N.x1 - N.x0, N.y1 - N.y0, 3); ctx.clip();
+  for (const [x, w, a] of [[470, 16, 0.07], [494, 5, 0.06], [566, 11, 0.05]]) {
+    ctx.fillStyle = `rgba(255,255,255,${a})`;
+    ctx.beginPath(); ctx.moveTo(x + 34, N.y0); ctx.lineTo(x + 34 + w, N.y0); ctx.lineTo(x - 34 + w, N.y1); ctx.lineTo(x - 34, N.y1); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  // 透明管的高光
+  ctx.fillStyle = 'rgba(255,255,255,0.4)'; ctx.fillRect(O.x1 + 2.5, N.link[1] + 1.6, N.x0 - O.x1 - 4, 0.7);
+}
+
+// 拔下來的棉塞放在桌上
+function drawLoosePlug(ctx, fibers) {
+  ctx.save(); ctx.translate(-22, 33);
+  ctx.fillStyle = 'rgba(20,10,0,0.28)'; ctx.beginPath(); ctx.ellipse(T.plugStart + 16, T.cy + 4, 19, 10, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(T.plugStart + 15, T.cy, 17, 9.4, 0, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = '#e2dccf'; ctx.fillRect(T.plugStart - 4, T.cy - 12, 40, 24);
+  for (const f of fibers.plug) { const c = 200 + Math.round(f.l * 50); ctx.fillStyle = `rgba(${c},${c - 4},${c - 12},0.9)`; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = 'rgba(60,40,20,0.12)'; ctx.fillRect(T.plugStart - 4, T.cy + 3, 40, 9);
+  ctx.restore();
+}
+
+// 商店用的商品預覽：同一個繪圖函式縮小，範圍為整座巢
+export function drawNestPreview(canvas, labels = true) {
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  const w = canvas.clientWidth || 300; const s = w / (N.x1 - N.x0 + 12); const hgt = Math.round((N.y1 - N.y0 + 16) * s);
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); canvas.style.height = hgt + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#85572f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, -(N.x0 - 6) * s * dpr, -(N.y0 - 6) * s * dpr);
+  drawNest(ctx, s, dpr, labels);
+}

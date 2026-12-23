@@ -1,6 +1,6 @@
 // 導航：把可走區域轉成格網，算出每格到最近牆面的距離（淨空），再用 A* 找路。
 // 淨空以歐氏距離計算（Felzenszwalb 距離轉換），格子大小 0.25 mm。
-import { geomBounds, inWalkable } from './geometry.js';
+import { geomBounds, pointInPoly, regionAt } from './geometry.js';
 
 const INF = 1e20;
 
@@ -31,12 +31,14 @@ export class NavField {
     const { w, h } = this;
     const walk = new Uint8Array(w * h);
     const f = new Float64Array(w * h);
-    for (let j = 0; j < h; j++) {
-      for (let i = 0; i < w; i++) {
+    // 逐區域在自己的外框內標記，場景再大也不會變慢
+    for (const r of geom.regions) {
+      const xs = r.poly.map((p) => p[0]); const ys = r.poly.map((p) => p[1]);
+      const i0 = Math.max(0, Math.floor((Math.min(...xs) - this.x0) / cell) - 1); const i1 = Math.min(w - 1, Math.ceil((Math.max(...xs) - this.x0) / cell) + 1);
+      const j0 = Math.max(0, Math.floor((Math.min(...ys) - this.y0) / cell) - 1); const j1 = Math.min(h - 1, Math.ceil((Math.max(...ys) - this.y0) / cell) + 1);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const k = j * w + i;
-        const ok = inWalkable(geom, this.x0 + (i + 0.5) * cell, this.y0 + (j + 0.5) * cell);
-        walk[k] = ok ? 1 : 0;
-        f[k] = ok ? INF : 0;
+        if (!walk[k] && pointInPoly(this.x0 + (i + 0.5) * cell, this.y0 + (j + 0.5) * cell, r.poly)) { walk[k] = 1; f[k] = INF; }
       }
     }
     // 二維距離轉換：先做每一行，再做每一列
@@ -169,20 +171,21 @@ export class NavField {
     let goal = this.cellOf(tx, ty);
     if (!this.okCell(goal[0], goal[1], need)) { goal = this.nearestOpen(tx, ty, need); if (!goal) return null; }
     const N = w * h;
-    const g = new Float32Array(N).fill(Infinity);
-    const came = new Int32Array(N).fill(-1);
-    const closed = new Uint8Array(N);
+    // 工作陣列重複使用；stamp 不等於這次編號的格子視為還沒碰過，不必每次清空
+    if (!this.work) this.work = { g: new Float32Array(N), came: new Int32Array(N), stamp: new Uint32Array(N), closed: new Uint32Array(N), n: 0 };
+    const { g, came, stamp, closed } = this.work;
+    const run = ++this.work.n;
     const heap = new MinHeap();
     const s = this.idx(start[0], start[1]); const goalK = this.idx(goal[0], goal[1]);
     const hfun = (i, j) => { const dx = Math.abs(i - goal[0]); const dy = Math.abs(j - goal[1]); return (dx + dy) + (Math.SQRT2 - 2) * Math.min(dx, dy); };
-    g[s] = 0;
+    g[s] = 0; came[s] = -1; stamp[s] = run;
     heap.push(s, hfun(start[0], start[1]));
     const dirs = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
     let found = false; let expanded = 0;
     while (heap.size) {
       const k = heap.pop();
-      if (closed[k]) continue;
-      closed[k] = 1;
+      if (closed[k] === run) continue;
+      closed[k] = run;
       if (k === goalK) { found = true; break; }
       if (++expanded > 400000) break;
       const i = k % w; const j = (k / w) | 0;
@@ -191,10 +194,10 @@ export class NavField {
         if (!this.okCell(ni, nj, need)) continue;
         if (di && dj && (!this.okCell(i + di, j, need) || !this.okCell(i, j + dj, need))) continue; // 不切牆角
         const nk = nj * w + ni;
-        if (closed[nk]) continue;
+        if (closed[nk] === run) continue;
         const wallCost = Math.max(0, need + 1.2 - this.cellClear(ni, nj)) * 0.8;
         const ng = g[k] + c * (1 + wallCost);
-        if (ng < g[nk]) { g[nk] = ng; came[nk] = k; heap.push(nk, ng + hfun(ni, nj)); }
+        if (stamp[nk] !== run || ng < g[nk]) { g[nk] = ng; came[nk] = k; stamp[nk] = run; heap.push(nk, ng + hfun(ni, nj)); }
       }
     }
     if (!found) return null;
@@ -261,9 +264,62 @@ class MinHeap {
   }
 }
 
+// 有走道圖的場景（壓克力巢）：先用 Dijkstra 決定經過哪些走道，再接上房內的短路線。
+// lane：-1～1，在走道寬度允許的範圍內偏左或偏右，避免全部踩同一條線。回傳 null 表示不適用或走不通。
+export function portalPath(field, geom, sx, sy, tx, ty, need, lane = 0, avoid = null, heading = null) {
+  const P = geom.portals;
+  if (!P) return null;
+  const regionOf = (x, y) => { const id = regionAt(geom, x, y); const r = geom.regions.find((q) => q.id === id); return r ? (r.room || r.id) : null; };
+  const A = regionOf(sx, sy); const B = regionOf(tx, ty);
+  if (!A || !B || A === B) return null;
+  // 節點：每條走道的兩端
+  const nodes = [];
+  P.forEach((q, i) => {
+    const off = lane * Math.max(0, q.half - need - 0.6);
+    const sh = ([x, y]) => (q.axis === 'h' ? [x, y + off] : [x + off, y]);
+    nodes.push({ q: i, room: q.a, at: sh(q.pa) }, { q: i, room: q.b, at: sh(q.pb) });
+  });
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // 起點、終點在房內時可接該房的走道口；在走道內時可接該走道兩端
+  const touch = (id, n) => n.room === id || P[n.q].id === id;
+  // 在走道裡時優先從面朝的那一端出去，到房內再轉身，不在走道裡硬轉
+  const inside = P.some((q) => q.id === A);
+  const back = (n) => (inside && heading !== null && (n.at[0] - sx) * Math.cos(heading) + (n.at[1] - sy) * Math.sin(heading) < 0 ? 80 : 0);
+  const D = nodes.map((n) => (touch(A, n) ? dist([sx, sy], n.at) + back(n) : Infinity));
+  const prev = nodes.map(() => -1); const done = nodes.map(() => false);
+  for (;;) {
+    let k = -1;
+    for (let i = 0; i < nodes.length; i++) if (!done[i] && D[i] < Infinity && (k < 0 || D[i] < D[k])) k = i;
+    if (k < 0) break;
+    done[k] = true;
+    for (let i = 0; i < nodes.length; i++) {
+      if (done[i] || !(nodes[i].room === nodes[k].room || nodes[i].q === nodes[k].q)) continue;
+      const d = D[k] + dist(nodes[k].at, nodes[i].at);
+      if (d < D[i]) { D[i] = d; prev[i] = k; }
+    }
+  }
+  let end = -1; let best = Infinity;
+  nodes.forEach((n, i) => { if (touch(B, n) && D[i] + dist(n.at, [tx, ty]) < best) { best = D[i] + dist(n.at, [tx, ty]); end = i; } });
+  if (end < 0) return null;
+  const via = [];
+  for (let k = end; k >= 0; k = prev[k]) via.unshift(nodes[k].at);
+  // 房內能直走就直走；被食物盤擋住才搜尋
+  const out = []; let cur = [sx, sy];
+  for (const g of [...via, [tx, ty]]) {
+    if (field.segmentClear(cur[0], cur[1], g[0], g[1], need)) out.push(g);
+    else {
+      const seg = field.findPath(cur[0], cur[1], g[0], g[1], need, avoid);
+      if (!seg || !seg.length) return null;
+      out.push(...seg);
+    }
+    cur = out[out.length - 1];
+  }
+  return out;
+}
+
 // 兩點之間的實際路線長度（mm）；找不到路時回傳 null
 export function routeLength(field, ax, ay, bx, by, need) {
-  const pts = field.findPath(ax, ay, bx, by, need);
+  const pts = portalPath(field, field.geom, ax, ay, bx, by, need) || field.findPath(ax, ay, bx, by, need);
   if (!pts || !pts.length) return null;
   let len = 0; let x = ax; let y = ay;
   for (const [px, py] of pts) { len += Math.hypot(px - x, py - y); x = px; y = py; }

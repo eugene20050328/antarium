@@ -1,6 +1,7 @@
 // 導航測試場：用遊戲同一套幾何、尋路、移動與繪圖程式，在迷宮（窄道、轉角）或試管裡觀察。
 // 不建立、不讀寫任何存檔。速度切換只在這一頁有效，遊戲本身沒有加速。
-import { tubeGeometry, testMazeGeometry, bodyCircles, bodyOutside, regionAt } from '../js/geometry.js';
+import { tubeGeometry, acrylicGeometry, testMazeGeometry, bodyCircles, bodyOutside, regionAt } from '../js/geometry.js';
+import { WORLD } from '../js/config.js';
 import { NavField } from '../js/nav.js';
 import { AntSim } from '../js/sim.js';
 import { drawAnt } from '../js/render.js';
@@ -21,7 +22,7 @@ let lastSpeedCheck = { t: 0, pos: new Map(), max: 0 };
 
 function makeAnts(g) {
   const out = [];
-  const [sx, sy] = g.id === 'test-maze' ? [118, 118] : [226, 53];
+  const [sx, sy] = g.id === 'test-maze' ? [118, 118] : g.id === 'acrylic' ? [522, 58] : [226, 53];
   out.push({ id: 'ant-queen', caste: 'queen', size: 11, x: sx, y: sy, a: 0 });
   const n = g.id === 'test-maze' ? 8 : 5;
   for (let i = 0; i < n; i++) out.push({ id: 'ant-w' + i, caste: 'worker', size: +(6.4 + ((i * 3) % 11) / 10).toFixed(1), x: sx + 6 + (i % 4) * 4, y: sy + (i % 2 ? 4 : -4), a: i * 0.7 });
@@ -29,7 +30,7 @@ function makeAnts(g) {
 }
 
 function setup() {
-  geom = scene === 'maze' ? testMazeGeometry() : tubeGeometry();
+  geom = scene === 'maze' ? testMazeGeometry() : scene === 'nest' ? acrylicGeometry() : tubeGeometry();
   field = fields[scene] || (fields[scene] = new NavField(geom));
   ants = makeAnts(geom);
   sim = new AntSim(geom, ants, { seed: 'arena-' + Date.now(), field });
@@ -144,8 +145,14 @@ window.addEventListener('resize', () => { resize(); });
 for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
 
 const btn = (id, fn) => document.getElementById(id).addEventListener('click', fn);
-btn('bMaze', () => { scene = 'maze'; setup(); document.getElementById('bMaze').classList.add('on'); document.getElementById('bTube').classList.remove('on'); });
-btn('bTube', () => { scene = 'tube'; setup(); document.getElementById('bTube').classList.add('on'); document.getElementById('bMaze').classList.remove('on'); });
+for (const [id, name] of [['bMaze', 'maze'], ['bTube', 'tube'], ['bNest', 'nest']]) btn(id, () => { scene = name; setup(); for (const k of ['bMaze', 'bTube', 'bNest']) document.getElementById(k).classList.toggle('on', k === id); });
+// 壓克力巢：蟻后輪流前往每一間房
+let tour = 0;
+btn('bTour', () => {
+  if (scene !== 'nest') { say('請先切到「壓克力巢」'); return; }
+  const q = WORLD.acrylic.rooms[tour++ % WORLD.acrylic.rooms.length];
+  say(sim.goTo('ant-queen', (q.r[0] + q.r[2]) / 2, (q.r[1] + q.r[3]) / 2) ? `蟻后前往：${q.name}` : '找不到路');
+});
 btn('bNarrow', () => {
   if (scene !== 'maze') { say('請先切到「迷宮」'); return; }
   const w = ants.filter((a) => a.caste === 'worker').sort((p, q) => p.size - q.size)[0];
@@ -157,7 +164,7 @@ btn('bQueen', () => {
 });
 btn('bBad', () => {
   const w = ants.find((a) => a.caste === 'worker');
-  const target = scene === 'maze' ? [200, 190] : [312, 46];
+  const target = scene === 'maze' ? [200, 190] : scene === 'nest' ? [581, 95] : [312, 46];
   sim.forcePath(w.id, [target], target);
   say('已給一隻工蟻穿牆的直線路線：應卡住後重新尋路，不會穿過去');
 });

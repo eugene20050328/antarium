@@ -3,8 +3,8 @@
 // 都不行就停在原地。卡住時重新尋路，連續失敗就換目的地。位置只會連續移動，不會跳。
 // 模擬只依時間（秒）與世界座標（公釐）計算，不讀鏡頭縮放。
 import { ANT_MOTION, DISH } from './config.js';
-import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt, isHeadPart } from './geometry.js';
-import { NavField } from './nav.js';
+import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt, inCorridor, isHeadPart } from './geometry.js';
+import { NavField, portalPath } from './nav.js';
 import { seededRandom } from './util.js';
 
 const TAU = Math.PI * 2;
@@ -55,6 +55,18 @@ export class AntSim {
     if (!this.poseValid(ag, ant.x, ant.y, ant.a, ag.g)) this.repair(ag);
     return ag;
   }
+
+  // 換場景（拔掉棉塞、接上新巢）：螞蟻留在原地，路線與任務重算
+  setScene(geom, field) {
+    this.geom = geom; this.field = field;
+    for (const ag of this.agents.values()) {
+      ag.mode = 'idle'; ag.idleLeft = 0.3 + this.rnd() * 1.5; ag.task = null; ag.path = null; ag.poly = null; ag.avoid = []; ag.backing = false; ag.moving = false;
+      if (!this.poseValid(ag, ag.ant.x, ag.ant.y, ag.ant.a, ag.g)) this.repair(ag);
+    }
+  }
+
+  // 沒有任務時待在哪個住處（搬家時還沒出發的留在舊巢 old，其餘為 nest）
+  setHome(id, home) { const ag = this.agents.get(id); if (ag) ag.home = home; }
 
   // 腰後方 d 處（沿腹部方向）
   backFn(ag) { return straightBack(ag.ant, ag.g); }
@@ -249,6 +261,8 @@ export class AntSim {
     };
     const viaGate = this.gateRoute(ag, tx, ty, avoid);
     if (viaGate) return viaGate;
+    const viaPortal = this.portalRoute(ag, tx, ty, avoid);
+    if (viaPortal) return viaPortal;
     const p1 = basic(avoid);
     // 在轉不了身的窄處，若路線一開始就要往回走，優先找「繼續往前」的路線
     if (p1 && p1.length && this.field.clearance(ant.x, ant.y) < 0.45 * ag.plan.L) {
@@ -261,6 +275,13 @@ export class AntSim {
       }
     }
     return p1;
+  }
+
+  // 壓克力巢：依走道圖找路，每隻螞蟻固定偏好走道的左側或右側
+  portalRoute(ag, tx, ty, avoid = null) {
+    if (!this.geom.portals) return null;
+    if (ag.lane === undefined) ag.lane = this.rnd() * 2 - 1;
+    return portalPath(this.field, this.geom, ag.ant.x, ag.ant.y, tx, ty, ag.need, ag.lane, avoid, ag.ant.a);
   }
 
   // 跨過棉塞縫隙的路線：先到對正點，筆直穿過縫隙，再去目的地
@@ -290,20 +311,23 @@ export class AntSim {
 
   chooseTarget(ag) {
     const { ant } = ag;
-    const zone = ant.caste === 'queen' && this.geom.queenZone;
+    const site = ag.home || 'nest';
+    const H = (this.geom.homes && this.geom.homes[site]) || this.geom;
+    const zone = ant.caste === 'queen' && H.queenZone;
     // 沒有任務的螞蟻待在巢內；約四成工蟻會去卵堆旁照顧
     const hasZones = this.geom.regions.some((r) => r.zone);
-    const inNest = hasZones ? (x, y) => zoneAt(this.geom, x, y) === 'nest' : () => true;
-    const pile = this.geom.broodPile;
+    const inNest = hasZones ? (x, y) => zoneAt(this.geom, x, y) === site && !inCorridor(this.geom, x, y) : () => true;
+    const pile = H.broodPile;
     const nurse = !zone && pile && this.rnd() < 0.4;
-    const filter = zone ? (x, y) => x >= zone.x0 && x <= zone.x1 && inNest(x, y)
-      : nurse ? (x, y) => x >= pile.x0 && x <= pile.x1 + 12 && inNest(x, y)
+    const inY = (q, y) => q.y0 === undefined || !this.geom.homes || (y >= q.y0 - 6 && y <= q.y1 + 3);
+    const filter = zone ? (x, y) => x >= zone.x0 && x <= zone.x1 && inY(zone, y) && inNest(x, y)
+      : nurse ? (x, y) => x >= pile.x0 && x <= pile.x1 + 12 && inY(pile, y) && inNest(x, y)
         : inNest;
     // 目的地要容得下整個身體（任何方向），避免把頭頂在牆上
     let box = null;
     if (hasZones) {
       box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
-      for (const r of this.geom.regions) if (r.zone === 'nest') for (const [x, y] of r.poly) {
+      for (const r of this.geom.regions) if (r.zone === site) for (const [x, y] of r.poly) {
         box.x0 = Math.min(box.x0, x); box.y0 = Math.min(box.y0, y); box.x1 = Math.max(box.x1, x); box.y1 = Math.max(box.y1, y);
       }
       if (zone) { box.x0 = Math.max(box.x0, zone.x0); box.x1 = Math.min(box.x1, zone.x1); }
@@ -321,7 +345,7 @@ export class AntSim {
   goTo(id, x, y) {
     const ag = this.agents.get(id);
     if (!ag) return false;
-    const path = this.gateRoute(ag, x, y) || this.field.findPath(ag.ant.x, ag.ant.y, x, y, ag.need);
+    const path = this.gateRoute(ag, x, y) || this.portalRoute(ag, x, y) || this.field.findPath(ag.ant.x, ag.ant.y, x, y, ag.need);
     if (!path || !path.length) return false;
     ag.target = [x, y]; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0;
     this.setPath(ag, path);
@@ -446,6 +470,20 @@ export class AntSim {
       return this.tryMove(ag, clamp(wrapAngle(sd - ant.a), -maxTurn, maxTurn), 0);
     };
     let done = false;
+    // 連續卡住時的脫困動作：隨機挑一個還能動的方向，持續一小段，再回到正常走法
+    if (ag.escape > 0) {
+      ag.escape -= h;
+      ag.escHold = (ag.escHold || 0) - h;
+      if (!ag.esc || ag.escHold <= 0) {
+        const q = () => Math.floor(this.rnd() * 3) - 1;
+        ag.esc = [q() * maxTurn, q() * v * 0.5, q() * v * 0.35]; ag.escHold = 0.25 + this.rnd() * 0.5;
+      }
+      done = this.tryMove(ag, ...ag.esc);
+      if (!done) ag.esc = null;
+      ag.moving = done;
+      if (ag.escape <= 0) { ag.escape = 0; ag.win = { t: 0, rem: Infinity }; this.replan(ag); }
+      return done;
+    }
     // 窄到轉不了身、目的地又在背後：沿路線倒著退出來，到寬處再轉身
     const behind = Math.abs(wrapAngle(desired - ant.a));
     const roomToTurn = f.clearance(ant.x, ant.y) >= 0.5 * ag.plan.L;
@@ -487,6 +525,7 @@ export class AntSim {
         ag.stuckFor += ag.win.t;
         this.stats.stuckEvents++;
         this.stats.maxStuck = Math.max(this.stats.maxStuck, ag.stuckFor);
+        if (ag.stuckFor >= 6) { ag.escape = 2.5; ag.stuckFor = 0; ag.avoid = []; }
         this.replan(ag);
       } else {
         ag.stuckFor = 0;

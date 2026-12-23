@@ -4,9 +4,9 @@ import {
   MAX_EVENTS, NAME_MAX_LEN,
 } from './config.js';
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
-import { newLife, defaultFeeders } from './life.js';
+import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
-import { LIFE } from './config.js';
+import { LIFE, NESTS, ECON } from './config.js';
 
 const T = WORLD.tube;
 
@@ -48,12 +48,14 @@ export function createNewSave(name, now = Date.now()) {
     colony: {
       name,
       species: SPECIES.id,
-      nest: { type: 'test-tube', id: 'tube-1' },
+      nest: { type: 'test-tube', id: 'tube-1' },   // 目前住處
+      equipment: [{ id: 'tube-1', type: 'test-tube', boughtAt: now, price: 0 }],   // v3：擁有的巢
       ants,
       brood: [],                       // v2：每一顆卵、幼蟲、蛹各自計時
       store: { sugar: 10, water: 10 },  // v2：巢內存糧（滴）
     },
-    economy: { coins: 0 },
+    economy: newEconomy(0),
+    move: null,                        // v3：搬家進行中的紀錄（中途關閉也能接續）
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
     life: newLife(now),
@@ -116,7 +118,9 @@ export function validateSave(save) {
   const nm = cleanName(c.name, NAME_MAX_LEN);
   if (!nm.ok || nm.name !== c.name) e.push('族群名稱無效');
   if (c.species !== SPECIES.id) e.push('物種不符');
-  if (!c.nest || c.nest.type !== 'test-tube' || typeof c.nest.id !== 'string') e.push('巢位資料無效');
+  if (!c.nest || !NESTS[c.nest.type] || typeof c.nest.id !== 'string') e.push('巢位資料無效');
+  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type])
+    || new Set(c.equipment.map((q) => q.id)).size !== c.equipment.length || (c.nest && !c.equipment.some((q) => q.id === c.nest.id && q.type === c.nest.type))) e.push('設備資料無效');
 
   if (!Array.isArray(c.ants)) e.push('個體清單無效');
   else {
@@ -134,6 +138,7 @@ export function validateSave(save) {
       if (!isNum(a.size) || a.size < 2 || a.size > 20) { e.push(`第 ${i + 1} 隻個體大小無效`); break; }
       if (!isNum(a.x) || !isNum(a.y) || a.x < 0 || a.y < 0 || a.x > WORLD.w || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
       if (!isNum(a.a)) { e.push(`第 ${i + 1} 隻個體方向無效`); break; }
+      if (a.adaptTick !== undefined && (a.caste !== 'worker' || !isCount(a.adaptTick, 1e10) || a.adaptTick < 1)) { e.push(`第 ${i + 1} 隻個體適應時間無效`); break; }
     }
     if (queens !== 1) e.push(`蟻后數量應為 1，實際為 ${queens}`);
   }
@@ -149,7 +154,12 @@ export function validateSave(save) {
   }
   if (!c.store || ![c.store.sugar, c.store.water].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('巢內存糧無效');
 
-  if (!save.economy || !isCount(save.economy.coins, 1e12)) e.push('金幣數量無效');
+  const E = save.economy;
+  if (!E || !isCount(E.coins, 1e12)) e.push('金幣數量無效');
+  else if (!E.earned || !['delivery', 'egg', 'backpay'].every((k) => isCount(E.earned[k], 1e12))
+    || !E.spent || !['sugar', 'water', 'worker', 'nest'].every((k) => isCount(E.spent[k], 1e12))
+    || !E.aidTick || !['sugar', 'water'].every((k) => E.aidTick[k] === null || isCount(E.aidTick[k], 1e10))) e.push('收支紀錄無效');
+  validateMove(save, e);
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
@@ -188,6 +198,26 @@ export function validateSave(save) {
   return { ok: e.length === 0, status: e.length ? 'invalid' : 'ok', errors: e };
 }
 
+// 搬家紀錄：搬運者與卵都要存在，同一顆卵只能在一個地方
+function validateMove(save, e) {
+  const mv = save.move;
+  if (mv === null) return;
+  const c = save.colony;
+  if (!mv || typeof mv !== 'object' || !NESTS[mv.type] || typeof mv.id !== 'string' || !isTime(mv.startedAt)
+    || !(mv.found === null || isTime(mv.found)) || typeof mv.queenGo !== 'boolean'
+    || !Array.isArray(mv.placed) || !mv.carry || typeof mv.carry !== 'object' || !mv.loose || typeof mv.loose !== 'object') { e.push('搬家資料無效'); return; }
+  if (c.nest && c.nest.type === mv.type) e.push('搬家目的地與目前住處相同');
+  if (!Array.isArray(c.ants) || !Array.isArray(c.brood)) return;
+  if (Array.isArray(c.equipment) && !c.equipment.some((q) => q && q.id === mv.id)) e.push('搬家目的地不在設備清單');
+  const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id));
+  const brood = new Set(c.brood.map((b) => b && b.id));
+  const all = [...mv.placed, ...Object.values(mv.carry), ...Object.keys(mv.loose)];
+  if (new Set(all).size !== all.length) e.push('同一顆卵、幼蟲或蛹出現在兩個地方');
+  if (!all.every((id) => brood.has(id))) e.push('搬家紀錄裡有不存在的卵、幼蟲或蛹');
+  if (!Object.keys(mv.carry).every((id) => workers.has(id))) e.push('搬運的工蟻不存在');
+  if (!Object.values(mv.loose).every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]))) e.push('搬家位置無效');
+}
+
 // ---------- 格式轉換 ----------
 // MIGRATIONS[n] 把 v(n) 轉成 v(n+1)。轉換一律在副本上進行。
 export const MIGRATIONS = {
@@ -212,6 +242,19 @@ export const MIGRATIONS = {
     s.events.push({ t: s.savedAt, type: 'update', text: '加入覓食區、糖水與飲水；蟻后將在幾分鐘內開始產卵' });
     if (s.events.length > MAX_EVENTS) s.events.splice(1, s.events.length - MAX_EVENTS);
     s.formatVersion = 2;
+    return s;
+  },
+  // v2 → v3（0.4.0）：加入金幣收支、設備清單與搬家紀錄。
+  // 依升級前的產卵與搬運紀錄補發一次金幣；現有工蟻一律視為已適應。
+  2: (s) => {
+    const st = s.life.stats;
+    const pay = st.laid * ECON.income.egg + Math.floor(st.delivered.sugar + st.delivered.water) * ECON.income.delivery;
+    s.economy = newEconomy(pay);
+    s.colony.equipment = [{ id: s.colony.nest.id, type: s.colony.nest.type, boughtAt: s.createdAt, price: 0 }];
+    s.move = null;
+    s.events.push({ t: s.savedAt, type: 'update', text: `加入金幣與搬家；依過去的產卵和搬運紀錄補發 ${pay} 金幣` });
+    if (s.events.length > MAX_EVENTS) s.events.splice(1, s.events.length - MAX_EVENTS);
+    s.formatVersion = 3;
     return s;
   },
 };

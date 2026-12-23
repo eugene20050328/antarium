@@ -2,7 +2,7 @@
  * 只管理本遊戲的程式快取，不碰遊戲存檔（IndexedDB）與同網域其他專案的快取。
  * 發布新版時：修改 VERSION（需與 js/config.js 的 APP_VERSION 相同），並更新 CORE 清單。
  */
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const SCOPE = self.registration.scope;                 // 例如 https://xxx.github.io/antarium/
 const PREFIX = 'antarium-shell::' + new URL(SCOPE).pathname + '::';
 const CACHE = PREFIX + VERSION;
@@ -23,6 +23,8 @@ const CORE = [
   './js/nav.js',
   './js/sim.js',
   './js/life.js',
+  './js/move.js',
+  './js/sandbox.js',
   './js/render.js',
   './js/pwa.js',
   './js/ui.js',

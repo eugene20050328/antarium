@@ -26,13 +26,97 @@ export function tubeGeometry() {
       { id: 'plug', name: '棉塞（開口端，下緣留縫）', kind: 'cotton', a: [T.plugStart, T.cy - T.r], b: [T.plugStart, T.cy + T.r - T.plugGap] },
     ],
     // 蟻后偏好待在靠近水源的一側；卵、幼蟲、蛹堆在蟻后身邊
-    queenZone: { x0: T.wetCottonEnd + 6, x1: T.wetCottonEnd + 42 },
-    broodPile: { x0: T.wetCottonEnd + 4, x1: T.wetCottonEnd + 30, y0: T.cy - 1, y1: T.cy + T.r - 1.5 },
+    ...TUBE_HOME,
     // 棉塞縫隙的兩端對正點：進出前先走到這條線上，身體才會筆直進縫，不會斜卡在縫口
     gate: { nest: [T.plugStart - 7, T.cy + T.r - T.plugGap / 2], outworld: [O.x0 + 9, T.cy + T.r - T.plugGap / 2] },
-    home: [T.wetCottonEnd + 38, T.cy + 4],     // 搬回的食物放這裡
-    spawn: [T.wetCottonEnd + 20, T.cy + 2],    // 新工蟻羽化的位置
+    approach: [O.x0 + 9, T.cy + T.r - T.plugGap / 2],
   };
+}
+
+// ---------- 透明壓克力巢 ----------
+const N = WORLD.acrylic;
+
+// 房間切掉小斜角，走道為直角矩形
+function roomPoly([x0, y0, x1, y1], c = 2) {
+  return [[x0 + c, y0], [x1 - c, y0], [x1, y0 + c], [x1, y1 - c], [x1 - c, y1], [x0 + c, y1], [x0, y1 - c], [x0, y0 + c]];
+}
+export const nestRooms = () => N.rooms.map((q) => ({ id: q.id, name: q.name, poly: roomPoly(q.r) }));
+export const nestCorridors = () => N.corridors.map((q) => ({ id: q.id, poly: rectPoly(...q.r) }));
+
+// 每個住處的活動範圍。old = 試管，nest = 壓克力巢
+const TUBE_HOME = {
+  queenZone: { x0: T.wetCottonEnd + 6, x1: T.wetCottonEnd + 42 },
+  broodPile: { x0: T.wetCottonEnd + 4, x1: T.wetCottonEnd + 30, y0: T.cy - 1, y1: T.cy + T.r - 1.5 },
+  home: [T.wetCottonEnd + 38, T.cy + 4],
+  spawn: [T.wetCottonEnd + 20, T.cy + 2],
+};
+const ACRYLIC_HOME = {
+  queenZone: { x0: 512, x1: 550, y0: 41, y1: 58 },
+  broodPile: { x0: 514, x1: 549, y0: 60, y1: 76 },   // 卵、幼蟲、蛹堆在蟻后旁邊
+  home: [479, 23],                                   // 搬回的食物放在儲藏室
+  spawn: [531, 62],
+};
+export const SITES = { old: TUBE_HOME, nest: ACRYLIC_HOME };
+
+// 位置屬於哪裡：試管內 old／壓克力巢內 nest／兩者之間（管口、覓食區、連接管）between
+export function siteOf(x) {
+  if (x <= T.plugStart) return 'old';
+  if (x >= N.x0 + 8) return 'nest';
+  return 'between';
+}
+
+// 走道兩端的對正點：進走道前先走到房內這一點，身體才會筆直進去。
+// 長路線先在「房間—走道」圖上決定要經過哪些走道，不必每次搜尋整個巢。
+const PORTAL_IN = 7.5;   // 對正點在走道口往房內多少 mm
+function acrylicPortals() {
+  const O = WORLD.outworld;
+  const rooms = N.rooms.map((q) => ({ id: q.id, r: q.r }));
+  const at = (x, y) => (rooms.find((q) => x >= q.r[0] && x <= q.r[2] && y >= q.r[1] && y <= q.r[3]) || {}).id;
+  const out = N.corridors.map(({ id, r: [x0, y0, x1, y1] }) => {
+    const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2;
+    const horiz = !!at(x0 + 1, cy) && !!at(x1 - 1, cy);
+    // 走道兩端各伸進房間 2 mm
+    return horiz ? { id, axis: 'h', half: (y1 - y0) / 2, a: at(x0 + 1, cy), b: at(x1 - 1, cy), pa: [x0 + 2 - PORTAL_IN, cy], pb: [x1 - 2 + PORTAL_IN, cy] }
+      : { id, axis: 'v', half: (x1 - x0) / 2, a: at(cx, y0 + 1), b: at(cx, y1 - 1), pa: [cx, y0 + 2 - PORTAL_IN], pb: [cx, y1 - 2 + PORTAL_IN] };
+  });
+  const cy = (N.link[1] + N.link[3]) / 2;
+  out.push({ id: 'link', axis: 'h', half: (N.link[3] - N.link[1]) / 2, a: 'outworld', b: 'hall', pa: [O.x1 - PORTAL_IN - 1, cy], pb: [N.link[2] - 2 + PORTAL_IN, cy] });
+  out.push({ id: 'tube', axis: 'h', half: T.r, a: 'tube-dry', b: 'outworld', pa: [O.x0 - 8, T.cy], pb: [O.x0 + PORTAL_IN, T.cy] });
+  return out;
+}
+
+// 拔掉棉塞、接上壓克力巢之後的場景：試管 ─ 覓食區 ─ 透明管 ─ 壓克力巢
+export function acrylicGeometry() {
+  const O = WORLD.outworld;
+  return {
+    id: 'acrylic',
+    name: '壓克力巢＋覓食區',
+    regions: [
+      { id: 'tube-dry', zone: 'old', name: '試管乾燥區', poly: rectPoly(T.wetCottonEnd, T.cy - T.r, T.plugStart, T.cy + T.r) },
+      { id: 'tube-mouth', room: 'tube-dry', zone: 'passage', name: '試管口', poly: rectPoly(T.plugStart - 2, T.cy - T.r, O.x0 + 2, T.cy + T.r) },
+      { id: 'link', zone: 'passage', name: '透明管', poly: rectPoly(...N.link) },
+      { id: 'outworld', zone: 'outworld', name: '覓食區', poly: rectPoly(O.x0, O.y0, O.x1, O.y1) },
+      ...nestRooms().map((r) => ({ ...r, zone: 'nest' })),
+      ...nestCorridors().map((r) => ({ ...r, zone: 'nest', corridor: true, name: '走道' })),
+    ],
+    barriers: [],
+    portals: acrylicPortals(),
+    ...ACRYLIC_HOME,
+    homes: { old: TUBE_HOME, nest: ACRYLIC_HOME },
+    approach: [O.x1 - 8, (N.link[1] + N.link[3]) / 2],   // 從巢裡出來的方向（決定工蟻停在盤子哪一側）
+  };
+}
+
+// 目前這份存檔使用哪個場景
+export function sceneOf(save) {
+  return save && (save.move || save.colony.nest.type === 'acrylic') ? 'acrylic' : 'tube';
+}
+export const sceneGeometry = (scene) => (scene === 'acrylic' ? acrylicGeometry() : tubeGeometry());
+
+// 是不是在走道裡（螞蟻不會停在走道休息）
+export function inCorridor(geom, x, y) {
+  for (const r of geom.regions) if (pointInPoly(x, y, r.poly)) return !!r.corridor;
+  return false;
 }
 
 export function zoneAt(geom, x, y) {
@@ -41,7 +125,13 @@ export function zoneAt(geom, x, y) {
 }
 
 // 盤子會不會擋住棉塞縫隙的出口（對正線附近要留空）
-export function blocksGate(x, y) {
+export function blocksGate(x, y, scene = 'tube') {
+  const O = WORLD.outworld;
+  if (scene === 'acrylic') {
+    // 右牆的透明管口，左邊的試管口也要留給蟻后通過
+    const cy = (N.link[1] + N.link[3]) / 2;
+    return Math.hypot(Math.max(0, O.x1 - 8 - x), y - cy) < DISH.r + 6 || Math.hypot(Math.max(0, x - (O.x0 + 8)), y - T.cy) < DISH.r + 6;
+  }
   const g = tubeGeometry().gate.outworld;
   const dx = Math.max(0, x - g[0]);
   return Math.hypot(dx, y - g[1]) < DISH.r + 4.4;
@@ -102,8 +192,16 @@ export function pointInPoly(x, y, poly) {
   return inside;
 }
 
+// 區域外框先算好，不在外框內就不用逐邊檢查
+const boxes = new WeakMap();
+function boxOf(poly) {
+  let b = boxes.get(poly);
+  if (!b) { const xs = poly.map((p) => p[0]); const ys = poly.map((p) => p[1]); b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; boxes.set(poly, b); }
+  return b;
+}
+
 export function inWalkable(geom, x, y) {
-  for (const r of geom.regions) if (pointInPoly(x, y, r.poly)) return true;
+  for (const r of geom.regions) { const b = boxOf(r.poly); if (x >= b[0] && y >= b[1] && x <= b[2] && y <= b[3] && pointInPoly(x, y, r.poly)) return true; }
   return false;
 }
 

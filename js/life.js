@@ -1,11 +1,12 @@
-// 生命週期、食物與覓食的結算模型（第 3、4 天）
+// 生命週期、食物、覓食與金幣的結算模型（第 3～5 天）
 // ・只依「實際經過時間」以固定步長（LIFE.tick 秒）推進，與動畫幀數無關。
 // ・步數以生命週期起點為準對齊，因此一次結算、分段結算、存檔重開後再結算，結果完全相同。
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, WORLD } from './config.js';
-import { fnv1a } from './util.js';
+import { LIFE, NESTS, ECON } from './config.js';
+import { SITES, siteOf } from './geometry.js';
+import { fnv1a, newAntId } from './util.js';
 
 const TICK_MS = LIFE.tick * 1000;
 const KINDS = ['sugar', 'water'];
@@ -47,6 +48,17 @@ export function defaultFeeders() {
   return { sugar: { x: 392, y: 42, dist: null }, water: { x: 402, y: 76, dist: null } };
 }
 
+export function newEconomy(coins = 0) {
+  return {
+    coins,                                                   // 整數。永遠等於 earned 合計 − spent 合計
+    earned: { delivery: 0, egg: 0, backpay: coins },
+    spent: { sugar: 0, water: 0, worker: 0, nest: 0 },
+    aidTick: { sugar: null, water: null },                   // 上次領急難補給的步數
+  };
+}
+const earn = (save, key, n) => { if (n > 0) { save.economy.coins += n; save.economy.earned[key] += n; } };
+const spend = (save, key, n) => { save.economy.coins -= n; save.economy.spent[key] += n; };
+
 // ---------- 時間 ----------
 export const tickTime = (L, k) => L.origin + L.pausedMs + k * TICK_MS;
 export const tickAt = (L, now) => Math.floor((now - L.origin - L.pausedMs) / TICK_MS);
@@ -75,8 +87,11 @@ function inTransit(L, kind) {
   return n;
 }
 
-export function spaceFactor(c) {
-  const cap = LIFE.nestCapacity;
+// 目前住處可容納的工蟻數（搬家中以新巢計算）
+export const nestType = (save) => (save.move ? save.move.type : save.colony.nest.type);
+export const nestCapacity = (save) => NESTS[nestType(save)].capacity;
+
+export function spaceFactor(c, cap) {
   return Math.max(0, Math.min(1, (cap - c.workers - 0.5 * c.brood) / (cap * 0.5)));
 }
 
@@ -131,6 +146,7 @@ function step(save, k) {
         if (tr.taken > 0) {
           store[tr.kind] = round3(store[tr.kind] + tr.taken);
           S.delivered[tr.kind] = round3(S.delivered[tr.kind] + tr.taken);
+          earn(save, 'delivery', Math.floor(ECON.income.delivery * Math.min(1, tr.taken / LIFE.load) + 1e-9));
           if (!L.milestones.firstDelivery) {
             L.milestones.firstDelivery = t;
             const idx = workerNumber(C, tr.antId);
@@ -144,21 +160,29 @@ function step(save, k) {
     L.trips = keep;
   }
 
+  // 補購的工蟻適應完成
+  let settled = 0;
+  for (const a of C.ants) if (a.adaptTick && k >= a.adaptTick) { delete a.adaptTick; settled++; }
+  if (settled) event(save, 'adapted', `${settled} 隻補購的工蟻適應完成，開始工作`, t, away);
+
   let c = counts(save);
 
   // 2. 蟻后產卵：建群後 3～5 分鐘產下第一顆，之後依速度累積；缺糖或空間不足時變慢
   const firstEgg = between(LIFE.firstEgg, rand(seed, 'first-egg'));
-  if (k * dt >= firstEgg) {
+  // 搬家途中蟻后不在巢裡時不產卵
+  const queenAway = !!save.move && siteOf(queenOf(save).x) === 'between';
+  if (k * dt >= firstEgg && !queenAway) {
     if (!L.firstEggLaid) {
       L.firstEggLaid = true;
       layEgg(save, t, away);
     } else {
       // 缺糖時產卵變慢，缺糖超過 1 小時停止產卵（避免幼蟲越堆越多）
       const fed = L.hunger.sugar > 3600 ? 0 : L.hunger.sugar > 0 ? 0.3 : 1;
-      const sf = spaceFactor(c);
-      if (sf < 1 && !L.milestones.space) {
-        L.milestones.space = t;
-        event(save, 'space', '試管空間快滿了，蟻后產卵變慢（之後可以搬進較大的巢）', t, away);
+      const sf = spaceFactor(c, nestCapacity(save));
+      const mark = nestType(save) === 'test-tube' ? 'space' : 'space-' + nestType(save);
+      if (sf < 1 && !L.milestones[mark]) {
+        L.milestones[mark] = t;
+        event(save, 'space', `${NESTS[nestType(save)].name}空間快滿了，蟻后產卵變慢${mark === 'space' ? '（可以搬進較大的巢）' : ''}`, t, away);
       }
       L.layAcc = round3(L.layAcc + LIFE.layPerHour * fed * sf * dt / 3600);
       while (L.layAcc >= 1) { L.layAcc = round3(L.layAcc - 1); layEgg(save, t, away); }
@@ -184,6 +208,7 @@ function step(save, k) {
           if (b.hungry > LIFE.larvaStarveDie && rand(seed, 'larva-die', b.id, k) < LIFE.dieChancePerHour * riskF * dt / 3600) {
             S.diedBrood++;
             event(save, 'death', '一隻幼蟲因為長時間沒有食物而死亡', t, away);
+            forgetBrood(save, b.id);
             continue;
           }
         }
@@ -201,6 +226,7 @@ function step(save, k) {
           if (!L.milestones.firstPupa) { L.milestones.firstPupa = t; event(save, 'pupa', '第一隻幼蟲吐絲結繭，進入蛹期', t, away); }
         } else {
           eclose(save, b, t, away);
+          forgetBrood(save, b.id);
           continue;
         }
       }
@@ -237,11 +263,35 @@ function workerNumber(C, id) {
   return i >= 0 ? i + 1 : 0;
 }
 
+export const queenOf = (save) => save.colony.ants.find((a) => a.caste === 'queen');
+
+// 卵、幼蟲或蛹不存在了（羽化或死亡）：從搬家紀錄移除
+function forgetBrood(save, id) {
+  const mv = save.move;
+  if (!mv) return;
+  mv.placed = mv.placed.filter((x) => x !== id);
+  delete mv.loose[id];
+  for (const ant of Object.keys(mv.carry)) if (mv.carry[ant] === id) delete mv.carry[ant];
+}
+
+// 新工蟻羽化的位置：跟著牠的繭在哪裡
+function spawnPoint(save, broodId) {
+  const mv = save.move;
+  if (!mv) return save.colony.nest.type === 'acrylic' ? SITES.nest.spawn : SITES.old.spawn;
+  if (mv.placed.includes(broodId)) return SITES.nest.spawn;
+  const carrier = Object.keys(mv.carry).find((k) => mv.carry[k] === broodId);
+  const a = carrier && save.colony.ants.find((q) => q.id === carrier);
+  if (a) return [a.x, a.y];
+  return mv.loose[broodId] || SITES.old.spawn;
+}
+
 function layEgg(save, t, away) {
   const L = save.life;
   const id = 'b' + L.nextId++;
   save.colony.brood.push({ id, stage: 'egg', age: 0, dur: Math.round(between(LIFE.egg, rand(save.colonyId, 'egg', id))), hungry: 0 });
   L.stats.laid++;
+  earn(save, 'egg', ECON.income.egg);
+  if (save.move && siteOf(queenOf(save).x) === 'nest') save.move.placed.push(id);   // 蟻后已在新巢，卵就產在新巢
   if (!L.milestones.firstEgg) { L.milestones.firstEgg = t; event(save, 'egg', '蟻后產下第一顆卵', t, away); }
 }
 
@@ -250,7 +300,7 @@ function eclose(save, b, t, away) {
   const ids = new Set(C.ants.map((a) => a.id));
   let id = 'ant-' + fnv1a(seed + '|ant|' + b.id).slice(0, 8) + b.id.slice(1);
   while (ids.has(id)) id += 'x';
-  const sp = [WORLD.tube.wetCottonEnd + 20, WORLD.tube.cy + 2];   // 卵堆旁（與 geometry.js 的 spawn 相同）
+  const sp = spawnPoint(save, b.id);
   C.ants.push({
     id, caste: 'worker',
     size: Math.round(between(LIFE.workerSize, rand(seed, 'size', b.id)) * 10) / 10,
@@ -263,13 +313,15 @@ function eclose(save, b, t, away) {
   const w = counts(save).workers;
   if (!L.milestones.firstWorker) L.milestones.firstWorker = t;
   event(save, 'worker', `新工蟻羽化，工蟻增加到 ${w} 隻`, t, away);
-  if (w >= 20 && !L.milestones.reached20) { L.milestones.reached20 = t; event(save, 'milestone', '工蟻達到 20 隻（第 5 天會開放搬家）', t, away); }
+  if (w >= 20 && !L.milestones.reached20) { L.milestones.reached20 = t; event(save, 'milestone', '工蟻達到 20 隻，可以準備搬進透明壓克力巢', t, away); }
 }
 
-function removeWorker(save, id, t, away) {
+export function removeWorker(save, id, t, away) {
   const L = save.life;
   for (const tr of L.trips) if (tr.antId === id && tr.taken > 0) L.stats.lost[tr.kind] = round3(L.stats.lost[tr.kind] + tr.taken);
   L.trips = L.trips.filter((tr) => tr.antId !== id);
+  const mv = save.move; const dead = save.colony.ants.find((a) => a.id === id);
+  if (mv && mv.carry[id]) { mv.loose[mv.carry[id]] = [round3(dead.x), round3(dead.y)]; delete mv.carry[id]; }   // 搬運中的卵留在原地，等別隻來搬
   save.colony.ants = save.colony.ants.filter((a) => a.id !== id);
   L.stats.diedWorkers++;
   event(save, 'death', '一隻工蟻因為長時間缺乏食物或飲水而死亡', t, away);
@@ -281,7 +333,8 @@ function startTrips(save, k, t) {
   const max = Math.max(1, Math.floor(workers.length * LIFE.forageShare));
   if (L.trips.length >= max) return;
   const busy = new Set(L.trips.map((tr) => tr.antId));
-  const ready = workers.filter((a) => !busy.has(a.id) && (!a.born || t - a.born >= LIFE.matureAfter * 1000));
+  if (save.move) for (const id of Object.keys(save.move.carry)) busy.add(id);   // 正在搬卵的不派去覓食
+  const ready = workers.filter((a) => !busy.has(a.id) && !a.adaptTick && (!a.born || t - a.born >= LIFE.matureAfter * 1000));
   if (!ready.length) return;
   const cap = storeCap(save);
   while (L.trips.length < max && ready.length) {
@@ -304,14 +357,128 @@ function startTrips(save, k, t) {
 }
 
 // ---------- 玩家操作（呼叫前先 settle 到當下） ----------
-// 加滿：重複點也只會補到滿，不會疊加
+// 補充報價：{ add 補多少滴, cost 金幣, full 能不能補滿, aid 是否為免費的急難補給 }
+export function fillQuote(save, kind) {
+  const price = ECON.price[kind]; const E = save.economy;
+  const have = save.food[DISH_KEY[kind]];
+  const room = round3(Math.max(0, LIFE.dishCapacity - have));
+  if (room <= 0) return { add: 0, cost: 0, full: true, aid: false };
+  const last = E.aidTick[kind];
+  if (have < ECON.aid.whenBelow && E.coins < price * 10 && (last === null || save.life.tick - last >= ECON.aid.cooldown / LIFE.tick)) {
+    return { add: ECON.aid.drops, cost: 0, full: false, aid: true };
+  }
+  const cost = Math.ceil(room * price - 1e-9);
+  if (cost <= E.coins) return { add: room, cost, full: true, aid: false };
+  const part = Math.min(room, Math.floor(E.coins / price));
+  return { add: part, cost: part * price, full: false, aid: false };
+}
+
+// 補充：重複點也只會補到滿，不會疊加、不會重複扣款。回傳報價（add = 0 表示沒有補）
 export function fillDish(save, kind) {
   const key = DISH_KEY[kind];
-  const add = round3(Math.max(0, LIFE.dishCapacity - save.food[key]));
-  if (add <= 0) return 0;
-  save.food[key] = LIFE.dishCapacity;
-  save.life.stats.filled[kind] = round3(save.life.stats.filled[kind] + add);
-  return add;
+  const q = fillQuote(save, kind);
+  if (q.add <= 0) return q;
+  save.food[key] = q.full ? LIFE.dishCapacity : round3(save.food[key] + q.add);
+  save.life.stats.filled[kind] = round3(save.life.stats.filled[kind] + q.add);
+  if (q.aid) save.economy.aidTick[kind] = save.life.tick; else spend(save, kind, q.cost);
+  return q;
+}
+
+// ---------- 補購工蟻與搬家門檻 ----------
+export function workforce(save) {
+  let adapted = 0; let adapting = 0; let next = null;
+  for (const a of save.colony.ants) if (a.caste === 'worker') {
+    if (a.adaptTick) { adapting++; if (next === null || a.adaptTick < next) next = a.adaptTick; } else adapted++;
+  }
+  const need = ECON.moveWorkers;
+  return {
+    adapted, adapting, need,
+    missing: Math.max(0, need - adapted),              // 現在還差幾隻已適應的才能搬
+    lack: Math.max(0, need - adapted - adapting),      // 適應中的都算進去後，還要補購幾隻
+    nextAdaptSec: next === null ? null : Math.max(0, (next - save.life.tick) * LIFE.tick),
+  };
+}
+export const adaptLeft = (save, ant) => (ant.adaptTick ? Math.max(0, (ant.adaptTick - save.life.tick) * LIFE.tick) : 0);
+
+// 回傳不能購買的原因；可以買則回傳 null
+export function buyBlock(save, n) {
+  if (!Number.isInteger(n) || n < 1) return '數量不正確';
+  if (save.life.vacation) return '休假中不能購買';
+  if (save.move) return '搬家中不能購買';
+  if (counts(save).workers + n > nestCapacity(save)) return `${NESTS[nestType(save)].name}住不下（上限 ${nestCapacity(save)} 隻）`;
+  const cost = n * ECON.price.worker;
+  if (save.economy.coins < cost) return `金幣不足，還差 ${cost - save.economy.coins}`;
+  return null;
+}
+
+// spots：放置位置 [[x, y], …]（覓食區內）。成功回傳 true
+export function buyWorkers(save, n, now, spots) {
+  if (buyBlock(save, n)) return false;
+  spend(save, 'worker', n * ECON.price.worker);
+  for (let i = 0; i < n; i++) {
+    const [x, y] = spots[i % spots.length];
+    const id = newAntId();
+    save.colony.ants.push({
+      id, caste: 'worker', size: Math.round(between(LIFE.workerSize, rand(id, 'size')) * 10) / 10,
+      x, y, a: Math.PI, bought: now, adaptTick: save.life.tick + Math.ceil(ECON.adaptSeconds / LIFE.tick),
+    });
+  }
+  event(save, 'buy', `補購 ${n} 隻工蟻（${n * ECON.price.worker} 金幣），適應約 ${fmtDur(ECON.adaptSeconds)}`, now, false);
+  return true;
+}
+
+// 回傳不能搬家的原因清單；空陣列代表可以搬
+export function moveBlocks(save, type = 'acrylic') {
+  const out = [];
+  if (save.move) return ['已經在搬家了'];
+  if (save.colony.nest.type === type) return ['已經住在這種巢裡'];
+  if (save.life.vacation) out.push('休假中不能搬家');
+  const w = workforce(save);
+  if (w.missing > 0) out.push(`已適應的工蟻 ${w.adapted} / ${w.need} 隻`);
+  const short = NESTS[type].price - save.economy.coins;
+  if (short > 0) out.push(`金幣還差 ${short}`);
+  return out;
+}
+
+// 付款並開始搬家。扣款和搬家紀錄在同一次變更裡完成，之後只看 save.move，不會再扣款。
+export function startMove(save, now, type = 'acrylic') {
+  if (moveBlocks(save, type).length) return false;
+  spend(save, 'nest', NESTS[type].price);
+  save.move = {
+    type, id: `${type}-1`, price: NESTS[type].price, startedAt: now,
+    found: null,        // 偵察工蟻抵達新巢的時間
+    queenGo: false,     // 蟻后是否已出發
+    placed: [],         // 已放進新巢的卵、幼蟲、蛹編號
+    carry: {},          // 正在搬運：工蟻編號 → 卵、幼蟲或蛹的編號
+    loose: {},          // 掉在路上等待搬運：編號 → [x, y]
+  };
+  save.colony.equipment.push({ id: save.move.id, type, boughtAt: now, price: save.move.price });
+  event(save, 'move', `購買${NESTS[type].name}（${save.move.price} 金幣）並開始搬家`, now, false);
+  return true;
+}
+
+export function finishMove(save, now) {
+  const mv = save.move;
+  save.colony.nest = { type: mv.type, id: mv.id };
+  save.move = null;
+  const c = counts(save);
+  event(save, 'move', `搬家完成，全群住進${NESTS[mv.type].name}：蟻后 ${c.queens}、工蟻 ${c.workers}、卵 ${c.eggs}、幼蟲 ${c.larvae}、蛹 ${c.pupae}`, now, false);
+}
+
+// 搬家進度：每一隻個體、每一顆卵只算在一個地方，三處合計必等於全群
+export function moveCensus(save) {
+  const mk = () => ({ queens: 0, workers: 0, brood: 0 });
+  const out = { old: mk(), between: mk(), nest: mk() };
+  const at = {};
+  for (const a of save.colony.ants) { const s = siteOf(a.x); at[a.id] = s; out[s][a.caste === 'queen' ? 'queens' : 'workers']++; }
+  const mv = save.move; const placed = new Set(mv ? mv.placed : []);
+  const carried = {}; if (mv) for (const [ant, b] of Object.entries(mv.carry)) carried[b] = at[ant];
+  for (const b of save.colony.brood) {
+    const s = !mv ? (save.colony.nest.type === 'acrylic' ? 'nest' : 'old')
+      : placed.has(b.id) ? 'nest' : carried[b.id] || (mv.loose[b.id] ? siteOf(mv.loose[b.id][0]) : 'old');
+    out[s].brood++;
+  }
+  return out;
 }
 
 export function moveFeeder(save, kind, x, y, dist) {
@@ -320,7 +487,7 @@ export function moveFeeder(save, kind, x, y, dist) {
 
 export function startVacation(save, now) {
   settle(save, now);
-  if (save.life.vacation) return false;
+  if (save.life.vacation || save.move) return false;   // 搬家中不能開始休假
   save.life.vacation = { since: now };
   event(save, 'vacation', '開始休假：成長、消耗與事件暫停', now, false);
   return true;
@@ -358,7 +525,8 @@ export function needs(save) {
   else if (save.food.water < LIFE.dishCapacity * 0.2) out.push({ key: 'water-dish', level: 'warn', text: '飲水盤快空了', where: 'feed' });
   if (L.hunger.sugar > 0) out.push({ key: 'hungry', level: 'bad', text: '巢內沒有糖了，幼蟲停止發育', where: 'feed' });
   if (L.hunger.water > 0) out.push({ key: 'thirsty', level: 'bad', text: '巢內沒有水了', where: 'feed' });
-  if (spaceFactor(c) < 1) out.push({ key: 'space', level: 'warn', text: '試管空間快滿了', where: 'colony' });
+  if (spaceFactor(c, nestCapacity(save)) < 1) out.push({ key: 'space', level: 'warn', text: `${NESTS[nestType(save)].name}空間快滿了`, where: 'shop' });
+  if (save.colony.nest.type === 'test-tube' && !moveBlocks(save).length) out.push({ key: 'move', level: 'good', text: '可以搬家了', where: 'shop' });
   return out;
 }
 
