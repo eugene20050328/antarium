@@ -1,6 +1,6 @@
 // 蟻境 Antarium — 第 1 天：可以關掉再找回來的家
 import {
-  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE,
+  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, DISH,
   MAX_IMPORT_BYTES, SPECIES, MAX_LOCAL_BACKUPS,
 } from './config.js';
 import { shortId, fmtTime, fmtDateTime, cleanName, deepClone } from './util.js';
@@ -10,7 +10,7 @@ import { SaveStore, ConflictError } from './storage.js';
 import { buildExport, parseImport } from './backup.js';
 import { Camera, Gestures } from './camera.js';
 import { Renderer } from './render.js';
-import { tubeGeometry, bodyPlan, feederAllowed, zoneAt } from './geometry.js';
+import { tubeGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, blocksGate, bodyCircles } from './geometry.js';
 import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
 import { PWA, isStandalone } from './pwa.js';
@@ -101,8 +101,8 @@ function syncTasks() {
     for (const tr of save.life.trips) {
       const ph = Life.tripPhase(save, tr, now);
       const f = save.feeders[tr.kind];
-      const [x, y] = ph === 'back' ? state.geom.home : [f.x, f.y];
-      sim.setTask(tr.antId, x, y, `${tr.kind}:${ph === 'back' ? 'back' : 'out'}:${f.x},${f.y}`);
+      if (ph === 'back') sim.setTask(tr.antId, ...state.geom.home, `${tr.kind}:back`);
+      else sim.setDishTask(tr.antId, f, `${tr.kind}:out:${f.x},${f.y}`, state.geom.gate.outworld);
       if (ph === 'back' && tr.taken > 0) state.carry.set(tr.antId, tr.kind);
       active.add(tr.antId);
     }
@@ -414,6 +414,15 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   state.field = state.field || new NavField(state.geom);
   // 食物盤到巢的路線長度（結算模型用來決定往返時間）
   let distFixed = false;
+  state.field.setObstacles(dishObstacles(save.feeders));
+  // 舊版可以把盤子放在縫隙出口正前方；現在盤子是障礙物，會擋住工蟻，因此移回預設位置
+  const defaults = Life.defaultFeeders();
+  if (['sugar', 'water'].some((k) => blocksGate(save.feeders[k].x, save.feeders[k].y) || !feederDist(save.feeders[k].x, save.feeders[k].y))) {
+    save.feeders = defaults;
+    state.field.setObstacles(dishObstacles(save.feeders));
+    addEvent(save, 'feeder', '食物盤擋住了棉塞縫隙的出口，已移回預設位置');
+    distFixed = true;
+  }
   for (const kind of ['sugar', 'water']) {
     const f = save.feeders[kind];
     if (f.dist === null) { f.dist = feederDist(f.x, f.y); distFixed = true; }
@@ -440,7 +449,7 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   if (state.mutations) saveNow('enter');
 
   if (repaired) {
-    addEvent(save, 'repair', `載入時把 ${repaired} 隻螞蟻移回可走範圍（原位置不在試管通道內）`);
+    addEvent(save, 'repair', `載入時把 ${repaired} 隻螞蟻移到旁邊可走的位置（原位置在牆內或食物盤裡）`);
     touch();
     await saveNow('repair');
   }
@@ -921,10 +930,21 @@ async function placeAt(wx, wy) {
   if (!feederAllowed(wx, wy)) { toast('只能放在覓食區（透明盒）裡，離盒壁遠一點'); return; }
   const other = state.save.feeders[kind === 'sugar' ? 'water' : 'sugar'];
   if (Math.hypot(other.x - wx, other.y - wy) < 11) { toast('離另一個盤子太近了'); return; }
+  if (blocksGate(wx, wy)) { toast('會擋住工蟻的出入口，請放遠一點'); return; }
+  const under = state.save.colony.ants.some((a) => bodyCircles(a, a.a, state.sim.backFn(state.sim.agents.get(a.id)))
+    .some((c) => Math.hypot(c.x - wx, c.y - wy) < DISH.r + c.r + 0.3));
+  if (under) { toast('那裡有螞蟻，等牠走開再放'); return; }
+  // 先用新位置試算，兩個盤子都走得到才真的移動
+  const moved = { ...state.save.feeders, [kind]: { x: wx, y: wy } };
+  state.field.setObstacles(dishObstacles(moved));
   const dist = feederDist(wx, wy);
-  if (!dist) { toast('工蟻走不到那裡'); return; }
+  if (!dist || !feederDist(other.x, other.y)) {
+    state.field.setObstacles(dishObstacles(state.save.feeders));
+    toast('放在那裡工蟻會走不到'); return;
+  }
   Life.settle(state.save, Date.now());
   Life.moveFeeder(state.save, kind, wx, wy, dist);
+  state.field.setObstacles(dishObstacles(state.save.feeders));
   addEvent(state.save, 'feeder', `把${Life.KIND_NAME[kind]}盤移到新位置`);
   touch();
   stopPlacing();

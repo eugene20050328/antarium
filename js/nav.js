@@ -57,6 +57,20 @@ export class NavField {
     this.clear = new Float32Array(w * h);
     for (let k = 0; k < w * h; k++) this.clear[k] = walk[k] ? Math.max(0, Math.sqrt(f[k]) * cell - cell) : 0;
     this.walk = walk;
+    this.obstacles = [];
+  }
+
+  // 圓形障礙物（食物盤）。直接用圓的距離計算，移動盤子時不必重建格網
+  setObstacles(list) { this.obstacles = list || []; }
+
+  // 某一格中心的淨空（含障礙物）
+  cellClear(i, j) {
+    let c = this.clear[j * this.w + i];
+    if (c > 0 && this.obstacles.length) {
+      const x = this.x0 + (i + 0.5) * this.cell; const y = this.y0 + (j + 0.5) * this.cell;
+      for (const o of this.obstacles) c = Math.min(c, Math.hypot(x - o.x, y - o.y) - o.r);
+    }
+    return c > 0 ? c : 0;
   }
 
   idx(i, j) { return j * this.w + i; }
@@ -65,7 +79,14 @@ export class NavField {
 
   // 任意點的淨空下限：距離函數每移動 1 mm 最多變化 1 mm，
   // 所以取周圍四個格心的「格心淨空 − 到格心距離」中最大者
-  clearance(x, y) {
+  // head = true：頭與大顎可以伸過食物盤的盤緣
+  clearance(x, y, head = false) {
+    let c = this.wallClearance(x, y);
+    for (const o of this.obstacles) c = Math.min(c, Math.hypot(x - o.x, y - o.y) - (head ? o.headR : o.r));
+    return c > 0 ? c : 0;
+  }
+
+  wallClearance(x, y) {
     const fx = (x - this.x0) / this.cell - 0.5; const fy = (y - this.y0) / this.cell - 0.5;
     const i = Math.floor(fx); const j = Math.floor(fy);
     if (i < 0 || j < 0 || i + 1 >= this.w || j + 1 >= this.h) return 0;
@@ -109,7 +130,7 @@ export class NavField {
     seen.add(si + ',' + sj);
     while (q.length && seen.size < maxCells) {
       const [i, j] = q.shift();
-      if (i >= 0 && j >= 0 && i < this.w && j < this.h && this.clear[this.idx(i, j)] >= need) return [i, j];
+      if (i >= 0 && j >= 0 && i < this.w && j < this.h && this.cellClear(i, j) >= need) return [i, j];
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const ni = i + di; const nj = j + dj; const key = ni + ',' + nj;
         if (!seen.has(key) && ni >= -2 && nj >= -2 && ni < this.w + 2 && nj < this.h + 2) { seen.add(key); q.push([ni, nj]); }
@@ -127,7 +148,7 @@ export class NavField {
     const ci1 = Math.min(this.w - 1, i1); const cj1 = Math.min(this.h - 1, j1);
     for (let t = 0; t < tries; t++) {
       const i = ci0 + Math.floor(rnd() * (ci1 - ci0 + 1)); const j = cj0 + Math.floor(rnd() * (cj1 - cj0 + 1));
-      if (this.clear[this.idx(i, j)] >= need) {
+      if (this.cellClear(i, j) >= need) {
         const [x, y] = this.center(i, j);
         if (!filter || filter(x, y)) return [x, y];
       }
@@ -171,7 +192,7 @@ export class NavField {
         if (di && dj && (!this.okCell(i + di, j, need) || !this.okCell(i, j + dj, need))) continue; // 不切牆角
         const nk = nj * w + ni;
         if (closed[nk]) continue;
-        const wallCost = Math.max(0, need + 1.2 - this.clear[nk]) * 0.8;
+        const wallCost = Math.max(0, need + 1.2 - this.cellClear(ni, nj)) * 0.8;
         const ng = g[k] + c * (1 + wallCost);
         if (ng < g[nk]) { g[nk] = ng; came[nk] = k; heap.push(nk, ng + hfun(ni, nj)); }
       }
@@ -186,7 +207,7 @@ export class NavField {
   }
 
   okCell(i, j, need) {
-    if (!(i >= 0 && j >= 0 && i < this.w && j < this.h && this.clear[j * this.w + i] >= need)) return false;
+    if (!(i >= 0 && j >= 0 && i < this.w && j < this.h && this.cellClear(i, j) >= need)) return false;
     return !this._avoid || !this.avoided(this.x0 + (i + 0.5) * this.cell, this.y0 + (j + 0.5) * this.cell);
   }
 

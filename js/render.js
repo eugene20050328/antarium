@@ -2,9 +2,9 @@
 // 不動的背景（房間、桌面、試管後半）與前景（棉塞、玻璃反光）畫在離屏畫布上，
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
-import { WORLD, MAX_DPR } from './config.js';
+import { WORLD, MAX_DPR, DISH, LIFE } from './config.js';
 import { seededRandom, fnv1a } from './util.js';
-import { bodyCircles, bodyOutside, ANT_SHAPE } from './geometry.js';
+import { bodyCircles, bodyOutside, pilePoint, ANT_SHAPE } from './geometry.js';
 
 const T = WORLD.tube;
 const O = WORLD.outworld;
@@ -125,6 +125,7 @@ export class Renderer {
       r.poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.closePath(); ctx.stroke();
     }
+    for (const o of sim.field.obstacles) { ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2); ctx.stroke(); }
     ctx.setLineDash([]);
     for (const a of state.save.colony.ants) {
       const ag = sim.agents.get(a.id);
@@ -137,7 +138,7 @@ export class Renderer {
         ctx.stroke();
       }
       const circles = bodyCircles(a, a.a, sim.backFn(ag), ag.plan);
-      const bad = new Set(bodyOutside(sim.geom, circles));
+      const bad = new Set(bodyOutside(sim.geom, circles, sim.field.obstacles));
       for (const c of circles) {
         ctx.strokeStyle = bad.has(c.id) ? 'rgba(255,60,60,1)' : 'rgba(90,255,140,0.9)';
         ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.stroke();
@@ -704,9 +705,9 @@ function drawOutworld(ctx, s, dpr, sand) {
 // 瓶蓋做的食物盤：液面高低代表剩餘量
 function drawDish(ctx, kind, f, food, placing, s) {
   if (!f) return;
-  const R = 4.6;
+  const R = DISH.r;
   const amount = kind === 'sugar' ? food.sugarWater : food.water;
-  const frac = Math.max(0, Math.min(1, amount / 60));
+  const frac = Math.max(0, Math.min(1, amount / LIFE.dishCapacity));
   ctx.fillStyle = 'rgba(0,0,0,0.25)';
   ctx.beginPath(); ctx.ellipse(f.x + 0.5, f.y + 0.8, R + 0.4, R + 0.3, 0, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = kind === 'sugar' ? '#f2efe8' : '#e9f1f4';
@@ -720,7 +721,7 @@ function drawDish(ctx, kind, f, food, placing, s) {
     g.addColorStop(0, `rgba(${col[0] + 30},${col[1] + 40},${col[2] + 30},${0.35 + 0.55 * frac})`);
     g.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},${0.3 + 0.6 * frac})`);
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(f.x, f.y, (R - 1) * (0.55 + 0.45 * frac), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(f.x, f.y, DISH.liquid * (0.94 + 0.06 * frac), 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     ctx.beginPath(); ctx.ellipse(f.x - 1.2, f.y - 1.3, 0.9, 0.45, -0.6, 0, Math.PI * 2); ctx.fill();
   }
@@ -742,25 +743,36 @@ function drawDroplet(ctx, a, kind) {
   ctx.beginPath(); ctx.arc(x - 0.03 * L, y - 0.03 * L, 0.03 * L, 0, Math.PI * 2); ctx.fill();
 }
 
-// 卵、幼蟲、蛹依階段分開堆放：卵在最靠水的一側，蛹（繭）在外側
-Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
-  if (!brood || !brood.length) return;
-  const bands = { egg: [0, 0.38], larva: [0.28, 0.7], pupa: [0.6, 1] };
-  const W = pile.x1 - pile.x0; const H = pile.y1 - pile.y0;
+// 卵、幼蟲、蛹各自成堆：卵在最靠水的一側，蛹（繭）在外側。
+// 每一顆占一個位置（slot），羽化或孵化後空出來給下一顆，所以不會整堆跳動。
+Renderer.prototype.layoutBrood = function layoutBrood(brood, pile) {
+  const alive = new Map(brood.map((b) => [b.id, b.stage]));
+  const used = { egg: new Set(), larva: new Set(), pupa: new Set() };
+  for (const [id, p] of this.broodPos) {
+    if (alive.get(id) === p.stage) used[p.stage].add(p.slot); else this.broodPos.delete(id);
+  }
   for (const b of brood) {
-    let p = this.broodPos.get(b.id);
-    if (!p || p.stage !== b.stage) {
-      const h = parseInt(fnv1a('brood|' + b.id + '|' + b.stage), 16);
-      const u = (h & 0xffff) / 0xffff; const v = ((h >>> 16) & 0xffff) / 0xffff;
-      const [a0, a1] = bands[b.stage];
-      p = { stage: b.stage, x: pile.x0 + W * (a0 + (a1 - a0) * u), y: pile.y0 + H * (0.15 + 0.85 * v), rot: u * 6.28 };
-      this.broodPos.set(b.id, p);
-    }
+    if (this.broodPos.has(b.id)) continue;
+    let slot = 0;
+    while (used[b.stage].has(slot)) slot++;
+    used[b.stage].add(slot);
+    const u = (parseInt(fnv1a('brood|' + b.id + '|' + b.stage), 16) & 0xffff) / 0xffff;
+    this.broodPos.set(b.id, { stage: b.stage, slot, ...pilePoint(pile, b.stage, slot), rot: b.stage === 'egg' ? u * 6.28 : (u - 0.5) * 1.6 });
+  }
+};
+
+Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
+  this.layoutBrood(brood || [], pile);
+  if (!brood || !brood.length) return;
+  for (const b of brood) {
+    const p = this.broodPos.get(b.id);
     const prog = Math.min(1, b.age / (b.dur || 1));
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
     if (b.stage === 'egg') {
       ctx.fillStyle = 'rgba(250,247,238,0.95)';
-      ctx.beginPath(); ctx.ellipse(0, 0, 0.42, 0.28, 0, 0, Math.PI * 2); ctx.fill();
+      // 卵長約 1.1 mm：黑棘蟻沒有查到實測值，依同族弓背蟻的 1～1.5 mm 推估
+      ctx.beginPath(); ctx.ellipse(0, 0, 0.55, 0.27, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(150,130,95,0.55)'; ctx.lineWidth = 0.05; ctx.stroke();
     } else if (b.stage === 'larva') {
       const rx = 0.55 + 1.55 * prog; const ry = 0.38 + 0.62 * prog;
       ctx.fillStyle = 'rgba(246,238,215,0.96)';
@@ -778,9 +790,5 @@ Renderer.prototype.drawBrood = function drawBrood(ctx, brood, pile, s) {
       ctx.beginPath(); ctx.ellipse(0, 0, 2.0, 1.0, 0, -2.5, -0.6); ctx.stroke();
     }
     ctx.restore();
-  }
-  if (this.broodPos.size > brood.length * 2 + 50) {
-    const keep = new Set(brood.map((b) => b.id));
-    for (const k of this.broodPos.keys()) if (!keep.has(k)) this.broodPos.delete(k);
   }
 };

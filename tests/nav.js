@@ -82,7 +82,7 @@ function draw() {
         ctx.stroke();
       }
       const circles = bodyCircles(a, a.a, sim.backFn(ag), ag.plan);
-      const bad = new Set(bodyOutside(geom, circles));
+      const bad = new Set(bodyOutside(geom, circles, field.obstacles));
       for (const c of circles) {
         ctx.strokeStyle = bad.has(c.id) ? 'rgba(255,60,60,1)' : 'rgba(90,255,140,0.85)';
         ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.stroke();

@@ -2,8 +2,8 @@
 // 每一步都先檢查新姿勢（腰的淨空、頭胸的淨空、腹部的淨空）才移動；不合法就換別的動作，
 // 都不行就停在原地。卡住時重新尋路，連續失敗就換目的地。位置只會連續移動，不會跳。
 // 模擬只依時間（秒）與世界座標（公釐）計算，不讀鏡頭縮放。
-import { ANT_MOTION } from './config.js';
-import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt } from './geometry.js';
+import { ANT_MOTION, DISH } from './config.js';
+import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt, isHeadPart } from './geometry.js';
 import { NavField } from './nav.js';
 import { seededRandom } from './util.js';
 
@@ -22,7 +22,7 @@ export class AntSim {
     this.field = field || new NavField(geom);
     this.rnd = seededRandom(String(seed));
     this.agents = new Map();
-    this.stats = { replans: 0, stuckEvents: 0, newTargets: 0, maxStuck: 0, repairs: 0, teleports: 0, blockedTicks: 0, ticks: 0, avoidMarks: 0 };
+    this.stats = { replans: 0, stuckEvents: 0, newTargets: 0, maxStuck: 0, repairs: 0, teleports: 0, blockedTicks: 0, ticks: 0, avoidMarks: 0, maxBend: 0 };
     this.acc = 0;
     this.time = 0;
     this.paused = false;
@@ -47,49 +47,39 @@ export class AntSim {
       mode: 'idle',
       idleLeft: 0.3 + this.rnd() * 2.5,
       path: null, wp: 0, target: null,
-      trail: [],
+      g: ant.a,               // 腹部的方向（與頭的方向 ant.a 夾角不超過 maxBend）
       gait: this.rnd(), antPhase: this.rnd() * TAU,
       moving: false, reversing: false,
       win: { t: 0, rem: Infinity }, stuckFor: 0, retries: 0, poly: null, seg: 0,
     };
-    this.resetTrail(ag);
-    if (!this.poseValid(ag, ant.x, ant.y, ant.a, this.backFn(ag), true)) this.repair(ag);
+    if (!this.poseValid(ag, ant.x, ant.y, ant.a, ag.g)) this.repair(ag);
     return ag;
   }
 
-  // 尾巴方向拉直
-  resetTrail(ag) {
-    const { ant, plan } = ag;
-    const back = straightBack(ant, ant.a);
-    const end = back(plan.trailLength + 0.5);
-    ag.trail = [{ x: ant.x, y: ant.y }, { x: end.x, y: end.y }];
-  }
+  // 腰後方 d 處（沿腹部方向）
+  backFn(ag) { return straightBack(ag.ant, ag.g); }
 
-  // 腰後方 d 處（沿走過的路線）
-  backFn(ag) {
-    const tr = ag.trail;
-    return (d) => {
-      let left = d;
-      for (let i = 0; i < tr.length - 1; i++) {
-        const a = tr[i]; const b = tr[i + 1];
-        const seg = Math.hypot(b.x - a.x, b.y - a.y);
-        if (seg >= left && seg > 1e-9) { const t = left / seg; return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
-        left -= seg;
-      }
-      const a = tr[tr.length - 2] || tr[0]; const b = tr[tr.length - 1];
-      const seg = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-      return { x: b.x + ((b.x - a.x) / seg) * left, y: b.y + ((b.y - a.y) / seg) * left };
-    };
-  }
-
-  // 新姿勢是否合法：腰、頭胸、腹部都要有足夠淨空
-  poseValid(ag, x, y, a, backAt, checkBack) {
+  // 新姿勢是否合法：腰、頭胸、腹部都要有足夠淨空（g 為腹部方向）
+  poseValid(ag, x, y, a, g) {
     const f = this.field; const m = ANT_MOTION.margin;
     if (f.clearance(x, y) < ag.need) return false;
     const ca = Math.cos(a); const sa = Math.sin(a);
-    for (const p of ag.plan.front) if (f.clearance(x + ca * p.d, y + sa * p.d) < p.r + m) return false;
-    if (checkBack) for (const p of ag.plan.back) { const q = backAt(p.d); if (f.clearance(q.x, q.y) < p.r) return false; }
+    for (const p of ag.plan.front) if (f.clearance(x + ca * p.d, y + sa * p.d, isHeadPart(p.id)) < p.r + m) return false;
+    const cg = Math.cos(g); const sg = Math.sin(g);
+    for (const p of ag.plan.back) if (f.clearance(x - cg * p.d, y - sg * p.d) < p.r) return false;
     return true;
+  }
+
+  // 腹部的新方向：像拖車一樣被腰拉著走，再限制與頭的夾角；倒退與休息時慢慢回正
+  nextBack(ag, nx, ny, na, adv, relax) {
+    const l = ag.plan.gaster.d;
+    let g = ag.g;
+    if (adv >= 0 && (nx !== ag.ant.x || ny !== ag.ant.y)) {
+      g = Math.atan2(ny - (ag.ant.y - Math.sin(g) * l), nx - (ag.ant.x - Math.cos(g) * l));
+    }
+    let bend = wrapAngle(g - na);
+    if (relax) bend = Math.sign(bend) * Math.max(0, Math.abs(bend) - relax);
+    return wrapAngle(na + clamp(bend, -ANT_MOTION.maxBend, ANT_MOTION.maxBend));
   }
 
   // 讀檔時若位置不合法（例如舊資料），找最近的合法位置。這是載入修正，不是走路。
@@ -98,9 +88,8 @@ export class AntSim {
     const from = { x: ant.x, y: ant.y };
     for (let k = 0; k < 16; k++) {
       const a = ant.a + (k / 16) * TAU;
-      const back = straightBack(ant, a);
-      if (this.poseValid(ag, ant.x, ant.y, a, back, true)) {
-        ant.a = wrapAngle(a); this.resetTrail(ag);
+      if (this.poseValid(ag, ant.x, ant.y, a, a)) {
+        ant.a = wrapAngle(a); ag.g = ant.a;
         if (k) { this.stats.repairs++; this.repairLog.push({ id: ant.id, from, to: { x: ant.x, y: ant.y }, turnedOnly: true }); }
         return;
       }
@@ -113,9 +102,9 @@ export class AntSim {
       ant.x = x; ant.y = y;
       for (let k = 0; k < 16; k++) {
         const a = (k / 16) * TAU;
-        if (this.poseValid(ag, x, y, a, straightBack(ant, a), true)) { ant.a = wrapAngle(a); break; }
+        if (this.poseValid(ag, x, y, a, a)) { ant.a = wrapAngle(a); break; }
       }
-      this.resetTrail(ag);
+      ag.g = ant.a;
       this.stats.repairs++;
       this.repairLog.push({ id: ant.id, from, to: { x: ant.x, y: ant.y } });
     }
@@ -139,18 +128,20 @@ export class AntSim {
     ag.antPhase += h * (ag.moving ? 7 : 2.2);
     if (ag.mode === 'idle') {
       ag.moving = false;
+      const settled = this.relaxBack(ag, h);
       if (ag.task) {
         // 有任務（例如外出覓食）：不在任務地點就出發，到了就停在那裡等
         const tk = ag.task;
+        if (tk.dish) return this.dock(ag, tk, h) || settled;
         if (Math.hypot(tk.x - ag.ant.x, tk.y - ag.ant.y) > tk.r) {
           ag.idleLeft -= h;
           if (ag.idleLeft <= 0 && !this.goTo(ag.ant.id, tk.x, tk.y)) ag.idleLeft = 1;
         }
-        return false;
+        return settled;
       }
       ag.idleLeft -= h;
       if (ag.idleLeft <= 0) this.chooseTarget(ag);
-      return false;
+      return settled;
     }
     return this.follow(ag, h);
   }
@@ -163,6 +154,78 @@ export class AntSim {
     ag.task = { x, y, key, r: 0.5 * ag.plan.L };
     ag.idleLeft = 0;
     if (!this.goTo(id, x, y)) { ag.mode = 'idle'; ag.idleLeft = 1; }
+  }
+
+  // 停著時腹部慢慢回正
+  relaxBack(ag, h) {
+    const { ant } = ag;
+    if (Math.abs(wrapAngle(ag.g - ant.a)) < 0.03) return false;
+    const g = this.nextBack(ag, ant.x, ant.y, ant.a, 0, ANT_MOTION.relaxRate * h);
+    if (!this.poseValid(ag, ant.x, ant.y, ant.a, g)) return false;
+    ag.g = g;
+    return true;
+  }
+
+  // 到食物盤取食：停在盤緣，面向盤心，只有頭伸過盤緣。
+  // 每隻工蟻挑不同角度的位置；from 是巢口方向，優先選靠近巢口的一側。
+  setDishTask(id, dish, key, from) {
+    const ag = this.agents.get(id);
+    if (!ag || (ag.task && ag.task.key === key)) return;
+    ag.task = { x: dish.x, y: dish.y, key, dish: { x: dish.x, y: dish.y }, stand: DISH.mouthR + ag.plan.shape.mandible * ag.plan.L, from, tried: 0, blocked: 0 };
+    this.goToDish(ag);
+  }
+
+  // 取食位置是否可用：身體筆直面向盤心時合法，且沒有別的工蟻占用
+  dishSpot(ag, tk) {
+    const base = Math.atan2(tk.from[1] - tk.dish.y, tk.from[0] - tk.dish.x);
+    const used = [];
+    for (const o of this.agents.values()) if (o !== ag && o.task && o.task.dish && o.task.spot !== undefined && Math.hypot(o.task.dish.x - tk.dish.x, o.task.dish.y - tk.dish.y) < 0.5) used.push(o.task.spot);
+    const want = base + (this.rnd() - 0.5) * 2.2;
+    const cand = [];
+    for (let k = 0; k < 24; k++) {
+      const t = (k / 24) * TAU;
+      if (used.some((u) => Math.abs(wrapAngle(u - t)) < 0.75)) continue;
+      if (!this.poseValid(ag, tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand, t + Math.PI, t + Math.PI)) continue;
+      cand.push([Math.abs(wrapAngle(t - want)), t]);
+    }
+    cand.sort((p, q) => p[0] - q[0]);
+    return cand.map((c) => c[1]);
+  }
+
+  goToDish(ag) {
+    const tk = ag.task;
+    for (const t of this.dishSpot(ag, tk).slice(0, 4)) {
+      // 先走到盤子外面一點，再面向盤心靠近
+      for (const extra of [3, 1, 0]) {
+        const x = tk.dish.x + Math.cos(t) * (tk.stand + extra); const y = tk.dish.y + Math.sin(t) * (tk.stand + extra);
+        if (this.field.clearance(x, y) >= ag.need && this.goTo(ag.ant.id, x, y)) { tk.spot = t; tk.blocked = 0; return true; }
+      }
+    }
+    ag.mode = 'idle'; ag.idleLeft = 1; tk.spot = undefined;
+    return false;
+  }
+
+  dock(ag, tk, h) {
+    const { ant, motion } = ag;
+    const dx = tk.dish.x - ant.x; const dy = tk.dish.y - ant.y; const d = Math.hypot(dx, dy);
+    if (tk.spot === undefined || d > tk.stand + 7) {
+      ag.idleLeft -= h;
+      if (ag.idleLeft <= 0) { ag.idleLeft = 1; this.goToDish(ag); }
+      return false;
+    }
+    const diff = wrapAngle(Math.atan2(dy, dx) - ant.a);
+    const gap = d - tk.stand;
+    if (Math.abs(diff) < 0.06 && gap < 0.08) { tk.docked = true; return false; }
+    const t = clamp(diff, -motion.turnRate * h, motion.turnRate * h);
+    const adv = Math.abs(diff) < 0.35 ? Math.min(Math.max(0, gap), motion.speed * 0.45 * h) : 0;
+    const v = motion.speed * h * 0.4;
+    const ok = this.tryMove(ag, t, adv) || this.tryMove(ag, t, 0) || this.tryMove(ag, t, -v) || this.tryMove(ag, 0, -v);
+    ag.moving = ok;
+    // 靠不過去就換一個位置
+    tk.blocked = ok ? Math.max(0, tk.blocked - h * 0.5) : tk.blocked + h;
+    tk.dockFor = (tk.dockFor || 0) + h;
+    if (tk.blocked > 1 || tk.dockFor > 6) { tk.dockFor = 0; tk.blocked = 0; this.goToDish(ag); }
+    return ok;
   }
 
   clearTask(id) {
@@ -184,6 +247,8 @@ export class AntSim {
       if (roomy && roomy.length && this.field.segmentClear(ant.x, ant.y, roomy[0][0], roomy[0][1], ag.need)) return roomy;
       return this.field.findPath(ant.x, ant.y, tx, ty, ag.need, av);
     };
+    const viaGate = this.gateRoute(ag, tx, ty, avoid);
+    if (viaGate) return viaGate;
     const p1 = basic(avoid);
     // 在轉不了身的窄處，若路線一開始就要往回走，優先找「繼續往前」的路線
     if (p1 && p1.length && this.field.clearance(ant.x, ant.y) < 0.45 * ag.plan.L) {
@@ -196,6 +261,25 @@ export class AntSim {
       }
     }
     return p1;
+  }
+
+  // 跨過棉塞縫隙的路線：先到對正點，筆直穿過縫隙，再去目的地
+  gateRoute(ag, tx, ty, avoid = null) {
+    const G = this.geom.gate;
+    if (!G) return null;
+    const { ant } = ag;
+    const from = zoneAt(this.geom, ant.x, ant.y); const to = zoneAt(this.geom, tx, ty);
+    if (!from || !to || from === to || to === 'passage') return null;
+    const f = this.field; const need = ag.need;
+    const near = G[to === 'nest' ? 'outworld' : 'nest']; const far = G[to];
+    if (from === 'passage') {
+      const rest = f.findPath(far[0], far[1], tx, ty, need, avoid);
+      return rest && f.segmentClear(ant.x, ant.y, far[0], far[1], need) ? [far, ...rest] : null;
+    }
+    const first = f.findPath(ant.x, ant.y, near[0], near[1], need, avoid);
+    const rest = f.findPath(far[0], far[1], tx, ty, need, avoid);
+    if (!first || !rest || !f.segmentClear(near[0], near[1], far[0], far[1], need)) return null;
+    return [...first, near, far, ...rest];
   }
 
   // 卡住過的地方：90 秒內這隻螞蟻找路時避開（例如身體太長轉不過的窄彎）
@@ -237,7 +321,7 @@ export class AntSim {
   goTo(id, x, y) {
     const ag = this.agents.get(id);
     if (!ag) return false;
-    const path = this.field.findPath(ag.ant.x, ag.ant.y, x, y, ag.need);
+    const path = this.gateRoute(ag, x, y) || this.field.findPath(ag.ant.x, ag.ant.y, x, y, ag.need);
     if (!path || !path.length) return false;
     ag.target = [x, y]; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0;
     this.setPath(ag, path);
@@ -277,6 +361,7 @@ export class AntSim {
     ag.path = path;
     ag.seg = 0;
     ag.wp = 0;
+    ag.backing = false; ag.tight = 0;
     ag.win = { t: 0, rem: Infinity };
   }
 
@@ -361,8 +446,20 @@ export class AntSim {
       return this.tryMove(ag, clamp(wrapAngle(sd - ant.a), -maxTurn, maxTurn), 0);
     };
     let done = false;
+    // 窄到轉不了身、目的地又在背後：沿路線倒著退出來，到寬處再轉身
+    const behind = Math.abs(wrapAngle(desired - ant.a));
+    const roomToTurn = f.clearance(ant.x, ant.y) >= 0.5 * ag.plan.L;
+    if (ag.backing) { if (roomToTurn || behind < 1.2) ag.backing = false; } else if (!roomToTurn && behind > 1.75) {
+      ag.tight = (ag.tight || 0) + h;
+      if (ag.tight > 0.8) { ag.backing = true; ag.tight = 0; }
+    } else ag.tight = 0;
+    if (ag.backing) {
+      const rt = clamp(wrapAngle(desired + Math.PI - ant.a), -maxTurn * 0.5, maxTurn * 0.5);
+      done = this.tryMove(ag, rt, rev) || this.tryMove(ag, 0, rev) || this.tryMove(ag, rt, rev * 0.3)
+        || this.tryMove(ag, rt, 0) || this.tryMove(ag, rt, 0, v * 0.3) || this.tryMove(ag, rt, 0, -v * 0.3) || this.tryMove(ag, 0, v * 0.5);
+    }
     ag.slideFor = Math.max(0, (ag.slideFor || 0) - h);
-    if (ag.slideFor > 0) done = slide();
+    if (!done && ag.slideFor > 0) done = slide();
     if (!done) done = tryDir(desired);
     // 直走被擋住時改成沿牆滑行，並維持一小段時間，避免左右來回
     if (!done && slide()) { done = true; ag.slideFor = 0.6; }
@@ -407,47 +504,24 @@ export class AntSim {
     const na = ant.a + turnBy;
     const nx = ant.x + Math.cos(na) * adv - Math.sin(na) * lat;
     const ny = ant.y + Math.sin(na) * adv + Math.cos(na) * lat;
-    let backAt;
-    let newTrail = null;
-    if (adv > 0 || lat !== 0) {
-      newTrail = [{ x: nx, y: ny }, ...ag.trail];
-      const tmp = { trail: newTrail };
-      backAt = this.backFn(tmp);
-    } else if (adv < 0) {
-      backAt = straightBack({ x: nx, y: ny }, na);   // 倒退時身體拉直
-    } else {
-      backAt = this.backFn(ag);
-    }
-    if (!this.poseValid(ag, nx, ny, na, backAt, adv !== 0 || lat !== 0)) return false;
+    // 倒退時腹部主動回正，避免像拖車倒車一樣折起來
+    const g = this.nextBack(ag, nx, ny, na, adv, adv < 0 ? ANT_MOTION.relaxRate * 2 * ANT_MOTION.simStep : 0);
+    if (!this.poseValid(ag, nx, ny, na, g)) return false;
     const moved = Math.hypot(nx - ant.x, ny - ant.y);
     if (moved > Math.hypot(adv, lat) + 1e-6 || moved > ag.motion.speed * ANT_MOTION.simStep * 1.001) this.stats.teleports++;
-    ant.x = nx; ant.y = ny; ant.a = wrapAngle(na);
-    if (adv > 0 || lat !== 0) {
-      ag.trail = newTrail;
-      this.trimTrail(ag);
-      ag.reversing = false;
-    } else if (adv < 0) {
-      this.resetTrail(ag);
-      ag.reversing = true;
-    }
+    ant.x = nx; ant.y = ny; ant.a = wrapAngle(na); ag.g = g;
+    if (adv > 0 || lat !== 0) ag.reversing = false;
+    else if (adv < 0) ag.reversing = true;
+    this.stats.maxBend = Math.max(this.stats.maxBend, Math.abs(wrapAngle(g - na)));
     ag.gait += (Math.abs(adv) + Math.abs(lat) + Math.abs(turnBy) * ag.plan.L * 0.12) / ag.stride;
     return true;
-  }
-
-  trimTrail(ag) {
-    const tr = ag.trail;
-    let len = 0;
-    for (let i = 0; i < tr.length - 1; i++) {
-      len += Math.hypot(tr[i + 1].x - tr[i].x, tr[i + 1].y - tr[i].y);
-      if (len > ag.plan.trailLength + 0.6) { tr.length = i + 2; return; }
-    }
   }
 
   // 精確穿牆檢查（給畫面上的計數與測試使用）
   outsideParts(id) {
     const ag = this.agents.get(id);
     if (!ag) return [];
-    return bodyOutside(this.geom, bodyCircles(ag.ant, ag.ant.a, this.backFn(ag), ag.plan));
+    return bodyOutside(this.geom, bodyCircles(ag.ant, ag.ant.a, this.backFn(ag), ag.plan), this.field.obstacles);
   }
 
   // 繪圖用姿勢：腹部中心與方向、步態、觸角相位
@@ -456,9 +530,9 @@ export class AntSim {
     if (!ag) return null;
     const b = this.backFn(ag);
     const G = ag.plan.gaster;
-    const gc = b(G.d); const gf = b(G.d - G.rx * 0.6); const gr = b(G.d + G.rx * 0.6);
+    const gc = b(G.d);
     return {
-      gx: gc.x, gy: gc.y, ga: Math.atan2(gf.y - gr.y, gf.x - gr.x),
+      gx: gc.x, gy: gc.y, ga: ag.g, bend: Math.abs(wrapAngle(ag.g - ag.ant.a)),
       gait: ag.gait, antPhase: ag.antPhase, moving: ag.moving, reversing: ag.reversing,
       mode: ag.mode, path: ag.path, wp: ag.wp,
     };

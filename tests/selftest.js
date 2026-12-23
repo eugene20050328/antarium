@@ -5,10 +5,10 @@ import { buildExport, parseImport } from '../js/backup.js';
 import { SaveStore, ConflictError } from '../js/storage.js';
 import { cleanName, deepClone, checksumOf } from '../js/util.js';
 import { WORLD } from '../js/config.js';
-import { tubeGeometry, testMazeGeometry, inWalkable, regionAt, bodyPlan } from '../js/geometry.js';
+import { tubeGeometry, testMazeGeometry, inWalkable, regionAt, bodyPlan, bodyCircles, isHeadPart, dishObstacles, blocksGate, pilePoint } from '../js/geometry.js';
 import { NavField, routeLength } from '../js/nav.js';
 import * as Life from '../js/life.js';
-import { LIFE } from '../js/config.js';
+import { LIFE, DISH, ANT_MOTION } from '../js/config.js';
 import { AntSim } from '../js/sim.js';
 
 const results = [];
@@ -235,6 +235,66 @@ async function run() {
     expect(sim.stats.repairs === 1, `修正 ${sim.stats.repairs} 隻`);
     expect(sim.outsideParts(s.colony.ants[1].id).length === 0, '修正後仍在範圍外');
     expect(validateSave(s).ok, '修正後存檔不合法');
+  });
+
+  // ---- 0.3.1：腰的彎曲、食物盤、卵堆 ----
+  await t('腰的彎曲不超過 35 度：蟻后與工蟻走動 3 分鐘（含原地轉身）', async () => {
+    const ants = colony(tube, 5);
+    const sim = new AntSim(tube, ants, { seed: 'st-bend', field: tubeField });
+    let mx = 0;
+    for (let i = 0; i < 30 * 180; i++) {
+      sim.step(1 / 30);
+      for (const a of ants) mx = Math.max(mx, sim.pose(a.id).bend);
+      if (i % 900 === 0) await yieldUI();
+    }
+    expect(mx <= ANT_MOTION.maxBend + 1e-6, `最大 ${(mx * 180 / Math.PI).toFixed(1)} 度`);
+    expect(sim.stats.maxStuck < 10, `最長卡住 ${sim.stats.maxStuck} 秒`);
+  });
+
+  await t('工蟻停在盤緣取食：只有頭伸過盤緣，身體不進液體，之後能回巢', async () => {
+    const field = new NavField(tube);
+    for (const [x, y] of [[392, 42], [420, 84], [352, 30]]) {
+      field.setObstacles(dishObstacles({ sugar: { x, y } }));
+      const ants = [6.2, 7.4].map((size, i) => ({ id: 'ant-d' + i, caste: 'worker', size, x: 240 + i * 12, y: 53, a: 0 }));
+      const sim = new AntSim(tube, ants, { seed: 'st-dish' + x, field });
+      ants.forEach((a) => sim.setDishTask(a.id, { x, y }, 'out', tube.gate.outworld));
+      let minBody = Infinity; let pen = 0;
+      const run = (secs) => { for (let i = 0; i < 30 * secs; i++) {
+        sim.step(1 / 30);
+        for (const a of ants) {
+          if (sim.outsideParts(a.id).length) pen++;
+          for (const c of bodyCircles(a, a.a, sim.backFn(sim.agents.get(a.id)))) if (!isHeadPart(c.id)) minBody = Math.min(minBody, Math.hypot(c.x - x, c.y - y) - c.r);
+        }
+      } };
+      run(40);
+      for (const a of ants) {
+        const m = bodyPlan(a).shape.mandible * a.size;
+        const d = Math.hypot(a.x + Math.cos(a.a) * m - x, a.y + Math.sin(a.a) * m - y);
+        expect(sim.taskOf(a.id).docked && d < DISH.liquid, `盤子 (${x}, ${y})：體長 ${a.size} 的工蟻沒有喝到，大顎離盤心 ${d.toFixed(1)}`);
+      }
+      ants.forEach((a) => sim.setTask(a.id, ...tube.home, 'back'));
+      run(40);
+      expect(minBody >= DISH.liquid, `身體離盤心最近 ${minBody.toFixed(2)}，進到液體裡`);
+      expect(pen === 0, `穿牆或踩進盤子 ${pen} 次`);
+      for (const a of ants) expect(regionAt(tube, a.x, a.y) === 'tube-dry', `體長 ${a.size} 的工蟻沒有回到試管`);
+      await yieldUI();
+    }
+  });
+
+  await t('盤子不能擋住棉塞縫隙的出口', () => {
+    expect(blocksGate(352, 60) && blocksGate(355, 55), '出口前方可以放');
+    expect(!blocksGate(392, 42) && !blocksGate(402, 76), '預設位置被判定為擋住');
+  });
+
+  await t('卵、幼蟲、蛹各自成堆，數量越多堆越大，不會跑出範圍', () => {
+    const P = tube.broodPile; const c = {};
+    for (const st of ['egg', 'larva', 'pupa']) {
+      c[st] = pilePoint(P, st, 0);
+      const r = (n) => { const p = pilePoint(P, st, n); return Math.hypot(p.x - c[st].x, p.y - c[st].y); };
+      expect(r(1) < r(6), `${st} 沒有由中心往外排`);
+      for (let i = 0; i < 40; i++) { const p = pilePoint(P, st, i); expect(p.x >= P.x0 && p.x <= P.x1 && p.y >= P.y0 && p.y <= P.y1, `${st} 第 ${i} 個超出範圍`); }
+    }
+    expect(c.egg.x + 4 < c.larva.x && c.larva.x + 4 < c.pupa.x, '三堆沒有分開');
   });
 
   // ---- 第 3、4 天：覓食、生命週期與離線結算（測試時鐘，不改手機時間） ----

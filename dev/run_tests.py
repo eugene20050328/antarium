@@ -904,6 +904,68 @@ def run():
         except Exception as e:
             record('P36', '測試頁版本檢查', False, '提示更新', repr(e)[:200], '開測試頁')
 
+
+        # ---------- 0.3.1：D03～D06 ----------
+        try:
+            dctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
+            dp = dctx.new_page(); attach(dp, 'd03')
+            dp.goto(base); dp.wait_for_selector('#btnCreate', timeout=15000)
+            dp.click('#btnCreate'); dp.fill('#nameInput', '取食測試'); dp.click('#modal .btn.primary'); wait_play(dp)
+            m = {'dock': 0, 'minBody': 99, 'bend': 0}
+            t0 = time.time(); shot = False
+            while time.time() - t0 < 130:
+                r = dp.evaluate("""async (u) => { const G = await import(u); const s = window.__antarium.state; const out = { dock: 0, minBody: 99, bend: 0, at: null };
+                  for (const a of s.save.colony.ants) { const ag = s.sim.agents.get(a.id); out.bend = Math.max(out.bend, s.sim.stats.maxBend, s.sim.pose(a.id).bend);
+                    if (ag.task && ag.task.docked) { out.dock++; out.at = [a.x, a.y]; }
+                    for (const c of G.bodyCircles(a, a.a, s.sim.backFn(ag))) if (!G.isHeadPart(c.id)) for (const k of ['sugar', 'water']) { const f = s.save.feeders[k]; out.minBody = Math.min(out.minBody, Math.hypot(c.x - f.x, c.y - f.y) - c.r); } }
+                  return out; }""", base + 'js/geometry.js')
+                m['dock'] += 1 if r['dock'] else 0; m['minBody'] = min(m['minBody'], r['minBody']); m['bend'] = max(m['bend'], r['bend'])
+                if r['at'] and not shot:
+                    dp.evaluate(f"window.__antarium.camera.setState({{cx: {r['at'][0]}, cy: {r['at'][1]}, z: 5}})"); time.sleep(0.2)
+                    dp.screenshot(path=str(OUT / 'dock.png')); shot = True
+                time.sleep(0.25)
+            pen = dp.evaluate("window.__antarium.state.navCheck.frames")
+            deg = m['bend'] * 57.29578
+            record('P37', '工蟻停在盤緣取食，身體不泡進液體（D03）', m['dock'] > 0 and m['minBody'] >= 3.6 and pen == 0,
+                   '130 秒內有工蟻停在盤緣取食；頭以外的身體離盤心都在液面半徑 3.6 mm 以外；穿牆或踩進盤子 0 次',
+                   f"觀察到取食 {m['dock']} 次取樣；身體離盤心最近 {m['minBody']:.2f} mm；穿牆或踩進盤子 {pen} 次", '建立族群 → 觀察 130 秒')
+            record('P38', '蟻后與工蟻的腰最多彎 35 度（D05）', 0 < deg <= 35.01, '最大彎曲角度 ≤ 35 度', f'最大 {deg:.1f} 度', '同上，每 1/30 秒記錄最大角度')
+            # P39 盤子不能放在出入口或螞蟻身上
+            dp.evaluate("window.__antarium.camera.reset()")
+            f0 = dp.evaluate("JSON.stringify(window.__antarium.state.save.feeders)")
+            dp.click('.tool[data-panel="feed"]'); dp.click('#btnMove-water')
+            sx, sy = dp.evaluate("window.__antarium.camera.worldToScreen(353, 60)")
+            dp.mouse.click(sx, sy); time.sleep(0.3)
+            msg = dp.text_content('#toast'); same = f0 == dp.evaluate("JSON.stringify(window.__antarium.state.save.feeders)")
+            record('P39', '盤子不能放在棉塞縫隙的出口前', same and '出入口' in msg, '顯示提示，盤子不動', f"提示「{msg}」；盤子{'未移動' if same else '被移動'}", '餵食 → 飲水盤「移動位置」→ 點縫隙出口')
+            bg = dp.evaluate("getComputedStyle(document.querySelector('#panel')).backgroundColor")
+            record('P40', '側邊面板不透明，底下的文字不會透出來（D04）', bg.startswith('rgb('), '背景為不透明色', f'背景 {bg}', '讀取面板背景色')
+            dctx.close()
+        except Exception as e:
+            record('P37', '取食與彎腰', False, '符合', repr(e)[:200] + traceback.format_exc(limit=2), '觀察')
+
+        # P41 從 0.3.0 升級：盤子擋住出口、工蟻泡在盤子裡的存檔也能正常載入
+        try:
+            octx = browser.new_context(viewport={'width': 736, 'height': 414})
+            op = octx.new_page(); attach(op, 'olddish')
+            op.goto(base); op.wait_for_selector('#btnCreate', timeout=15000)
+            op.click('#btnCreate'); op.fill('#nameInput', '舊盤子'); op.click('#modal .btn.primary'); wait_play(op)
+            op.evaluate("window.__antarium.freeze(true)"); op.evaluate("window.__antarium.saveNow('t')"); time.sleep(0.4)
+            rec = op.evaluate(JS_READ, DB)['rec']
+            sv = rec['save']; w = [a for a in sv['colony']['ants'] if a['caste'] == 'worker'][0]
+            sv['feeders']['water'].update({'x': 352, 'y': 60}); w['x'] = sv['feeders']['sugar']['x']; w['y'] = sv['feeders']['sugar']['y']
+            sv['revision'] += 500
+            rec['checksum'] = op.evaluate("async ([u, s]) => (await import(u)).checksumOf(s)", [base + 'js/util.js', sv])
+            op.evaluate(JS_WRITE, [DB, rec]); op.reload(); wait_play(op); time.sleep(1)
+            r = op.evaluate(f"""() => {{ const s = window.__antarium.state; return {{ f: s.save.feeders.water, n: s.save.colony.ants.length, pen: s.navCheck.frames,
+              out: s.sim.outsideParts('{w['id']}').length, ev: s.save.events.slice(-4).map(e => e.text), id: s.save.colonyId }}; }}""")
+            ok = r['f']['x'] > 380 and r['n'] == 6 and r['out'] == 0 and r['pen'] == 0 and r['id'] == sv['colonyId']
+            record('P41', '0.3.0 的存檔：盤子擋住出口、工蟻停在盤子中央，都能修正並繼續', ok, '盤子移回預設位置、工蟻移到盤外、個體 6 隻、同一窩',
+                   f"飲水盤 x={r['f']['x']}；個體 {r['n']}；重疊 {r['out']}；事件 {r['ev']}", '改寫存檔 → 重新整理')
+            octx.close()
+        except Exception as e:
+            record('P41', '舊盤子位置', False, '修正', repr(e)[:200], '改寫存檔')
+
         # P28 導航測試場（迷宮：窄道、轉角）
         try:
             deploy(b)

@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 export const FORMAT_VERSION = 2;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -55,6 +55,17 @@ export const ANT_MOTION = {
   reverseFactor: 0.45,     // 倒退速度比例
   margin: 0.15,            // 身體與牆面的安全距離
   simStep: 1 / 30,         // 固定模擬步長
+  maxBend: 35 * Math.PI / 180,   // 腰最多彎幾度（頭胸與腹部的夾角）
+  relaxRate: 1.2,          // 停下或倒退時腹部回正的速度（弧度／秒）
+};
+
+// 食物盤（公釐）。繪圖、障礙物與取食位置都讀這一份。
+export const DISH = {
+  r: 4.6,          // 外緣半徑
+  liquid: 3.6,     // 液面半徑
+  bodyR: 4.2,      // 身體（頭以外）不能進入的半徑：離液面至少 0.6 mm
+  headR: 2.9,      // 頭與大顎可以伸過盤緣，但最多到這裡
+  mouthR: 3.3,     // 取食時大顎停在離盤心這麼遠的地方（剛好碰到液面）
 };
 
 // ---------- 第 3、4 天：食物與生命週期（遊戲參數，全部集中在這裡） ----------
