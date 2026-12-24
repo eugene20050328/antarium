@@ -1,9 +1,11 @@
 // 房間：打開遊戲後先看到的畫面。手指左右滑繞著桌子轉、上下滑調高低、雙指拉近拉遠；點桌子才進到螞蟻畫面。
 // 桌上擺的是這一窩實際的巢與螞蟻：用同一套繪圖函式畫成俯視圖，再貼到 3D 桌面上，所以擺法改變時會跟著變。
 import { WORLD, ROOM, MAX_DPR } from './config.js';
-import { sceneOf } from './geometry.js';
+import { sceneOf, partsOf } from './geometry.js';
+import { LEAF_BOX } from './leafnest.js';
+import { leafKey } from './leafdraw.js';
 import { drawPiece, drawMiniDish } from './render.js';
-import { dishCap } from './life.js';
+import { dishCap, sewInfo } from './life.js';
 import { Room3D, perspective, lookAt, mul } from './room3d.js';
 
 const T = WORLD.tube; const O = WORLD.outworld; const N = WORLD.acrylic; const PL = WORLD.plaster;
@@ -12,15 +14,21 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // 目前擺出來的東西：r 範圍（mm）、h 高度（mm）；round 是圓管，沿 x 或 y 方向；wall 是透明盒壁的高度
 export function piecesOf(save) {
-  const sc = sceneOf(save); const tube = sc === 'tube' || sc === 'acrylic' || sc === 'duo-tube'; const out = []; const r = T.r + T.glass;
+  const sc = partsOf(sceneOf(save)); const tube = sc.tube; const out = []; const r = T.r + T.glass;
   if (tube) out.push({ id: 'tube', r: [T.x0 - r, T.cy - r, O.x0, T.cy + r], h: 2 * r, round: 'x', cap: true });
-  if (sc === 'acrylic' || sc === 'duo-tube') out.push({ id: 'plug', r: [T.plugStart - 26, T.cy + 22, T.plugStart + 12, T.cy + 44], h: 14, round: 'x', plug: true });
+  if (tube && !sc.plug) out.push({ id: 'plug', r: [T.plugStart - 26, T.cy + 22, T.plugStart + 12, T.cy + 44], h: 14, round: 'x', plug: true });
   out.push({ id: 'out', r: [O.x0 - O.wall - 0.5, O.y0 - O.wall - 0.5, O.x1 + O.wall + 0.5, O.y1 + O.wall + 0.5], h: 4, wall: 17 });
-  if (sc !== 'tube') {
+  if (sc.acrylic) {
     out.push({ id: 'link', r: [O.x1 + O.wall, N.link[1] - 2.4, N.x0 + 1, N.link[3] + 2.4], h: 11, round: 'x' });
     out.push({ id: 'nest', r: [N.x0, N.y0, N.x1, N.y1], h: 13 });
   }
-  if (sc.startsWith('duo')) {
+  if (sc.leaf) {
+    // 葉巢沒有蓋子：矮矮的底加上透明盒壁
+    const L = LEAF_BOX[sc.leaf]; const [gx, gy] = L.gate; const e = sc.leaf === 'e';
+    out.push({ id: 'leaflink', r: e ? [O.x1 + O.wall, gy - 7.4, L.x0 + 1, gy + 7.4] : [gx - 7.4, O.y1 + O.wall, gx + 7.4, L.y0 + 1], h: 11, round: e ? 'x' : 'y' });
+    out.push({ id: 'leaf', r: [L.x0, L.y0, L.x1, L.y1], h: 4, wall: 19 });
+  }
+  if (sc.plaster) {
     out.push({ id: 'link2', r: [PL.link[0] - 2.4, N.y1 - 0.5, PL.link[2] + 2.4, PL.y0 + 1], h: 11, round: 'y' });
     out.push({ id: 'plaster', r: [PL.x0, PL.y0, PL.x1, PL.y1], h: 15 });
   }
@@ -160,13 +168,13 @@ export class RoomView {
   build(save) {
     const pieces = piecesOf(save); const f = this.fit = fitOf(pieces); const [bx0, by0, bx1, by1] = f.box; const w = bx1 - bx0; const hgt = by1 - by0;
     const q = this.q = Math.min(5.4, 2048 / w, 1400 / hgt); this.still.width = Math.ceil(w * q); this.still.height = Math.ceil(hgt * q);
-    const g = this.still.getContext('2d'); const order = ['tube', 'plug', 'out', 'link', 'nest', 'link2', 'plaster'];
+    const g = this.still.getContext('2d'); const order = ['tube', 'plug', 'out', 'link', 'nest', 'link2', 'plaster', 'leaflink', 'leaf'];
     pieces.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     for (const p of pieces) {
       const [x0, y0, x1, y1] = p.r;
       g.setTransform(q, 0, 0, q, -bx0 * q, -by0 * q); g.save(); g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
       g.fillStyle = p.id === 'plug' ? '#eee8db' : '#d3a263'; g.fillRect(x0, y0, x1 - x0, y1 - y0);      // 透明的地方看得到桌面
-      drawPiece(g, p.id, q, pieces.length > 2);
+      drawPiece(g, p.id, q, pieces.length > 2, save);
       if (p.id === 'out') for (const kind of ['sugar', 'water']) drawMiniDish(g, kind, save.feeders[kind], save.food, dishCap(save));
       g.restore();
     }
@@ -192,7 +200,7 @@ export class RoomView {
         for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < S; i++) { const k = 0.8 + 0.2 * Math.max(0, Math.sin((-35 + 250 * (i + 0.5) / S) * RAD)); face(solid, [pt(rings[r], i), pt(rings[r + 1], i), pt(rings[r + 1], i + 1), pt(rings[r], i + 1)], [k, k, k, 1], true); }
         continue;
       }
-      const side = { out: [0.86, 0.9, 0.9], nest: [0.8, 0.86, 0.88], plaster: [0.9, 0.86, 0.78] }[p.id];
+      const side = { out: [0.86, 0.9, 0.9], nest: [0.8, 0.86, 0.88], plaster: [0.9, 0.86, 0.78], leaf: [0.86, 0.9, 0.9] }[p.id];
       face(solid, [[x0, y0, h], [x1, y0, h], [x1, y1, h], [x0, y1, h]], W, true);
       for (const [a, b, k] of [[[x0, y1], [x1, y1], 0.98], [[x1, y0], [x0, y0], 0.92], [[x0, y0], [x0, y1], 1.04], [[x1, y1], [x1, y0], 0.84]]) face(solid, [[...a, 0], [...b, 0], [...b, h], [...a, h]], tint(side, k));
       if (p.wall) {
@@ -227,7 +235,7 @@ export class RoomView {
 
   // brood：[個體, 位置]，由 render.js 的 broodSpots 提供，和近看時放在同一個地方
   draw(save, brood = []) {
-    const f = save.food; const key = [sceneOf(save), Math.round(f.sugarWater / 6), Math.round(f.water / 6), save.feeders.sugar.x, save.feeders.sugar.y, save.feeders.water.x, save.feeders.water.y].join();
+    const f = save.food; const w = save.leaf && sewInfo(save); const key = [sceneOf(save), save.leaf ? leafKey(save.leaf, w ? Math.floor(w.share * 8) / 8 : 0) : '', Math.round(f.sugarWater / 6), Math.round(f.water / 6), save.feeders.sugar.x, save.feeders.sugar.y, save.feeders.water.x, save.feeders.water.y].join();
     if (key !== this.key) { this.key = key; this.build(save); }
     this.paintLive(save, brood); this.g3.upload('live', this.live); this.render();
   }

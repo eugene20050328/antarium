@@ -74,9 +74,15 @@ export class Camera {
     this.z = 1;
   }
 
-  // 只移動鏡頭、不換基準：用來在幾個固定視角之間切換
+  // 葉巢會越縫越大，範圍由外面算好傳進來
+  setBox(name, box, keep = false) {
+    const same = this.fitName === name && FITS[name] && Object.keys(box).every((k) => FITS[name][k] === box[k]); FITS[name] = box; if (same) return;
+    this.fitName = null; this.setFit(name, keep);
+  }
+
+  // 只移動鏡頭、不換基準：用來在幾個固定視角之間切換。可以給名稱或範圍
   show(name) {
-    const F = FITS[name]; if (!F) return;
+    const F = typeof name === 'string' ? FITS[name] : name; if (!F) return;
     const usableH = Math.max(80, this.vh - this.insetTop - this.insetBottom);
     this.z = Math.min(this.vw / (F.x1 - F.x0), usableH / F.h) / this.base;
     this.cx = (F.x0 + F.x1) / 2; this.cy = F.y;

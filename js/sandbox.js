@@ -2,7 +2,8 @@
 // 使用另一個資料庫（config.js 的 SANDBOX），不會讀寫正式族群。
 import { WORLD, LIFE } from './config.js';
 import { createNewSave } from './schema.js';
-import { newEconomy, rand } from './life.js';
+import { newEconomy, rand, buyLeaf, sewInfo } from './life.js';
+import { roomCap } from './leafnest.js';
 
 export const SANDBOX_KINDS = {
   w19: { workers: 19, coins: 400, name: '測試：19 隻' },
@@ -10,6 +11,8 @@ export const SANDBOX_KINDS = {
   h5: { workers: 5, coins: 200, name: '狩獵：5 隻' },
   h24: { workers: 24, coins: 200, name: '狩獵：24 隻', nest: 'acrylic' },
   x60: { workers: 60, coins: 700, name: '擴建：60 隻', nest: 'acrylic', pupae: 14 },
+  n1: { workers: 24, coins: 500, name: '葉巢：第一間快縫好', leaf: 0 },
+  n3: { workers: 46, coins: 500, name: '葉巢：蟻后快換房間', leaf: 3 },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
 };
 
@@ -51,6 +54,7 @@ export function makeSandboxSave(kind, now = Date.now()) {
   s.economy = newEconomy(K.coins);
   s.life.firstEggLaid = true;
   for (const m of ['firstEgg', 'firstLarva', 'firstPupa', 'firstWorker', 'firstDelivery']) s.life.milestones[m] = now;
+  if (K.leaf !== undefined) sewnNest(s, K.leaf, now);
   s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' });
   return s;
 }
@@ -70,4 +74,20 @@ function spread(workers, s, K, now) {
     a.a = Math.round((rand(i, 'angle', i * 3) * 2 - 1) * 314) / 100;
     if (down) a.base = 'annex';
   });
+}
+
+// 葉巢的測試存檔：第 n 間再一分鐘左右就縫好。n = 0 時全群還住在試管；n = 3 時已經住進去，縫好後蟻后會換房間
+function sewnNest(s, n, now) {
+  s.colonyId = 'col-00000000-0000-4000-8000-00000000000' + (n + 1);          // 每次開始都是同一份配置
+  s.economy = newEconomy(500 + 240); buyLeaf(s, now); const leaf = s.leaf;
+  if (n) {
+    leaf.built = n; leaf.floor = false; leaf.seen = now; leaf.queen = 0;
+    s.colony.nest = { type: 'leaf', id: leaf.id }; for (const q of s.colony.equipment) if (q.type !== 'leaf') q.stored = now;
+    const slots = []; leaf.rooms.slice(0, n).forEach((q, i) => { for (let k = 0; k < roomCap(q); k++) { const t = k * 2.39996; const r = 0.62 * Math.sqrt((k + 0.5) / roomCap(q)); slots.push([k, q.c[0] + Math.cos(t) * r * q.rx, q.c[1] + Math.sin(t) * r * q.ry + (i ? 0 : 0.5), i]); } });
+    slots.sort((a, b) => a[0] - b[0] || a[3] - b[3]);
+    let k = 0; for (const a of s.colony.ants) if (a.caste === 'worker') { const p = slots[k++ % slots.length]; a.x = Math.round(p[1] * 10) / 10; a.y = Math.round(p[2] * 10) / 10; a.a = (k * 1.7) % 3; }
+    const q = s.colony.ants.find((a) => a.caste === 'queen'); q.x = leaf.rooms[0].c[0]; q.y = Math.round((leaf.rooms[0].c[1] - leaf.rooms[0].ry * 0.3) * 10) / 10; q.a = 0;
+    for (const b of s.colony.brood) b.at = 'L0';
+  }
+  const left = () => sewInfo(s).left; const full = left(); leaf.work = 1; const per = full - left(); leaf.work = Math.round((full - 70) / per * 1000) / 1000;   // 只剩 70 秒
 }

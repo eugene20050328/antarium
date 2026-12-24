@@ -3,8 +3,10 @@
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
 import { WORLD, MAX_DPR, DISH, HUNT } from './config.js';
-import { SITES, sceneOf, larders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
-import { dishCap } from './life.js';
+import { siteInfo, sceneOf, partsOf, larders, leafLarders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
+import { dishCap, sewInfo } from './life.js';
+import { LEAF_BOX } from './leafnest.js';
+import { drawLeafNest, drawLeafLink, drawSewing, drawSilk, leafKey } from './leafdraw.js';
 import { seededRandom, fnv1a } from './util.js';
 import { bodyCircles, bodyOutside, pilePoint, ANT_SHAPE } from './geometry.js';
 
@@ -52,10 +54,11 @@ export class Renderer {
   }
 
   // 鏡頭沒變就沿用上次的背景與前景
-  ensureLayers(scene = 'tube', labels = true) {
-    const c = this.cam;
-    const open = scene !== 'tube'; const duo = scene.startsWith('duo'); const tube = scene === 'tube' || scene === 'acrylic' || scene === 'duo-tube';
-    const key = `${scene}${labels ? '+' : '-'}|${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
+  // fast：手指正在拖曳或縮放，葉巢先貼縮圖，停下來再畫清楚
+  ensureLayers(scene = 'tube', labels = true, leaf = null, share = 0) {
+    const c = this.cam; const P = partsOf(scene);
+    const open = P.acrylic; const duo = P.plaster; const tube = P.tube; const fast = !!leaf && this.fast;
+    const key = `${scene}${labels ? '+' : '-'}${fast ? 'f' : ''}${leafKey(leaf, share)}|${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
     if (this.back.key === key) return;
     const s = c.scale;
     const b = this.back.ctx;
@@ -63,20 +66,24 @@ export class Renderer {
     drawRoom(b, c.vw, c.vh);
     this.worldTransform(b);
     drawDesk(b, this.grain, s);
-    drawOutworld(b, s, this.dpr, this.sand, open, tube);
-    if (open) { if (tube) drawLoosePlug(b, this.fibers); drawNest(b, s, this.dpr, labels); drawLink(b); }
+    drawOutworld(b, s, this.dpr, this.sand, open || P.leaf === 'e', tube, P.leaf === 's');
+    if (tube && !P.plug) drawLoosePlug(b, this.fibers);
+    if (open) { drawNest(b, s, this.dpr, labels); drawLink(b); }
+    if (leaf) { drawLeafNest(b, leaf, s, this.dpr, { labels, share, fast }); drawLeafLink(b, leaf.side); }
     if (duo) { drawPlaster(b, s, this.dpr, labels); drawLink2(b); }
     if (tube) drawTubeBack(b, s, this.fibers, this.dpr);
     const f = this.front.ctx;
     f.setTransform(1, 0, 0, 1, 0, 0);
     f.clearRect(0, 0, this.front.c.width, this.front.c.height);
     this.worldTransform(f);
-    if (tube) drawTubeFront(f, s, this.fibers, open); else drawCork(f);
+    if (tube) drawTubeFront(f, s, this.fibers, !P.plug); else drawCork(f);
+    const right = !open && P.leaf === 's'; if (right) drawCorkRight(f);      // 壓克力巢收走後，右牆的開孔也封住
     if (open) drawNestGloss(f);
     if (duo) drawPlasterGloss(f);
     // 三塊互不重疊：試管（或塞子）、壓克力巢與透明管、石膏巢
     const R = R_OUT + 6;
     this.frontRects = [tube ? [T.x0 - R, T.cy - R, O.x0 + 8, T.cy + R] : [O.x0 - 8, T.cy - R, O.x0 + 8, T.cy + R]];
+    if (right) this.frontRects.push([O.x1 - 2, N.link[1] - 4, O.x1 + 8, N.link[3] + 4]);
     if (open) this.frontRects.push([O.x1 - 1, N.y0 - 2, N.x1 + 2, N.y1 + 2]);
     if (duo) this.frontRects.push([PL.x0 - 4, N.y1 + 2, PL.x1 + 4, PL.y1 + 4]);
     this.back.key = key; this.front.key = key;
@@ -97,7 +104,8 @@ export class Renderer {
     const { ctx, cam } = this;
     const s = cam.scale;
     const save = state && state.save;
-    this.ensureLayers(sceneOf(save), !(save && save.settings && save.settings.nestLabels === false));
+    const sewn = save && save.leaf ? sewInfo(save) : null; const share = sewn ? sewn.share : 0; const weaver = (state && state.weaver) || null;
+    this.ensureLayers(sceneOf(save), !(save && save.settings && save.settings.nestLabels === false), save && save.leaf, share);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.back.c, 0, 0);
     const sim = state && state.sim;
@@ -108,8 +116,9 @@ export class Renderer {
       const ants = state.save.colony.ants;
       // 食物盤、卵堆在螞蟻底下
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s, dishCap(state.save));
-      drawLarder(ctx, state.save);
-      this.drawBrood(ctx, state.save, false);
+      if (sewn) drawSewing(ctx, save.leaf, share, performance.now() / 1000);
+      drawLarder(ctx, state.save, weaver);
+      this.drawBrood(ctx, state.save, false, weaver);
       const H = state.save.hunt;
       if (H && state.hunter) drawScent(ctx, state.hunter, H.t);
       if (H && H.state !== 'removed') drawPrey(ctx, H.seg, H.meat, H.state === 'dead', 1);
@@ -125,7 +134,12 @@ export class Renderer {
         drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
         if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
       }
-      if (state.save.move || Object.keys(state.save.tend.carry).length) this.drawBrood(ctx, state.save, true);   // 正在搬運的畫在工蟻嘴邊
+      if (state.save.move || Object.keys(state.save.tend.carry).length || (weaver && weaver.weave.size)) this.drawBrood(ctx, state.save, true, weaver);   // 正在搬運、吐絲的畫在工蟻嘴邊
+      if (weaver) for (const a of ants) {
+        const w = weaver.weave.get(a.id); const tk = w && w.s === 'sew' && sim && sim.taskOf(a.id);
+        if (tk && tk.docked) drawSilk(ctx, a.x + Math.cos(a.a) * a.size * 0.62, a.y + Math.sin(a.a) * a.size * 0.62, a.a, performance.now() / 1000, a.size * 9);
+        const m = weaver.haul.get(a.id); if (m && m.s === 'back') drawMeat(ctx, a);
+      }
       if (H) {
         for (const a of ants) if (H.roles[a.id] && H.roles[a.id].r === 'carry') drawMeat(ctx, a);
         if (H.clamp > 0) drawTweezers(ctx, H.seg[4], H.seg[3], 1);
@@ -150,9 +164,13 @@ export class Renderer {
       const u = (performance.now() - state.putAway) / 1400;
       if (u >= 1) state.putAway = 0;
       else {
-        this.worldTransform(ctx); ctx.save(); ctx.globalAlpha = Math.min(1, 2 - 2 * u); ctx.translate(-170 * u * u, 0);
-        drawLoosePlug(ctx, this.fibers); drawTubeBack(ctx, s, this.fibers, 0); drawTubeFront(ctx, s, this.fibers, true);
-        ctx.restore();
+        this.worldTransform(ctx); const gone = state.leaving || { tube: true };
+        if (gone.tube) {
+          ctx.save(); ctx.globalAlpha = Math.min(1, 2 - 2 * u); ctx.translate(-170 * u * u, 0);
+          drawLoosePlug(ctx, this.fibers); drawTubeBack(ctx, s, this.fibers, 0); drawTubeFront(ctx, s, this.fibers, true);
+          ctx.restore();
+        }
+        if (gone.acrylic) { ctx.save(); ctx.globalAlpha = Math.min(1, 2 - 2 * u); ctx.translate(190 * u * u, 0); drawNest(ctx, s, this.dpr, false); drawLink(ctx); if (gone.plaster) { drawPlaster(ctx, s, this.dpr, false); drawLink2(ctx); } ctx.restore(); }
       }
     }
 
@@ -840,7 +858,7 @@ function makeSand() {
   return g;
 }
 
-function drawOutworld(ctx, s, dpr, sand, open, tube) {
+function drawOutworld(ctx, s, dpr, sand, open, tube, down = false) {
   const w = O.wall;
   // 投影
   ctx.save();
@@ -879,6 +897,7 @@ function drawOutworld(ctx, s, dpr, sand, open, tube) {
     ctx.fillStyle = 'rgba(40,25,10,0.3)'; ctx.fillRect(O.x0 - w - 0.4, T.cy - R_OUT, w + 0.6, 1.1);
   }
   if (open) { ctx.fillStyle = '#a88a5e'; ctx.fillRect(O.x1 - 0.2, N.link[1], w + 0.6, N.link[3] - N.link[1]); }
+  if (down) { const x = LEAF_BOX.s.gate[0]; ctx.fillStyle = '#a88a5e'; ctx.fillRect(x - 5, O.y1 - 0.2, 10, w + 0.6); }
 }
 
 // 封住舊試管開孔的透明塞子
@@ -892,6 +911,14 @@ function drawCork(ctx) {
   ctx.strokeStyle = 'rgba(95,122,134,0.55)'; ctx.lineWidth = 0.25; ctx.stroke();
   ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillRect(x - 2, y0 + 1.4, 0.5, hgt * 0.42);
 }
+// 右牆的開孔（壓克力巢收走之後）
+function drawCorkRight(ctx) {
+  const y0 = N.link[1] - 1.4; const hgt = N.link[3] - N.link[1] + 2.8; const x = O.x1;
+  const g = ctx.createLinearGradient(0, y0, 0, y0 + hgt); g.addColorStop(0, 'rgba(243,250,252,0.97)'); g.addColorStop(0.5, 'rgba(208,226,233,0.94)'); g.addColorStop(1, 'rgba(170,194,204,0.96)');
+  ctx.fillStyle = g; ctx.fillRect(x - 0.2, y0, O.wall + 0.4, hgt); roundRect(ctx, x + O.wall - 0.2, y0 - 1, 2.8, hgt + 2, 1); ctx.fill();
+  ctx.strokeStyle = 'rgba(95,122,134,0.55)'; ctx.lineWidth = 0.25; ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillRect(x + O.wall + 1.4, y0 + 1.4, 0.5, hgt * 0.42);
+}
+
 
 // 費洛蒙：從咬住的位置慢慢擴散、變淡；回巢叫人的沿路留下小點。位置與時間來自 hunt.js
 const SCENT = (() => {
@@ -959,7 +986,7 @@ function drawDroplet(ctx, a, kind) {
 
 // 卵、幼蟲、蛹各自成堆。每一顆占一個位置（slot），羽化或孵化後空出來給下一顆，所以不會整堆跳動。
 // 搬家時分成舊巢與新巢兩處；正在搬運的跟著工蟻走。
-Renderer.prototype.layoutBrood = function layoutBrood(brood, siteFor) {
+Renderer.prototype.layoutBrood = function layoutBrood(brood, siteFor, save) {
   const alive = new Map(brood.map((b) => [b.id, b.stage]));
   const used = {};
   const slots = (site, stage) => (used[site + stage] = used[site + stage] || new Set());
@@ -968,24 +995,26 @@ Renderer.prototype.layoutBrood = function layoutBrood(brood, siteFor) {
   }
   for (const b of brood) {
     const site = siteFor(b.id);
-    if (this.broodPos.has(b.id) || !SITES[site]) continue;
+    const info = this.broodPos.has(b.id) ? null : siteInfo(save, site); if (!info) continue;
     const u0 = slots(site, b.stage);
     let slot = 0;
     while (u0.has(slot)) slot++;
     u0.add(slot);
     const u = (parseInt(fnv1a('brood|' + b.id + '|' + b.stage), 16) & 0xffff) / 0xffff;
-    this.broodPos.set(b.id, { site, stage: b.stage, slot, ...pilePoint(SITES[site].broodPile, b.stage, slot), rot: b.stage === 'egg' ? u * 6.28 : (u - 0.5) * 1.6 });
+    this.broodPos.set(b.id, { site, stage: b.stage, slot, ...pilePoint(info.broodPile, b.stage, slot), rot: b.stage === 'egg' ? u * 6.28 : (u - 0.5) * 1.6 });
   }
 };
 
 // carried：只要正在搬運的（true）或只要放著的（false）。回傳 [個體, 位置]，近看與房間共用
-Renderer.prototype.broodSpots = function broodSpots(save, carried) {
+Renderer.prototype.broodSpots = function broodSpots(save, carried, weaver = null) {
   const brood = save.colony.brood; const mv = save.move; const out = [];
   const placed = mv && new Set(mv.placed);
   const holder = new Map(); if (mv) for (const [ant, id] of Object.entries(mv.carry)) holder.set(id, ant); else for (const [ant, q] of Object.entries(save.tend.carry)) holder.set(q.b, ant);
+  if (weaver) for (const [ant, w] of weaver.weave) if (w.s !== 'fetch') holder.set(w.b, ant);      // 咬著吐絲的幼蟲
+  const main = save.colony.nest.type === 'acrylic' ? 'nest' : save.colony.nest.type === 'leaf' ? 'L' + save.leaf.queen : 'old';
   const side = new Map(); if (!mv) for (const b of brood) if (b.drop) side.set(b.id, 'loose'); else if (b.at) side.set(b.id, b.at);
-  const siteFor = (id) => (!mv ? (holder.has(id) ? 'hand' : side.get(id) || (save.colony.nest.type === 'acrylic' ? 'nest' : 'old')) : holder.has(id) ? 'hand' : placed.has(id) ? 'nest' : mv.loose[id] ? 'loose' : 'old');
-  if (!carried) this.layoutBrood(brood, siteFor);
+  const siteFor = (id) => (!mv ? (holder.has(id) ? 'hand' : side.get(id) || main) : holder.has(id) ? 'hand' : placed.has(id) ? 'nest' : mv.loose[id] ? 'loose' : 'old');
+  if (!carried) this.layoutBrood(brood, siteFor, save);
   for (const b of brood) {
     let p = this.broodPos.get(b.id);
     if (carried !== holder.has(b.id)) continue;
@@ -1001,8 +1030,8 @@ Renderer.prototype.broodSpots = function broodSpots(save, carried) {
   return out;
 };
 
-Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly) {
-  for (const [b, p] of this.broodSpots(save, carriedOnly)) {
+Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly, weaver = null) {
+  for (const [b, p] of this.broodSpots(save, carriedOnly, weaver)) {
     const prog = Math.min(1, b.age / (b.dur || 1));
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
     if (b.stage === 'egg') {
@@ -1271,9 +1300,13 @@ function drawPrey(ctx, seg, meat, dead) {
 }
 
 // 巢裡存放的獵物：數量來自存糧的蛋白質，被幼蟲吃掉就會變少；最後一份依剩下的比例縮小
-function drawLarder(ctx, save) {
-  const left = save.colony.store.protein; const n = Math.min(Math.ceil(left - 1e-6), larders(save).length * HUNT.pile);
-  for (let i = 0; i < n; i++) { const p = larderSlot(save, i); meatPiece(ctx, p.x, p.y, p.rot, i === n - 1 ? 0.45 + 0.55 * Math.min(1, left - i) : 1); }
+function drawLarder(ctx, save, weaver = null) {
+  const left = save.colony.store.protein; const all = Math.ceil(left - 1e-6);
+  const pile = (list, n, part) => { n = Math.min(n, list.length * HUNT.pile); for (let i = 0; i < n; i++) { const p = larderSlot(save, i, list); meatPiece(ctx, p.x, p.y, p.rot, part && i === n - 1 ? 0.45 + 0.55 * Math.min(1, left - all + 1) : 1); } };
+  if (!save.leaf || save.colony.nest.type === 'leaf') { pile(larders(save), all, true); return; }
+  // 正在搬進葉巢：舊巢還有幾份、葉巢已經放了幾份、還有幾份在路上
+  const here = Math.min(all, save.leaf.meat); let held = 0; if (weaver) for (const h of weaver.haul.values()) if (h.s === 'back') held++;
+  pile(larders({ ...save, leaf: null }), Math.max(0, all - here - held), true); if (here) pile(leafLarders(save), here, false);
 }
 
 // 工蟻嘴上的一份獵物
@@ -1306,13 +1339,14 @@ function drawTweezers(ctx, p, next) {
 // ---------- 房間裡桌上的縮小模型 ----------
 // 用同一套函式畫單一件物品的俯視圖；只畫物品本身，影子由 room.js 依桌面的透視另外畫
 let miniParts = null;
-export function drawPiece(ctx, id, s, open = true) {
+export function drawPiece(ctx, id, s, open = true, save = null) {
   miniParts = miniParts || { sand: makeSand(), fibers: makeFibers() };
   const { sand, fibers } = miniParts;
   ctx.save();
   if (id === 'tube') { drawTubeBack(ctx, s, fibers, 0); drawTubeFront(ctx, s, fibers, true); } else if (id === 'plug') drawLoosePlug(ctx, fibers);
-  else if (id === 'out') { ctx.beginPath(); ctx.rect(O.x0 - O.wall - 0.5, O.y0 - O.wall - 0.5, O.x1 - O.x0 + 2 * O.wall + 1, O.y1 - O.y0 + 2 * O.wall + 1); ctx.clip(); drawOutworld(ctx, s, 1, sand, open, false); } else if (id === 'nest') { roundRect(ctx, N.x0, N.y0, N.x1 - N.x0, N.y1 - N.y0, 3); ctx.clip(); drawNest(ctx, s, 1, false); drawNestGloss(ctx); } else if (id === 'plaster') { roundRect(ctx, PL.x0, PL.y0, PL.x1 - PL.x0, PL.y1 - PL.y0, 4); ctx.clip(); drawPlaster(ctx, s, 1, false); } else if (id === 'link') drawLink(ctx);
-  else if (id === 'link2') drawLink2(ctx);
+  else if (id === 'out') { ctx.beginPath(); ctx.rect(O.x0 - O.wall - 0.5, O.y0 - O.wall - 0.5, O.x1 - O.x0 + 2 * O.wall + 1, O.y1 - O.y0 + 2 * O.wall + 1); ctx.clip(); const P = save && partsOf(sceneOf(save)); drawOutworld(ctx, s, 1, sand, P ? P.acrylic || P.leaf === 'e' : open, false, P && P.leaf === 's'); } else if (id === 'nest') { roundRect(ctx, N.x0, N.y0, N.x1 - N.x0, N.y1 - N.y0, 3); ctx.clip(); drawNest(ctx, s, 1, false); drawNestGloss(ctx); } else if (id === 'plaster') { roundRect(ctx, PL.x0, PL.y0, PL.x1 - PL.x0, PL.y1 - PL.y0, 4); ctx.clip(); drawPlaster(ctx, s, 1, false); } else if (id === 'link') drawLink(ctx);
+  else if (id === 'link2') drawLink2(ctx); else if (id === 'leaflink') drawLeafLink(ctx, save.leaf.side);
+  else if (id === 'leaf') { const w = sewInfo(save); drawLeafNest(ctx, save.leaf, s, 1, { share: w ? w.share : 0, mini: true }); }
   ctx.restore();
 }
 export function drawMiniDish(ctx, kind, f, food, cap) { drawDish(ctx, kind, f, food, false, 4, cap); }

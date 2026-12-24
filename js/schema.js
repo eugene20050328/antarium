@@ -6,7 +6,8 @@ import {
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
 import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
-import { LIFE, NESTS, ECON, HUNT } from './config.js';
+import { LIFE, NESTS, ECON, HUNT, LEAF } from './config.js';
+import { LEAF_BOX } from './leafnest.js';
 
 const T = WORLD.tube;
 
@@ -58,6 +59,7 @@ export function createNewSave(name, now = Date.now()) {
     move: null,                        // v3：搬家進行中的紀錄（中途關閉也能接續）
     hunt: null,                        // v4：狩獵進行中的紀錄
     annex: null,                       // v5：接上的第二座巢
+    leaf: null,                        // v6：葉巢（房間配置、縫到第幾間、蟻后住哪一間）
     tend: { carry: {} },               // v5：正在搬幼蟲或蛹的工蟻 → { b 編號, to 要搬去的房間 }
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
@@ -122,7 +124,7 @@ export function validateSave(save) {
   if (!nm.ok || nm.name !== c.name) e.push('族群名稱無效');
   if (c.species !== SPECIES.id) e.push('物種不符');
   if (!c.nest || !NESTS[c.nest.type] || typeof c.nest.id !== 'string') e.push('巢位資料無效');
-  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && q.type === 'test-tube')))
+  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && q.type !== 'leaf')))
     || new Set(c.equipment.map((q) => q.id)).size !== c.equipment.length || (c.nest && !c.equipment.some((q) => q.id === c.nest.id && q.type === c.nest.type))) e.push('設備資料無效');
 
   if (!Array.isArray(c.ants)) e.push('個體清單無效');
@@ -142,7 +144,7 @@ export function validateSave(save) {
       if (!isNum(a.x) || !isNum(a.y) || a.x < 0 || a.y < 0 || a.x > WORLD.w || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
       if (!isNum(a.a)) { e.push(`第 ${i + 1} 隻個體方向無效`); break; }
       if (a.adaptTick !== undefined && (a.caste !== 'worker' || !isCount(a.adaptTick, 1e10) || a.adaptTick < 1)) { e.push(`第 ${i + 1} 隻個體適應時間無效`); break; }
-      if (a.base !== undefined && (a.base !== 'annex' || a.caste !== 'worker' || !save.annex)) { e.push(`第 ${i + 1} 隻個體住處無效`); break; }
+      if (a.base !== undefined && (a.caste !== 'worker' || !((a.base === 'annex' && save.annex) || (a.base === 'leaf' && save.leaf && c.nest && c.nest.type !== 'leaf')))) { e.push(`第 ${i + 1} 隻個體住處無效`); break; }
     }
     if (queens !== 1) e.push(`蟻后數量應為 1，實際為 ${queens}`);
   }
@@ -155,7 +157,7 @@ export function validateSave(save) {
       if (!['egg', 'larva', 'pupa'].includes(b.stage)) { e.push('發育階段無效'); break; }
       if (b.pace !== undefined && !(isNum(b.pace) && b.pace > 0 && b.pace <= 1)) { e.push('成長速度無效'); break; }
       if (![b.age, b.dur, b.hungry].every((v) => isNum(v) && v >= 0 && v <= 1e9)) { e.push('發育時間無效'); break; }
-      if (!(b.at === undefined || (['east', 'south'].includes(b.at) && c.nest && c.nest.type === 'acrylic') || (b.at === 'annex' && save.annex)) || !(b.drop === undefined || (Array.isArray(b.drop) && isNum(b.drop[0]) && isNum(b.drop[1])))) { e.push('卵、幼蟲或蛹的位置無效'); break; }
+      if (!(b.at === undefined || (['east', 'south'].includes(b.at) && c.nest && c.nest.type === 'acrylic') || (b.at === 'annex' && save.annex) || leafRoom(save, b.at)) || !(b.drop === undefined || (Array.isArray(b.drop) && isNum(b.drop[0]) && isNum(b.drop[1])))) { e.push('卵、幼蟲或蛹的位置無效'); break; }
     }
   }
   if (!c.store || ![c.store.sugar, c.store.water, c.store.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('巢內存糧無效');
@@ -169,6 +171,7 @@ export function validateSave(save) {
   validateHunt(save, e);
   validateTend(save, e);
   validateAnnex(save, e);
+  validateLeaf(save, e);
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
@@ -194,6 +197,7 @@ export function validateSave(save) {
       }
     }
     if (!L.stats || typeof L.stats !== 'object') e.push('統計資料無效');
+    if (!Array.isArray(L.diary) || L.diary.length > 800 || !L.diary.every((q, i) => Array.isArray(q) && q.length === 8 && q.every((v) => isCount(v, 1e9)) && (!i || q[0] > L.diary[i - 1][0]))) e.push('每日紀錄無效');
   }
   if (!Array.isArray(save.events) || save.events.length > MAX_EVENTS) e.push('事件紀錄無效');
   else if (!save.events.every((ev) => ev && isNum(ev.t) && typeof ev.type === 'string' && typeof ev.text === 'string')) e.push('事件紀錄內容無效');
@@ -252,11 +256,11 @@ function validateHunt(save, e) {
 // 分房照顧：搬運的工蟻和被搬的幼蟲、蛹都要存在，同一顆只能在一隻嘴上
 function validateTend(save, e) {
   const T1 = save.tend; const c = save.colony;
-  if (!T1 || typeof T1 !== 'object' || !T1.carry || typeof T1.carry !== 'object' || !Object.values(T1.carry).every((q) => q && typeof q.b === 'string' && ['east', 'south', 'annex'].includes(q.to))) { e.push('照顧幼蟲與蛹的資料無效'); return; }
+  if (!T1 || typeof T1 !== 'object' || !T1.carry || typeof T1.carry !== 'object' || !Object.values(T1.carry).every((q) => q && typeof q.b === 'string' && (['east', 'south', 'annex'].includes(q.to) || leafRoom(save, q.to)))) { e.push('照顧幼蟲與蛹的資料無效'); return; }
   if (!Array.isArray(c.ants) || !Array.isArray(c.brood)) return;
   const held = Object.values(T1.carry).map((q) => q.b); if (!held.length) return;
   const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id)); const brood = new Set(c.brood.map((b) => b && b.id));
-  if (!c.nest || c.nest.type !== 'acrylic' || save.move || (!save.annex && Object.values(T1.carry).some((q) => q.to === 'annex'))) e.push('搬運的目的地無效');
+  if (!c.nest || (c.nest.type !== 'acrylic' && !save.leaf) || save.move || (!save.annex && Object.values(T1.carry).some((q) => q.to === 'annex'))) e.push('搬運的目的地無效');
   if (!Object.keys(T1.carry).every((id) => workers.has(id))) e.push('搬幼蟲或蛹的工蟻不存在');
   if (new Set(held).size !== held.length || !held.every((id) => brood.has(id))) e.push('正在搬運的幼蟲或蛹無效或重複');
 }
@@ -274,6 +278,26 @@ function validateAnnex(save, e) {
   if (!Array.isArray(c.ants) || !Array.isArray(c.brood)) return;
   const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id));
   if (!Object.keys(nx.scouts).every((id) => workers.has(id))) e.push('探路的工蟻不存在');
+}
+
+// 葉巢：房間都在盒子裡，縫好的才住得進去
+const leafRoom = (save, key) => /^L\d$/.test(key || '') && !!save.leaf && +key.slice(1) < save.leaf.built;
+function validateLeaf(save, e) {
+  const leaf = save.leaf; const c = save.colony;
+  if (leaf === null) { if (c.nest && c.nest.type === 'leaf') e.push('缺少葉巢資料'); return; }
+  const n = LEAF.sizes.length; const B = leaf && LEAF_BOX[leaf.side];
+  if (!leaf || typeof leaf !== 'object' || !B || typeof leaf.id !== 'string' || !isTime(leaf.boughtAt) || typeof leaf.sig !== 'string' || !(leaf.seen === null || isTime(leaf.seen))
+    || !Array.isArray(leaf.rooms) || leaf.rooms.length !== n || !leaf.rooms.every((q) => q && Array.isArray(q.c) && isNum(q.c[0]) && isNum(q.c[1]) && isNum(q.rx) && isNum(q.ry) && isNum(q.k) && q.rx > 8 && q.ry > 8 && q.c[0] - q.rx > B.x0 && q.c[0] + q.rx < B.x1 && q.c[1] - q.ry > B.y0 && q.c[1] + q.ry < B.y1)
+    || !Array.isArray(leaf.pipes) || !leaf.pipes.every((p) => p && Number.isInteger(p.a) && Number.isInteger(p.b) && p.a >= -1 && p.a < p.b && p.b < n) || !leaf.pipes.some((p) => p.a === -1 && p.b === 0)
+    || !isCount(leaf.built, n) || typeof leaf.site !== 'boolean' || typeof leaf.floor !== 'boolean' || !isNum(leaf.work) || leaf.work < 0 || !isCount(leaf.meat, 1e6)
+    || typeof leaf.go !== 'boolean' || !Array.isArray(leaf.escort) || ![leaf.queen, leaf.next].every((v) => v === null || isCount(v, n - 1))) { e.push('葉巢資料無效'); return; }
+  if (leaf.site && leaf.built >= n) e.push('葉巢已經縫滿，不應該還在施工');
+  if ([leaf.queen, leaf.next].some((v) => v !== null && v >= leaf.built)) e.push('蟻后的房間還沒縫好');
+  if (leaf.go && leaf.next === null) e.push('蟻后換房間的資料無效');
+  if (c.nest && c.nest.type === 'leaf' && (leaf.queen === null || save.annex)) e.push('葉巢的住處資料無效');
+  if (save.move) e.push('搬家與葉巢施工不能同時進行');
+  if (Array.isArray(c.equipment) && !c.equipment.some((q) => q && q.id === leaf.id && q.type === 'leaf')) e.push('葉巢不在設備清單');
+  if (Array.isArray(c.ants)) { const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id)); if (!leaf.escort.every((id) => workers.has(id))) e.push('陪同蟻后的工蟻不存在'); }
 }
 
 // ---------- 格式轉換 ----------
@@ -330,6 +354,13 @@ export const MIGRATIONS = {
     s.annex = null;
     s.tend = { carry: {} };
     s.formatVersion = 5;
+    return s;
+  },
+  // v5 → v6（0.9.7）：加入葉巢。原本的巢照住，買了葉巢才會搬。
+  5: (s) => {
+    s.leaf = null;
+    s.life.diary = [];               // 每天的數量從更新後開始記
+    s.formatVersion = 6;
     return s;
   },
 };

@@ -5,7 +5,8 @@
 //   工蟻死亡、咬下一份肉、放進巢裡都是「發生當下改一次」，重開只會接著做，不會重算。
 // ・只在遊戲開著、橫放、沒有暫停時推進。播放速度只影響這裡和畫面上的走動，不影響日常成長。
 import { HUNT, WORLD, DISH, ANT_MOTION } from './config.js';
-import { zoneAt, larderSlot, sceneOf } from './geometry.js';
+import { zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
+import { LEAF_BOX, roomRole } from './leafnest.js';
 import { wrapAngle } from './sim.js';
 import { seededRandom } from './util.js';
 import * as Life from './life.js';
@@ -23,12 +24,17 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const HUNT_STOPS = [[477, 58], [477, 26]];
 // 出入口：試管的棉塞縫隙（左牆下方）與通往壓克力巢的透明管（右牆）
 const GATES = [[O.x0, T.cy + T.r - T.plugGap / 2], [O.x1, (LINK[1] + LINK[3]) / 2]];
+// 葉巢接在下方時，多一個出入口
+let downGate = false;
+export function setPreyGates(save) { downGate = !!save && partsOf(sceneOf(save)).leaf === 's'; }
+// 牠們住的地方：試管、壓克力巢、葉巢。住在石膏巢的離出口太遠，不參與
+const isHome = (z) => z === 'nest' || z === 'old' || z === 'leaf';
 
 // 麵包蟲可以待的位置：覓食區內，不碰牆、不碰盤子，不擋出入口，也不會鑽進通道
 export function preyFree(feeders, x, y, r = P.r, lax = false) {
   const pad = r + 0.3;
   if (x < O.x0 + pad || x > O.x1 - pad || y < O.y0 + pad || y > O.y1 - pad) return false;
-  if (!lax && GATES.some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
+  if (!lax && (downGate ? [...GATES, [LEAF_BOX.s.gate[0], O.y1]] : GATES).some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
   return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > DISH.r + r + 0.2);
 }
 
@@ -48,7 +54,7 @@ export const huntQuota = (n) => clamp(Math.floor(Math.min(n, HUNT.shareTo) * HUN
 
 export class HuntDirector {
   constructor(save, sim, geom) {
-    this.save = save; this.sim = sim; this.geom = geom;
+    this.save = save; this.sim = sim; this.geom = geom; setPreyGates(save);
     // 舊存檔的獵物可能正好停在出入口旁：那一場照舊規則走完
     const lax = save.hunt.seg.some((q) => !preyFree(save.feeders, q[0], q[1]));
     this.ok = (x, y) => preyFree(save.feeders, x, y, P.r, lax);
@@ -149,7 +155,8 @@ export class HuntDirector {
   // 巢裡這個位置聞不聞得到（0～1）
   drift(a) {
     const H = this.save.hunt; const S = HUNT.scent; const front = (H.t - H.firstGrip - 2) * S.drift;
-    const r = sceneOf(this.save) === 'tube' ? T.plugStart - a.x : Math.hypot(a.x - HALL[0], a.y - (HALL[1] + HALL[3]) / 2);
+    const p = partsOf(sceneOf(this.save)); const g = p.leaf && zoneAt(this.geom, a.x, a.y) === 'leaf' && LEAF_BOX[p.leaf].gate;
+    const r = g ? Math.hypot(a.x - g[0], a.y - g[1]) : p.tube && !p.acrylic ? T.plugStart - a.x : Math.hypot(a.x - HALL[0], a.y - (HALL[1] + HALL[3]) / 2);
     return r < Math.min(front, S.reach) ? 1 - r / (S.reach * 1.15) : 0;
   }
   smells(a) { return this.puffs.some((p) => Math.hypot(a.x - p.x, a.y - p.y) < this.puffRadius(p)); }
@@ -356,7 +363,7 @@ export class HuntDirector {
       const wary = H.t < H.wary;
       const want = known || wary ? 0 : avail >= 80 ? 4 : avail >= 30 ? 3 : avail >= 12 ? 2 : 1;
       if (this.withRole('patrol').length < want && this.rnd() < d * 0.5) {
-        const pool = workers.filter((a) => !H.roles[a.id] && !trips.has(a.id) && zone(a) === 'nest');
+        const pool = workers.filter((a) => !H.roles[a.id] && !trips.has(a.id) && isHome(zone(a)));
         const a = pool[Math.floor(this.rnd() * pool.length)];
         if (a) H.roles[a.id] = { r: 'patrol', legs: 6 };
       }
@@ -367,7 +374,7 @@ export class HuntDirector {
         const at = zone(a);
         if (at !== 'outworld' && at !== 'passage') {
           // 氣味會從巢口慢慢飄進巢裡：越靠近巢口的越早聞到
-          if (this.full < quota && !q && this.puffs.length && at === 'nest' && !trips.has(a.id) && this.rnd() < d * HUNT.scent.room * this.drift(a)) call(a, this.rnd() * 0.8);
+          if (this.full < quota && !q && this.puffs.length && isHome(at) && !trips.has(a.id) && this.rnd() < d * HUNT.scent.room * this.drift(a)) call(a, this.rnd() * 0.8);
           continue;
         }
         const sees = at === 'outworld' && this.preyDist({ x: a.x + Math.cos(a.a) * a.size * 0.4, y: a.y + Math.sin(a.a) * a.size * 0.4 }) <= HUNT.detect;
@@ -386,10 +393,10 @@ export class HuntDirector {
       }
       // 被叫到的工蟻出門時，會再帶上碰到的同伴
       if (this.full < quota) for (const [id] of this.withRole('attack')) {
-        const a = sim.agents.get(id).ant; if (zone(a) !== 'nest') continue;
+        const a = sim.agents.get(id).ant; if (!isHome(zone(a))) continue;
         for (const b of workers) {
           if (this.full >= quota) break;
-          if (H.roles[b.id] || trips.has(b.id) || Math.hypot(b.x - a.x, b.y - a.y) > HUNT.relay || this.rnd() > d * 0.6 || zone(b) !== 'nest') continue;
+          if (H.roles[b.id] || trips.has(b.id) || Math.hypot(b.x - a.x, b.y - a.y) > HUNT.relay || this.rnd() > d * 0.6 || !isHome(zone(b))) continue;
           call(b, 0.3 + this.rnd());
         }
       }
@@ -419,11 +426,11 @@ export class HuntDirector {
         const last = this.trail[this.trail.length - 1];
         if (!last || last.id !== id || Math.hypot(last.x - a.x, last.y - a.y) > 2.6) this.trail.push({ id, x: a.x, y: a.y, t: H.t });
         const B = geom.broodPile; const goal = [(B.x0 + B.x1) / 2 + 8, (B.y0 + B.y1) / 2 - 3];
-        const stops = sceneOf(save) === 'tube' ? [goal] : [goal, ...HUNT_STOPS]; const to = stops[Math.min(q.leg || 0, stops.length - 1)];
+        const stops = [goal, ...this.stops()]; const to = stops[Math.min(q.leg || 0, stops.length - 1)];
         sim.setTask(id, ...to, `hunt:recruit:${q.leg || 0}`);
-        if (zone(a) === 'nest') for (const b of workers) {
+        if (isHome(zone(a))) for (const b of workers) {
           if (this.full >= quota) break;
-          if (b.id === id || H.roles[b.id] || trips.has(b.id) || Math.hypot(b.x - a.x, b.y - a.y) > HUNT.callRange || this.rnd() > d * 2 || zone(b) !== 'nest') continue;
+          if (b.id === id || H.roles[b.id] || trips.has(b.id) || Math.hypot(b.x - a.x, b.y - a.y) > HUNT.callRange || this.rnd() > d * 2 || !isHome(zone(b))) continue;
           if (call(b, 0.3 + this.rnd() * 1.5)) q.got++;
         }
         // 叫夠了就帶頭回去；還不夠就再到別間房找
@@ -432,7 +439,7 @@ export class HuntDirector {
       } else if (q.r === 'attack') this.attack(id, q, ag, d);
       else if (q.r === 'retreat') {
         sim.setTask(id, ...geom.home, 'hunt:retreat');
-        if (zone(a) === 'nest') {
+        if (isHome(zone(a))) {
           this.free(id);
           if (!this.withRole('attack', 'grip', 'recruit', 'recoil', 'guard', 'retreat').length && H.t >= H.wary) {
             H.wary = H.t + HUNT.wary; H.tries = 0; H.lastCall = -99;
@@ -478,6 +485,13 @@ export class HuntDirector {
     }
   }
 
+  // 蟻后的房間叫不夠人時，再去哪幾間找：葉巢是離入口近的兩間
+  stops() {
+    const p = partsOf(sceneOf(this.save)); const leaf = this.save.leaf;
+    if (leaf && leaf.queen !== null) return leaf.rooms.slice(0, leaf.built).map((q, i) => [i, q]).filter(([i]) => roomRole(leaf, i) !== 'queen').slice(0, 2).map(([, q]) => [q.c[0], q.c[1]]);
+    return p.acrylic ? HUNT_STOPS : [];
+  }
+
   // 整個身體都在覓食區裡：不站進試管口、棉塞縫隙或透明管
   inside(x, y, pad = 0) { return x > O.x0 + pad && x < O.x1 - pad && y > O.y0 + pad && y < O.y1 - pad; }
 
@@ -487,7 +501,7 @@ export class HuntDirector {
     const base = Math.floor(save.colony.store.protein + 1e-6);
     const others = this.withRole('carry').filter(([k, o]) => k !== id && o.slot !== undefined).map(([, o]) => o.slot);
     const place = larderSlot(save, q.slot === undefined ? base : q.slot);
-    const here = ['nest', 'annex'].includes(zoneAt(geom, a.x, a.y)); const far = Math.hypot(a.x - place.at[0], a.y - place.at[1]);
+    const at = zoneAt(geom, a.x, a.y); const here = isHome(at) || at === 'annex'; const far = Math.hypot(a.x - place.at[0], a.y - place.at[1]);
     if (q.slot === undefined) {
       if (!(here && far < 20)) { if ((!ag.task || ag.task.key !== `hunt:carry:${place.id}`) && this.budget-- <= 0) return; sim.setTask(id, ...place.at, `hunt:carry:${place.id}`); return; }
       let k = base + others.length; while (others.includes(k)) k++;      // 已放好的份數，加上正要放的

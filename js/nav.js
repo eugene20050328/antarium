@@ -1,64 +1,60 @@
 // 導航：把可走區域轉成格網，算出每格到最近牆面的距離（淨空），再用 A* 找路。
 // 淨空以歐氏距離計算（Felzenszwalb 距離轉換），格子大小 0.25 mm。
-import { geomBounds, pointInPoly, regionAt } from './geometry.js';
+import { geomBounds, regionAt } from './geometry.js';
 
 const INF = 1e20;
 const hyp = (a, b) => Math.sqrt(a * a + b * b);
-
-// 一維平方距離轉換
-function edt1d(f, n, d, v, z) {
-  let k = 0;
-  v[0] = 0; z[0] = -INF; z[1] = INF;
-  for (let q = 1; q < n; q++) {
-    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
-    while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
-    k++; v[k] = q; z[k] = s; z[k + 1] = INF;
-  }
-  k = 0;
-  for (let q = 0; q < n; q++) {
-    while (z[k + 1] < q) k++;
-    d[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
-  }
-}
 
 export class NavField {
   constructor(geom, cell = 0.25) {
     this.geom = geom;
     this.cell = cell;
     const b = geomBounds(geom, cell * 4);
-    this.x0 = b.x0; this.y0 = b.y0;
-    this.w = Math.ceil((b.x1 - b.x0) / cell);
-    this.h = Math.ceil((b.y1 - b.y0) / cell);
+    // 格網對齊固定的格點：換場景（多縫一間）時，同一個位置算出來的淨空完全相同
+    this.x0 = Math.floor(b.x0 / cell) * cell; this.y0 = Math.floor(b.y0 / cell) * cell;
+    this.w = Math.ceil((b.x1 - this.x0) / cell);
+    this.h = Math.ceil((b.y1 - this.y0) / cell);
     const { w, h } = this;
     const walk = new Uint8Array(w * h);
-    const f = new Float64Array(w * h);
-    // 逐區域在自己的外框內標記，場景再大也不會變慢
+    // 逐列求出每個區域的左右邊界，一次填一段（結果和逐格判斷 pointInPoly 相同，但快很多）
+    const cross = [];
     for (const r of geom.regions) {
-      const xs = r.poly.map((p) => p[0]); const ys = r.poly.map((p) => p[1]);
-      const i0 = Math.max(0, Math.floor((Math.min(...xs) - this.x0) / cell) - 1); const i1 = Math.min(w - 1, Math.ceil((Math.max(...xs) - this.x0) / cell) + 1);
-      const j0 = Math.max(0, Math.floor((Math.min(...ys) - this.y0) / cell) - 1); const j1 = Math.min(h - 1, Math.ceil((Math.max(...ys) - this.y0) / cell) + 1);
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const k = j * w + i;
-        if (!walk[k] && pointInPoly(this.x0 + (i + 0.5) * cell, this.y0 + (j + 0.5) * cell, r.poly)) { walk[k] = 1; f[k] = INF; }
+      const P = r.poly; let lo = Infinity; let hi = -Infinity; for (const q of P) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); }
+      const j0 = Math.max(0, Math.floor((lo - this.y0) / cell) - 1); const j1 = Math.min(h - 1, Math.ceil((hi - this.y0) / cell) + 1);
+      for (let j = j0; j <= j1; j++) {
+        const y = this.y0 + (j + 0.5) * cell; cross.length = 0;
+        for (let a = 0, b = P.length - 1; a < P.length; b = a++) { const yi = P[a][1]; const yj = P[b][1]; if ((yi > y) !== (yj > y)) cross.push(((P[b][0] - P[a][0]) * (y - yi)) / (yj - yi) + P[a][0]); }
+        cross.sort((a, b) => a - b);
+        for (let k = 0; k + 1 < cross.length; k += 2) {
+          // 格心在 [左, 右) 之間的格子
+          let i = Math.max(0, Math.ceil((cross[k] - this.x0) / cell - 0.5)); while (i > 0 && this.x0 + (i - 0.5) * cell >= cross[k]) i--; while (this.x0 + (i + 0.5) * cell < cross[k]) i++;
+          for (; i < w && this.x0 + (i + 0.5) * cell < cross[k + 1]; i++) walk[j * w + i] = 1;
+        }
       }
     }
-    // 二維距離轉換：先做每一行，再做每一列
-    const n = Math.max(w, h);
-    const tmpF = new Float64Array(n); const tmpD = new Float64Array(n);
-    const v = new Int32Array(n); const z = new Float64Array(n + 1);
-    for (let i = 0; i < w; i++) {
-      for (let j = 0; j < h; j++) tmpF[j] = f[j * w + i];
-      edt1d(tmpF, h, tmpD, v, z);
-      for (let j = 0; j < h; j++) f[j * w + i] = tmpD[j];
-    }
-    for (let j = 0; j < h; j++) {
-      for (let i = 0; i < w; i++) tmpF[i] = f[j * w + i];
-      edt1d(tmpF, w, tmpD, v, z);
-      for (let i = 0; i < w; i++) f[j * w + i] = tmpD[i];
-    }
-    // 淨空 = 到最近「不可走格中心」的距離 − 一整格（下限估計：牆面可能落在格子內任何位置）
+    // 二維距離轉換。先算每一格往上、往下最近的牆有幾格遠
+    const g = new Uint16Array(w * h);
+    for (let k = w; k < w * h; k++) if (walk[k]) g[k] = g[k - w] + 1;
+    for (let k = w * (h - 1) - 1; k >= 0; k--) if (walk[k]) { const v = g[k + w] + 1; if (v < g[k]) g[k] = v; }
+    // 再逐列合併：每一段連續可走的格子，只會受到這一段和兩端的牆影響
     this.clear = new Float32Array(w * h);
-    for (let k = 0; k < w * h; k++) this.clear[k] = walk[k] ? Math.max(0, Math.sqrt(f[k]) * cell - cell) : 0;
+    const v = new Int32Array(w + 2); const z = new Float64Array(w + 3);
+    for (let j = 0; j < h; j++) {
+      const row = j * w;
+      for (let i = 0; i < w; i++) {
+        if (!walk[row + i]) continue;
+        const a = i - 1; while (i < w && walk[row + i]) i++;       // 可走的是 a+1 … i-1，a 和 i 是牆
+        let k = 0; v[0] = a; z[0] = -INF; z[1] = INF;
+        for (let q = a + 1; q <= i; q++) {
+          const fq = q === i ? 0 : g[row + q] * g[row + q]; let s;
+          for (;;) { const u = v[k]; const fu = u === a ? 0 : g[row + u] * g[row + u]; s = ((fq + q * q) - (fu + u * u)) / (2 * q - 2 * u); if (s > z[k]) break; k--; }
+          k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+        }
+        k = 0;
+        // 淨空 = 到最近「不可走格中心」的距離 − 一整格（下限估計：牆面可能落在格子內任何位置）
+        for (let q = a + 1; q < i; q++) { while (z[k + 1] < q) k++; const u = v[k]; const fu = u === a ? 0 : g[row + u] * g[row + u]; this.clear[row + q] = Math.max(0, Math.sqrt((q - u) * (q - u) + fu) * cell - cell); }
+      }
+    }
     this.walk = walk;
     this.obstacles = [];
   }
@@ -302,7 +298,7 @@ export function portalPath(field, geom, sx, sy, tx, ty, need, lane = 0, avoid = 
   const nodes = [];
   P.forEach((q, i) => {
     const off = lane * Math.max(0, q.half - need - 0.6);
-    const sh = ([x, y]) => (q.axis === 'h' ? [x, y + off] : [x + off, y]);
+    const sh = ([x, y]) => (q.axis === 'n' ? [x + q.nx * off, y + q.ny * off] : q.axis === 'h' ? [x, y + off] : [x + off, y]);   // n：斜的通道，往法線方向偏
     nodes.push({ q: i, room: q.a, at: sh(q.pa) }, { q: i, room: q.b, at: sh(q.pb) });
   });
   const dist = (a, b) => hyp(a[0] - b[0], a[1] - b[1]);
