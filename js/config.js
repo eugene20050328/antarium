@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.8.6';
+export const APP_VERSION = '0.8.7';
 export const FORMAT_VERSION = 5;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';

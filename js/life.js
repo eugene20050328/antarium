@@ -100,6 +100,9 @@ export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.col
 // 目前的成長速度：PACE 裡符合的最後一列
 export const paceOf = (workers) => PACE.reduce((a, q) => (workers >= q.from ? q : a));
 
+// 快住滿：八成五以上才提醒，不透露產卵從什麼時候開始變少
+export const crowded = (save) => counts(save).workers >= nestCapacity(save) * 0.85;
+
 export function spaceFactor(c, cap) {
   return Math.max(0, Math.min(1, (cap - c.workers - 0.5 * c.brood) / (cap * 0.5)));
 }
@@ -189,9 +192,9 @@ function step(save, k) {
       const fed = L.hunger.sugar > 3600 ? 0 : L.hunger.sugar > 0 ? 0.3 : 1;
       const sf = spaceFactor(c, nestCapacity(save));
       const mark = nestType(save) === 'test-tube' ? 'space' : annexOpen(save) ? 'space-duo' : 'space-' + nestType(save);
-      if (sf < 1 && !L.milestones[mark]) {
+      if (!L.milestones[mark] && crowded(save)) {
         L.milestones[mark] = t;
-        event(save, 'space', `${nestName(save)}空間快滿了，蟻后產卵變慢${mark === 'space' ? '（可以搬進較大的巢）' : mark === 'space-acrylic' ? '（可以再接一座石膏巢）' : ''}`, t, away);
+        event(save, 'space', `${nestName(save)}快住滿了${mark === 'space' ? '，可以搬進較大的巢' : mark === 'space-acrylic' ? '，可以再接一座石膏巢' : ''}`, t, away);
       }
       L.layAcc = round3(L.layAcc + LIFE.layPerHour * paceOf(c.workers).rate * fed * sf * dt / 3600);
       while (L.layAcc >= 1) { L.layAcc = round3(L.layAcc - 1); layEgg(save, t, away); }
@@ -215,7 +218,7 @@ function step(save, k) {
           // 有獵物的蛋白質可吃時長得快一點
           const meat = LIFE.eat.larva.protein * dt / 3600 * eatF;
           if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; } else if (store.protein > 0) store.protein = 0;   // 剩下的渣不夠一口
-          if (hadMeat && store.protein <= 0) { hadMeat = false; event(save, 'protein', '蛋白質吃完了，幼蟲會長得比較慢', t, away); }
+          if (hadMeat && store.protein <= 0) { hadMeat = false; event(save, 'protein', '蛋白質吃完了，該補充獵物了', t, away); }
         } else {
           b.hungry += dt;
           if (b.hungry > LIFE.larvaStarveDie && rand(seed, 'larva-die', b.id, k) < LIFE.dieChancePerHour * riskF * dt / 3600) {
@@ -693,8 +696,8 @@ export function needs(save) {
   if (L.hunger.water > 0) out.push({ key: 'thirsty', level: 'bad', text: '巢內沒有水了', where: 'feed' });
   // 蛋白質：工蟻多到能自己狩獵之後才提醒，正在狩獵時不提醒
   const meat = proteinInfo(save);
-  if (!save.hunt && c.larvae && c.workers >= HUNT.remindFrom && meat.hours < 1) out.push({ key: 'protein', level: 'warn', text: meat.left > 0 ? '蛋白質快吃完了' : '蛋白質吃完了，幼蟲長得慢', where: 'feed' });
-  if (spaceFactor(c, nestCapacity(save)) < 1) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}空間快滿了`, where: 'shop' });
+  if (!save.hunt && c.larvae && c.workers >= HUNT.remindFrom && meat.hours < 1) out.push({ key: 'protein', level: 'warn', text: meat.left > 0 ? '蛋白質快吃完了' : '蛋白質吃完了', where: 'feed' });
+  if (crowded(save)) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}快住滿了`, where: save.annex ? 'colony' : 'shop' });   // 沒有更大的巢可買時，不要帶去商店
   if (save.colony.nest.type === 'test-tube' && !moveBlocks(save).length) out.push({ key: 'move', level: 'good', text: '可以搬家了', where: 'shop' });
   return out;
 }

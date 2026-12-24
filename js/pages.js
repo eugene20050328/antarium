@@ -25,7 +25,7 @@ export function makePages(state, act) {
     const full = P.meat.reduce((p, q) => p + q, 0); const block = Life.preyBlock(s);
     const row = (ic, name, num, share, kind, note, button) => h('div', { class: 'feed-row' }, icon(ic, 42), h('div', { class: 'feed-mid' }, h('div', { class: 'feed-name' }, h('b', {}, name), h('span', { id: `num-${kind}` }, num)), bar(kind, share), note), button);
     const meatNote = s.hunt ? h('small', { id: 'proteinLine' }, huntStatus(s).text.split('\n')[0])
-      : h('small', { id: 'proteinLine', class: c.larvae && M.hours < 1 ? 'warn-text' : '' }, !c.larvae ? '現在沒有幼蟲，不會消耗' : M.left > 0 ? `還能撐 ${lasting(M.hours)}` : '吃完了，幼蟲長得慢');
+      : h('small', { id: 'proteinLine', class: c.larvae && M.hours < 1 ? 'warn-text' : '' }, !c.larvae ? '現在沒有幼蟲，不會消耗' : M.left > 0 ? `還能撐 ${lasting(M.hours)}` : '吃完了，該補充了');
     const body = h('div', { class: 'feed' },
       row('worm', '蛋白質', `${pcs} 份`, M.left / HUNT.barFull, 'pro', meatNote,
         btn('pro', { id: 'btnPrey', disabled: state.readOnly || !!block, title: block || null, onclick: () => act.startPlacing('prey') }, `放${P.name}`, ...price(P.price))));
@@ -48,24 +48,25 @@ export function makePages(state, act) {
 
   // ---------- 族群 ----------
   const EVENT_ICON = { egg: 'egg', larva: 'larva', pupa: 'pupa', worker: 'ant', milestone: 'ant', buy: 'ant', adapted: 'ant', death: 'cross', hunt: 'hunt', protein: 'worm', space: 'home', move: 'home', annex: 'home', delivery: 'honey', vacation: 'moon' };
+  // 舊版寫進存檔的紀錄也不顯示放慢的說明
+  const plain = (text) => text.replace(/，(蟻后產卵變慢|幼蟲會長得比較慢)/, '');
   const news = (n) => state.save.events.filter((e) => EVENT_ICON[e.type]).slice(-n).reverse();
   function colony() {
-    const s = state.save; const c = countAnts(s); const L = s.life; const cap = Life.nestCapacity(s); const wf = Life.workforce(s); const next = Life.nextWorker(s); const pace = Life.paceOf(c.workers);
+    const s = state.save; const c = countAnts(s); const L = s.life; const cap = Life.nestCapacity(s); const wf = Life.workforce(s); const next = Life.nextWorker(s);
     const stage = (ic, n, name, big) => h('div', { class: 'stage' + (big ? ' big' : '') }, h('div', { class: 'ring' }, icon(ic, 40)), h('b', { id: `n-${ic}` }, String(n)), name);
     const go = () => h('span', { class: 'go' }, '›');
     const line = h('div', { class: 'stages' }, stage('queen', c.queens, '蟻后'), go(), stage('egg', c.eggs, '卵'), go(), stage('larva', c.larvae, '幼蟲'), go(), stage('pupa', c.pupae, '蛹'), go(), stage('ant', c.workers, '工蟻', true));
     const nextBox = h('div', { class: 'box' }, '下一隻新工蟻',
       h('div', { class: 'num', id: 'nextWorker' }, L.vacation ? '休假中' : !next ? '等蟻后產卵' : next.left < 60 ? '快出來了' : `約 ${lasting(next.left / 3600)}`),
-      next && !L.vacation ? bar('ok', next.share) : null,
-      pace.rate < 1 && !L.vacation ? h('small', { id: 'paceNote' }, `滿 ${pace.from} 隻，成長慢下來了`) : null);
-    const room = h('div', { class: 'box' }, '巢裡的空位', h('div', { class: 'num' }, `${c.workers}／${cap}`), bar(c.workers / cap > 0.85 ? 'pro' : 'sug', c.workers / cap),
+      next && !L.vacation ? bar('ok', next.share) : null);
+    const room = h('div', { class: 'box' }, '巢裡的空位', h('div', { class: 'num' }, `${c.workers}／${cap}`), bar(Life.crowded(s) ? 'pro' : 'sug', c.workers / cap),
       s.move ? moveNote(s) : s.annex ? annexNote(s) : wf.adapting ? h('small', {}, `${wf.adapting} 隻正在適應`) : null);
     const list = news(3);
-    const box = h('button', { type: 'button', class: 'box news', id: 'goLog', onclick: () => act.showPanel('log') }, '最近發生的事', ...(list.length ? list.map((e) => h('div', { class: 'news-line' }, icon(EVENT_ICON[e.type], 15), h('span', {}, e.text))) : [h('small', {}, '還沒有')]));
+    // 不用 button 當容器：Safari 的 button 不會限制裡面文字的寬度，長句會超出去
+    const box = h('div', { class: 'box news', id: 'goLog', role: 'button', tabindex: '0', onclick: () => act.showPanel('log') }, '最近發生的事', ...(list.length ? list.map((e) => h('div', { class: 'news-line' }, icon(EVENT_ICON[e.type], 15), h('span', {}, plain(e.text)))) : [h('small', {}, '還沒有')]));
     return { title: s.colony.name, kind: 'sheet', edit: state.readOnly ? null : act.renameColony, body: h('div', {}, line, h('div', { class: 'boxes' }, nextBox, room, box)), help: [
       `${SPECIES.name}（${SPECIES.sci}）。卵孵化成幼蟲，幼蟲結繭變成蛹，再羽化成工蟻。`,
-      '工蟻滿 100 隻，成長慢一半；滿 1000 隻，再慢一半。',
-      '巢住滿一半之後，蟻后會越來越少產卵。擴建就會恢復。',
+      '巢越寬敞，族群越有發展的空間。快住滿時可以到商店看看。',
     ] };
   }
   function moveNote(s) {
@@ -78,7 +79,7 @@ export function makePages(state, act) {
   }
   function log() {
     const ul = h('ul', { class: 'list events' });
-    for (const ev of state.save.events.slice(-60).reverse()) ul.append(h('li', {}, h('time', {}, fmtDateTime(ev.t)), ev.text, ev.offline ? h('span', { class: 'muted small' }, '（離線期間）') : null));
+    for (const ev of state.save.events.slice(-60).reverse()) ul.append(h('li', {}, h('time', {}, fmtDateTime(ev.t)), plain(ev.text), ev.offline ? h('span', { class: 'muted small' }, '（離線期間）') : null));
     return { title: '全部紀錄', kind: 'sheet', back: 'colony', body: ul };
   }
 
@@ -159,7 +160,7 @@ export function makePages(state, act) {
     if (s) {
       const L = s.life; const c = countAnts(s); const wf = Life.workforce(s); const use = Life.hourlyUse(s); const cap = Life.storeCap(s); const E = s.economy; const R = L.stats.hunts;
       wrap.append(h('h3', {}, '族群'), kv([['編號', s.colonyId], ['巢', NESTS[s.colony.nest.type].name + (s.annex ? `＋${NESTS[s.annex.type].name}` : '')], ['工蟻', `${c.workers}（已適應 ${wf.adapted}・適應中 ${wf.adapting}）`], ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
-        ['成長速度', `${Life.paceOf(c.workers).rate} 倍`], ['累計', `產卵 ${L.stats.laid}・羽化 ${L.stats.eclosed}・死亡 ${L.stats.diedWorkers + L.stats.diedBrood}`], ['建立時間', fmtDateTime(s.createdAt)], ['最後結算', fmtDateTime(s.lastSettledAt)], ['上次儲存', fmtDateTime(s.savedAt)], ['存檔序號', String(s.revision)]]));
+        ['累計', `產卵 ${L.stats.laid}・羽化 ${L.stats.eclosed}・死亡 ${L.stats.diedWorkers + L.stats.diedBrood}`], ['建立時間', fmtDateTime(s.createdAt)], ['最後結算', fmtDateTime(s.lastSettledAt)], ['上次儲存', fmtDateTime(s.savedAt)], ['存檔序號', String(s.revision)]]));
       wrap.append(h('h3', {}, '食物'), kv([['巢內糖／水', `${s.colony.store.sugar.toFixed(1)}／${s.colony.store.water.toFixed(1)}，上限 ${cap}`], ['每小時消耗', `糖 ${use.sugar.toFixed(1)}・水 ${use.water.toFixed(1)} 滴`], ['獵物放在', larderText(s) || '—'], ['外出覓食', `${L.trips.length} 隻`],
         ['累計搬回', `糖 ${L.stats.delivered.sugar.toFixed(0)}・水 ${L.stats.delivered.water.toFixed(0)} 滴`], ['狩獵', `成功 ${R.won}・搬回 ${R.meat} 份・損失 ${R.lost} 隻`]]));
       wrap.append(h('h3', {}, '收支'), kv([['收入', `搬食物 ${E.earned.delivery}・產卵 ${E.earned.egg}・獵物 ${E.earned.meat}${E.earned.backpay ? `・補發 ${E.earned.backpay}` : ''}`], ['支出', `糖水 ${E.spent.sugar}・飲水 ${E.spent.water}・工蟻 ${E.spent.worker}・獵物 ${E.spent.prey}・巢 ${E.spent.nest}`]]));

@@ -1117,6 +1117,14 @@ async function run() {
     expect([5, 99, 100, 121, 999, 1000, 5000].map((n) => Life.paceOf(n).rate).join() === '1,1,0.5,0.5,0.5,0.25,0.25', '門檻不對');
     expect(PACE.length === 3 && PACE.every((q, i) => !i || (q.from > PACE[i - 1].from && q.rate < PACE[i - 1].rate)), '表的順序不對');
   });
+  await t('快住滿：八成五以上才提醒，紀錄和提醒都不寫產卵放慢', () => {
+    const cap = NESTS.acrylic.capacity; const mk = (n) => { const s = rich(20); s.colony.nest = { type: 'acrylic', id: 'acrylic-1' }; for (let i = Life.counts(s).workers; i < n; i++) s.colony.ants.push({ ...s.colony.ants[1], id: `ant-more${i}` }); return s; };
+    const chip = (s) => Life.needs(s).filter((n) => n.key === 'space').map((n) => n.text + '→' + n.where).join(); const a = mk(Math.floor(cap * 0.6)); const b = mk(Math.ceil(cap * 0.9)); const n0 = a.events.length;
+    expect(!Life.crowded(a) && chip(a) === '', `六成就提醒：${chip(a)}`); expect(Life.crowded(b) && chip(b).endsWith('快住滿了→shop'), `九成：${chip(b)}`);
+    for (const s of [a, b]) for (let k = 1; k <= 6; k++) { s.colony.store = { sugar: 100, water: 100, protein: 0 }; Life.settle(s, T0 + k * 60000); }
+    expect(!a.events.slice(n0).some((e) => e.type === 'space') && b.events.filter((e) => e.type === 'space').length === 1, '紀錄的次數不對');
+    const all = JSON.stringify([Life.needs(a), Life.needs(b), a.events, b.events]); expect(!/變慢|慢下來|越來越少|比較慢/.test(all), all.slice(0, 300));
+  });
   await t('成長速度：已經在巢裡的卵、幼蟲、蛹照原本的時間；滿 100 隻後產的卵從頭到尾都慢一半', () => {
     // 同一批卵，只差在產下時是 99 隻還是 100 隻
     const run = (workers) => {

@@ -110,7 +110,7 @@ function runLife() {
     // 有重要事件（羽化、死亡、第一次搬回）就立刻存檔
     const fresh = save.events.slice(before.events);
     if (fresh.some((e) => e.type !== 'update')) saveNow('life-event');
-    if (fresh.some((e) => e.type === 'protein')) toast('蛋白質吃完了，幼蟲會長得比較慢', 4000);
+    if (fresh.some((e) => e.type === 'protein')) toast('蛋白質吃完了，該補充獵物了', 4000);
   }
   syncTasks();
   updateHud();
@@ -1065,14 +1065,15 @@ function meter(sel, share, low, label) {
 function updateHud() {
   if (!state.save) return;
   const c = countAnts(state.save);
-  const L = state.save.life; const P = Life.proteinInfo(state.save); const st = state.save.colony.store; const cap = Life.storeCap(state.save); const wf = Life.workforce(state.save);
+  const L = state.save.life; const P = Life.proteinInfo(state.save); const wf = Life.workforce(state.save);
   $('#hudName').textContent = state.save.colony.name;
   $('#hudCoins').textContent = String(state.save.economy.coins);
   $('#hudCounts').textContent = `${c.workers} 隻`;
   $('#hudDoing').textContent = L.vacation ? '休假中' : state.save.move ? '搬家中' : state.save.hunt ? '狩獵中' : wf.adapting ? `${wf.adapting} 隻適應中` : '';
-  // 三條量表：巢裡的糖、水、蛋白質。沒有了就變紅閃爍
-  meter('#mSugar', st.sugar / cap, L.hunger.sugar > 0, `糖 ${Math.floor(st.sugar)}`);
-  meter('#mWater', st.water / cap, L.hunger.water > 0, `水 ${Math.floor(st.water)}`);
+  // 三條量表和「餵食」那一頁完全相同：糖水盤、飲水盤、蛋白質。見底了就變紅閃爍
+  const F = state.save.food; const dish = Life.dishCap(state.save);
+  meter('#mSugar', F.sugarWater / dish, F.sugarWater <= 0 || L.hunger.sugar > 0, `糖水 ${Math.floor(F.sugarWater)}／${dish}`);
+  meter('#mWater', F.water / dish, F.water <= 0 || L.hunger.water > 0, `飲水 ${Math.floor(F.water)}／${dish}`);
   meter('#mProtein', P.left / HUNT.barFull, c.larvae > 0 && c.workers >= HUNT.remindFrom && P.hours < 1, `蛋白質 ${Math.ceil(P.left - 1e-6)}`);
   updateNeedsChip();
   updateRoom();

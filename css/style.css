@@ -225,7 +225,7 @@ body.panel-open .banners {
 .panel-head .close { margin-left: auto; }
 .coins.big:not([hidden]) + .close { margin-left: 0; }
 .panel-body {
-  overflow-y: auto;
+  overflow-x: hidden; overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   padding: 4px 20px 18px;
@@ -258,10 +258,11 @@ body.panel-open .banners {
 .box { flex: 1 1 0; min-width: 0; background: var(--soft); border: 0; border-radius: 16px; padding: 10px 13px; font-weight: 700; font-size: 13.5px; text-align: left; }
 .box .num { font-size: 20px; font-weight: 900; line-height: 1.3; }
 .box .bar { background: #ead9b2; margin-top: 4px; }
-.box.news { flex-grow: 1.25; display: flex; flex-direction: column; justify-content: flex-start; }
+.box.news { flex-grow: 1.25; cursor: pointer; }
 .box.wide { margin-bottom: 12px; }
-.news-line { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; margin-top: 4px; }
-.news-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.news-line { display: flex; align-items: flex-start; gap: 6px; font-weight: 600; font-size: 12.5px; line-height: 1.35; margin-top: 5px; }
+.news-line .i { margin-top: 1px; }
+.news-line span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; } /* 太長就換行，不超出格子 */
 
 /* 商店 */
 .cards { display: flex; gap: 11px; margin-top: 4px; }

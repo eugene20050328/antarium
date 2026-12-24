@@ -788,7 +788,7 @@ def day10(browser, origin, base, last):
         record('P75', '從房間買巢', False, '自動進桌子', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P76 從上一版更新、離線重開
     if not last or not pathlib.Path(last, 'index.html').exists():
-        record('P76', '從 0.7.6 更新', '未測', '同一窩', '未提供 0.7.6（設定 ANTARIUM_LAST_BUILD）', '—'); return
+        record('P76', '從 0.8.6 更新', '未測', '同一窩', '未提供 0.8.6（設定 ANTARIUM_LAST_BUILD）', '—'); return
     try:
         cur = BUILDS / 'cur10'
         if cur.exists(): shutil.rmtree(cur)
@@ -803,9 +803,9 @@ def day10(browser, origin, base, last):
         pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); keys = pg.evaluate("caches.keys()")
         ctx.set_offline(True); pg.close(); pg = ctx.new_page(); attach(pg, 'p76-offline'); pg.goto(url); wait_room(pg); time.sleep(1.2); c = pg.evaluate(q); r2 = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_offline.png')); ctx.set_offline(False); ctx.close()
         mine = [k for k in keys if '/p76/' in k]
-        record('P76', f'0.7.6 更新到 {cur_v}：同一窩、同樣的螞蟻；更新後先看到房間；斷網重開 3D 房間也在', a['id'] == b['id'] == c['id'] and a['ids'] == b['ids'] == c['ids'] and a['v'] == b['v'] == 5 and b['coins'] >= a['coins'] and r1['view'] == 'room' and r2['view'] == 'room' and r2['img'] > 9000 and len(mine) == 1, '存檔格式不變；舊快取清掉', f"{b['name']}，v{a['v']} → v{b['v']}；更新後 {r1['view']}；離線重開 {r2['view']}、模型 {r2['img'] // 3} 個三角形；快取 {len(mine)} 份", '0.7.6 建立族群 → 更新 → 斷網重開')
+        record('P76', f'0.8.6 更新到 {cur_v}：同一窩、同樣的螞蟻；更新後先看到房間；斷網重開 3D 房間也在', a['id'] == b['id'] == c['id'] and a['ids'] == b['ids'] == c['ids'] and a['v'] == b['v'] == 5 and b['coins'] >= a['coins'] and r1['view'] == 'room' and r2['view'] == 'room' and r2['img'] > 9000 and len(mine) == 1, '存檔格式不變；舊快取清掉', f"{b['name']}，v{a['v']} → v{b['v']}；更新後 {r1['view']}；離線重開 {r2['view']}、模型 {r2['img'] // 3} 個三角形；快取 {len(mine)} 份", '0.7.6 建立族群 → 更新 → 斷網重開')
     except Exception as e:
-        record('P76', '從 0.7.6 更新', False, '同一窩', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
+        record('P76', '從 0.8.6 更新', False, '同一窩', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
 
 
 # ---------- 0.8：遊戲介面、可以轉的 3D 房間、成長分關 ----------
@@ -855,23 +855,44 @@ def day11(browser, origin, base):
             pg.click('#panelClose')
         pg.set_viewport_size({'width': 736, 'height': 414}); time.sleep(.3); go(pg, 'shop'); plain = pg.query_selector('#helpBox') is None; pg.click('#panelHelp'); help1 = pg.text_content('#helpBox'); pg.click('#panelHelp'); help2 = pg.query_selector('#helpBox') is None
         pg.mouse.click(12, 400); time.sleep(.2); closed = pg.is_hidden('#panel'); go(pg, 'status'); pg.click('#panelBack'); up = pg.text_content('#panelTitle'); pg.click('#panelClose'); pg.click('#colonyChip'); pg.click('#goLog'); logt = pg.text_content('#panelTitle'); pg.click('#panelBack'); back = pg.text_content('#panelTitle'); pg.click('#panelClose')
+        long_js = """(() => { const s = window.__antarium.state.save; const t = Date.now(); for (const text of ['狩獵結束：搬回 12 份食物，損失 1 隻工蟻', '搬家完成，全群住進透明壓克力巢：蟻后 1、工蟻 120、卵 34、幼蟲 56、蛹 12', '透明壓克力巢空間快滿了，蟻后產卵變慢（可以再接一座石膏巢）']) s.events.push({ t, type: 'hunt', text, offline: false }); })()"""
+        pg.evaluate(long_js); wide = []
+        for w2, h2 in ((568, 320), (667, 375), (736, 414), (844, 390)):
+            pg.set_viewport_size({'width': w2, 'height': h2}); time.sleep(.3); go(pg, 'colony')
+            wide += [f'{w2}：{x}' for x in pg.evaluate("""(() => { const out = []; const B = document.querySelector('#panelBody'); if (B.scrollWidth > B.clientWidth + 1) out.push('整頁變寬');
+              for (const el of document.querySelectorAll('#panelBody .box, #panelBody .news-line, #panelBody .news-line span')) { const q = el.parentElement.getBoundingClientRect(); const r = el.getBoundingClientRect(); if (r.right > q.right + 1 || r.bottom > q.bottom + 1 || el.scrollWidth > el.clientWidth + 1 && el.clientWidth) out.push(el.className || el.textContent.slice(0, 12)); }
+              if (document.querySelector('#goLog').tagName === 'BUTTON') out.push('又用了 button'); return out; })()""")]
+            pg.click('#panelClose')
+        good = good and not wide; rows += wide; pg.set_viewport_size({'width': 736, 'height': 414}); time.sleep(.2)
         chips = pg.evaluate("[...document.querySelectorAll('.status-bar .chip')].filter(e => e.getClientRects().length).map(e => e.textContent)"); ctx.close()
         ok = good and max(most[k] for k in ('feed', 'colony', 'shop', 'settings')) <= 130 and plain and '金幣來自螞蟻' in help1 and help2 and closed and up == '設定' and logt == '全部紀錄' and back == '擴建：60 隻' and not any('離線' in c for c in chips)
         record('P78', '內頁改成圖示、量表和卡片：餵食、族群、商店、設定每頁不超過 130 個字；說明收在「？」；點旁邊可以關掉；四種尺寸都放得下、按得到', ok, '不左右捲動、文字不被切掉、熱區 ≥ 44',
                f"每頁字數 {most}；說明平常{'收起' if plain else '打開'}；點旁邊{'關掉' if closed else '沒關'}；右上角 {chips}" + ('；' + '；'.join(rows[:3]) if rows else ''), '逐一打開每一頁')
     except Exception as e:
         record('P78', '內頁', False, '放得下', repr(e)[:300] + traceback.format_exc(limit=2), '內頁')
-    # P79 成長分關（畫面與開發者資料）、量表
+    # P79 不透露放慢；左上角量表和「餵食」一致
     try:
         ctx = browser.new_context(**size); pg = ctx.new_page(); attach(pg, 'pace'); pg.goto(base + '?sandbox=x280'); wait_play(pg); time.sleep(.5)
-        go(pg, 'colony'); note = pg.text_content('#paceNote') if pg.query_selector('#paceNote') else ''; nxt = pg.text_content('#nextWorker'); go(pg, 'status'); dev = pg.text_content('#panelBody'); pg.click('#panelClose')
-        pg.goto(base + '?sandbox=x60'); wait_play(pg); time.sleep(.5); go(pg, 'colony'); none = pg.query_selector('#paceNote') is None; pg.click('#panelClose')
-        q = "(() => { const g = (i) => [parseFloat(document.querySelector(i + ' i').style.width), document.querySelector(i).classList.contains('low')]; return { s: g('#mSugar'), w: g('#mWater'), p: g('#mProtein'), n: document.querySelector('#hudCounts').textContent }; })()"
-        pg.evaluate("(() => { const A = window.__antarium; A.freeze(true); const s = A.state.save; s.colony.store = { sugar: 0, water: 34, protein: 24 }; s.life.hunger.sugar = 60; A.saveNow('t'); })()"); time.sleep(.6); m = pg.evaluate(q); ctx.close()
-        ok = '滿 100 隻' in note and '約' in nxt and '0.5 倍' in dev and none and m['s'] == [0, True] and 45 <= m['w'][0] <= 55 and not m['w'][1] and m['p'] == [50, False] and m['n'] == '60 隻'
-        record('P79', '滿 100 隻時「族群」會說明成長慢下來了，不到 100 隻不顯示；左上角三條量表和存糧一致，沒有了會變色', ok, '280 隻 0.5 倍；60 隻不顯示', f"280 隻：「{note}」「{nxt}」；60 隻{'沒有' if none else '有'}說明；量表 糖 {m['s']}、水 {m['w']}、蛋白質 {m['p']}", '測試：280 隻、60 隻 → 族群')
+        pg.evaluate("window.__antarium.state.save.events.push({ t: Date.now(), type: 'space', text: '透明壓克力巢空間快滿了，蟻后產卵變慢（可以再接一座石膏巢）', offline: false }, { t: Date.now(), type: 'protein', text: '蛋白質吃完了，幼蟲會長得比較慢', offline: false })")
+        seen = ''
+        for page in ('feed', 'colony', 'shop', 'settings', 'status'):
+            go(pg, page); seen += pg.text_content('#panel') + pg.evaluate("document.querySelector('.status-bar').textContent")
+            if pg.query_selector('#panelHelp') and pg.is_visible('#panelHelp'): pg.click('#panelHelp'); seen += pg.text_content('#panel')
+            pg.click('#panelClose')
+        pg.click('#colonyChip'); pg.click('#goLog'); logs = pg.text_content('#panel'); seen += logs; pg.click('#panelBack'); pg.click('#panelClose')
+        leak = [w for w in ('變慢', '慢下來', '慢一半', '比較慢', '長得慢', '越來越少', '成長速度', '0.5 倍') if w in seen]
+        pg.goto(base + '?sandbox=x60'); wait_play(pg); time.sleep(.5)
+        bars = """(() => { const g = (i) => { const e = document.querySelector(i); return [Math.round(parseFloat(e.querySelector('i').style.width)), e.classList.contains('low')]; }; return { s: g('#mSugar'), w: g('#mWater'), p: g('#mProtein') }; })()"""
+        same = []
+        for sugar, water in ((60, 60), (6, 3), (0, 30)):
+            pg.evaluate(f"(() => {{ const A = window.__antarium; A.freeze(true); const s = A.state.save; s.colony.store = {{ sugar: 60, water: 60, protein: 24 }}; s.food.sugarWater = {sugar}; s.food.water = {water}; A.saveNow('t'); }})()"); time.sleep(.6); m = pg.evaluate(bars)
+            go(pg, 'feed'); f = pg.evaluate("[...document.querySelectorAll('.feed-row .bar i')].map(e => Math.round(parseFloat(e.style.width)))"); pg.click('#panelClose')
+            same.append((m['s'][0], m['w'][0], m['p'][0]) == (f[1], f[2], f[0]) and m['s'][1] == (sugar == 0) and not m['w'][1]); last = (m, f)
+        pg.evaluate("(() => { const A = window.__antarium; const s = A.state.save; s.colony.store.protein = 0; s.food.sugarWater = 60; A.saveNow('t'); })()"); time.sleep(.6); chip = pg.evaluate("document.querySelector('.status-bar').textContent"); leak += ['提醒：' + chip] if '慢' in chip else []
+        ctx.close(); ok = not leak and '快滿了' in logs and all(same) and '蛋白質' in chip
+        record('P79', '每一頁和紀錄都不會寫成長或產卵放慢；左上角三條量表和「餵食」完全相同，空了會變色', ok, '沒有放慢的字；三組數值都相同', f"{'出現 ' + '、'.join(leak) if leak else '沒有放慢的字'}；相同 {same}，最後一組 {last}", '測試：280 隻看每一頁；60 隻改變盤裡的量')
     except Exception as e:
-        record('P79', '成長分關', False, '顯示', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+        record('P79', '不透露放慢、量表一致', False, '顯示', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
 
 
 def run():
