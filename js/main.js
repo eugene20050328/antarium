@@ -9,7 +9,7 @@ import * as Life from './life.js';
 import { SaveStore, ConflictError } from './storage.js';
 import { buildExport, parseImport } from './backup.js';
 import { Camera, Gestures } from './camera.js';
-import { Renderer, drawNestPreview } from './render.js';
+import { Renderer } from './render.js';
 import { sceneOf, sceneGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, blocksGate, bodyCircles, nestAt, larderSlot, tubeOut, SITES } from './geometry.js';
 import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
@@ -17,6 +17,8 @@ import { MoveDirector, tripHome } from './move.js';
 import { NestDirector } from './annex.js';
 import { makeSandboxSave } from './sandbox.js';
 import { HuntDirector, huntStatus, layPrey } from './hunt.js';
+import { makePages } from './pages.js';
+import { installIcons, icon, setIcon } from './icons.js';
 import { RoomView } from './room.js';
 import { PWA, isStandalone } from './pwa.js';
 import {
@@ -59,6 +61,7 @@ const state = {
   recovery: null,
   backups: [],
   openPanelName: null,
+  help: false,             // 內頁的「？」說明是否展開
   storage: { persisted: null, usage: null, quota: null },
   scene: null,             // 'tube' 試管、'acrylic' 搬家中、'nest' 壓克力巢（試管已收走）、'duo' 再接上石膏巢（見 geometry.js 的 sceneOf）
   putAway: 0,              // 收走舊試管的短動畫開始時間（只在畫面上）
@@ -80,7 +83,7 @@ const state = {
   draws: 0,                // 實際重畫的次數（測試用）
   navCheck: { frames: 0, ants: new Set(), since: Date.now() },
 };
-window.__antarium = { state, store, camera, room, goRoom, goTable, version: APP_VERSION }; // 方便驗收時從主控台檢查
+window.__antarium = { state, store, camera, room, goRoom, goTable, showPanel, version: APP_VERSION }; // 方便驗收時從主控台檢查
 
 // ---------- 繪圖排程 ----------
 // 螞蟻在動時用逐幀迴圈；切到背景、轉成直向或離開遊戲畫面就停止。
@@ -111,7 +114,7 @@ function runLife() {
   }
   syncTasks();
   updateHud();
-  if (['feed', 'colony', 'shop'].includes(state.openPanelName)) refreshPanelSoon();
+  if (['feed', 'colony', 'shop', 'settings'].includes(state.openPanelName)) refreshPanelSoon();
 }
 
 // 搬食物回來的工蟻散開放，不全部擠在同一點，也不站到獵物堆上（只影響畫面）
@@ -170,7 +173,7 @@ function showHuntBar(on) {
   const has = !!(state.save && state.save.hunt);
   $('#btnHunt').hidden = !has;
   $('#huntBar').hidden = !(has && on);
-  if (has && on) { $('#toolbar').hidden = true; $('#btnExpand').hidden = true; } else setToolbar(!(state.save && state.save.settings && state.save.settings.toolbarCollapsed));
+  if (has && on) { $('#toolbar').hidden = true; $('#btnExpand').hidden = true; $('#btnCollapse').hidden = true; } else setToolbar(!(state.save && state.save.settings && state.save.settings.toolbarCollapsed));
   updateHuntBar();
 }
 
@@ -178,7 +181,7 @@ function updateHuntBar() {
   const s = state.save; if (!s || !s.hunt || $('#huntBar').hidden) return;
   const st = huntStatus(s); const H = s.hunt;
   $('#huntText').textContent = (state.huntPaused ? '已暫停・' : '') + st.text;
-  $('#huntPause .ic').textContent = state.huntPaused ? '▶' : '⏸';
+  const ic = state.huntPaused ? 'play' : 'pause'; const pi = $('#huntPause .ic'); if (pi.dataset.i !== ic) { pi.dataset.i = ic; setIcon(pi, ic, 22); }
   $('#huntPause .lb').textContent = state.huntPaused ? '繼續' : '暫停';
   $('#huntSpeed .ic').textContent = ['1×', '½×', '¼×'][state.huntSpeed];
   const cool = Math.ceil(H.clampReady - H.t);
@@ -291,8 +294,8 @@ function frame(t) {
   if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); } }
   // 螞蟻每秒移動 30 次，螢幕每秒更新 60 次。畫面沒有變化的那一次不重畫，減少發熱；
   // 拖曳、縮放時 requestRender 會標記需要重畫，仍然每次都畫。
-  // 房間裡的巢很小，每秒畫 10 次就夠；近看時一陣子沒有碰螢幕，也改成每秒 20 次。
-  const gap = state.view === 'room' ? 95 : t - touchedAt > CALM_AFTER && !state.save.hunt && !state.putAway ? 48 : 0;
+  // 房間裡的巢很小，每秒畫 10 次就夠（沒碰螢幕時 5 次）；內頁蓋住大半畫面時也是 10 次；近看時一陣子沒有碰螢幕，改成每秒 20 次。
+  const gap = state.view === 'room' ? (t - touchedAt > CALM_AFTER ? 190 : 95) : $('#dim').hidden === false ? 95 : t - touchedAt > CALM_AFTER && !state.save.hunt && !state.putAway ? 48 : 0;
   if (viewDirty || (state.sim.stats.ticks !== drawnTick && t - drawnAt >= gap) || t - drawnAt > 1000) {
     viewDirty = false; drawnTick = state.sim.stats.ticks; drawnAt = t;
     drawView();
@@ -518,6 +521,7 @@ async function refreshBackups() {
 
 // ---------- 啟動 ----------
 async function boot() {
+  installIcons(); setIcon($('#huntPause .ic'), 'pause', 22);
   layout();
   layoutSoon();
   updateModeChip();
@@ -654,8 +658,8 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   hideScreen();
   $('#room').hidden = state.view !== 'room';
   document.body.classList.toggle('in-room', state.view === 'room');
-  room.zoom(state.view !== 'room');
-  $('#hud').hidden = false;
+  room.snap();
+  $('#hud').hidden = false; $('#corner').hidden = false; document.body.classList.add('playing');
   showHuntBar(true);
   updateHud();
   updateSelCard();
@@ -692,15 +696,9 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
 }
 
 // ---------- 房間與桌子 ----------
+// 模型和貼圖通常早就在離線快取裡；太久或裝置不支援時回傳 false，直接進桌子
 function roomReady() {
-  const img = $('#roomImg');
-  if (img.complete && img.naturalWidth) return Promise.resolve(true);
-  if (img.complete) img.src = 'img/room.jpg';            // 上次讀取失敗，再試一次
-  return new Promise((done) => {
-    const t = setTimeout(() => done(false), 6000);
-    img.addEventListener('load', () => { clearTimeout(t); done(true); }, { once: true });
-    img.addEventListener('error', () => { clearTimeout(t); done(false); }, { once: true });
-  });
+  return Promise.race([room.load().catch((err) => { console.warn('[antarium] 房間', err); return false; }), new Promise((done) => setTimeout(() => done(false), 8000))]);
 }
 
 // 拉近桌子（或退回房間）：房間的圖放大、淡出，底下就是近看的畫面
@@ -708,9 +706,9 @@ let roomTimer = 0;
 function goTable(instant = false) {
   if (state.phase !== 'play' || state.view === 'table') return;
   const el = $('#room');
-  state.view = 'table'; touchedAt = performance.now();
-  if (instant) { el.hidden = true; } else { el.classList.add('moving'); room.zoom(true); clearTimeout(roomTimer); requestAnimationFrame(() => el.classList.add('off')); roomTimer = setTimeout(() => { el.hidden = true; el.classList.remove('moving', 'off'); }, 460); }
-  if (instant) room.zoom(true);
+  state.view = 'table'; touchedAt = performance.now(); clearTimeout(roomTimer);
+  if (instant) { el.hidden = true; el.classList.remove('moving', 'off'); }
+  else { el.classList.add('moving'); room.zoom(true); setTimeout(() => { if (state.view === 'table') el.classList.add('off'); }, 200); roomTimer = setTimeout(() => { el.hidden = true; el.classList.remove('moving', 'off'); }, 520); }
   document.body.classList.remove('in-room');
   hidePanel(); updateHud(); updateSelCard();
   if (state.save.hunt) showHuntBar(true); else updateHuntBar();   // 回來接著打，直接給狩獵的按鈕
@@ -719,26 +717,24 @@ function goTable(instant = false) {
 
 async function goRoom(instant = false) {
   if (state.phase !== 'play' || state.view === 'room') return;
-  if (!(await roomReady())) { toast('房間的圖還沒下載好，請連上網路後再試'); return; }
+  if (!(await roomReady())) { toast('房間還沒下載好，請連上網路後再試'); return; }
   if (state.phase !== 'play') return;
   if (state.placing) stopPlacing();
   const el = $('#room');
-  hidePanel(); state.selectedId = null; state.view = 'room';
-  clearTimeout(roomTimer);
-  el.classList.remove('moving'); el.classList.toggle('off', !instant); room.zoom(!instant); el.hidden = false;
-  room.layout(laidOut.w, laidOut.h);
-  updateHud(); drawView();
-  if (instant) { document.body.classList.add('in-room'); return; }
-  void el.offsetWidth;                                    // 先套用拉近的位置，再開始退遠
+  hidePanel(); state.selectedId = null; state.view = 'room'; clearTimeout(roomTimer);
+  el.classList.remove('moving'); el.classList.toggle('off', !instant); el.hidden = false;
+  room.layout(laidOut.w, laidOut.h); updateHud(); drawView();
+  if (instant) { room.snap(); document.body.classList.add('in-room'); return; }
+  void el.offsetWidth;                                    // 先套用起點，再開始退遠
   el.classList.add('moving'); el.classList.remove('off'); room.zoom(false);
-  roomTimer = setTimeout(() => { el.classList.remove('moving'); document.body.classList.add('in-room'); }, 460);
+  roomTimer = setTimeout(() => { el.classList.remove('moving'); document.body.classList.add('in-room'); }, 480);
 }
 
 // 桌子上方的名牌：名字、品種、工蟻數量，以及現在缺什麼
 function updateRoom() {
   if (!state.save || state.view !== 'room') return;
   const s = state.save; const c = countAnts(s);
-  $('#roomCoins').textContent = `金幣 ${s.economy.coins}`;
+  $('#roomCoins').textContent = String(s.economy.coins);
   const lines = [];
   if (state.readOnly) lines.push(['need', '唯讀：不會存檔']); else if (state.lastSaveError) lines.push(['need', '⚠ 存檔失敗']);
   if (s.life.vacation) lines.push(['', '休假中']);
@@ -954,7 +950,7 @@ function exportAsText() {
 
 // ---------- 畫面：讀取、歡迎、復原、錯誤 ----------
 function showScreen(card) {
-  $('#room').hidden = true; document.body.classList.remove('in-room'); state.view = null;   // 下次進入遊戲再從房間開始
+  $('#room').hidden = true; document.body.classList.remove('in-room', 'playing'); state.view = null;   // 下次進入遊戲再從房間開始
   const sc = $('#screen');
   sc.innerHTML = '';
   sc.append(card);
@@ -962,7 +958,7 @@ function showScreen(card) {
   $('#hud').hidden = true;
   $('#toolbar').hidden = true;
   $('#huntBar').hidden = true;
-  $('#btnExpand').hidden = true;
+  $('#corner').hidden = true;
   $('#selCard').hidden = true;
   closePanel();
 }
@@ -1061,28 +1057,27 @@ async function confirmLocalRestore(b) {
 }
 
 // ---------- 遊戲中介面 ----------
+function meter(sel, share, low, label) {
+  const el = $(sel); el.classList.toggle('low', low); el.setAttribute('aria-label', label); el.title = label;
+  el.querySelector('i').style.width = `${Math.round(Math.max(0, Math.min(1, share)) * 100)}%`;
+}
+
 function updateHud() {
   if (!state.save) return;
   const c = countAnts(state.save);
+  const L = state.save.life; const P = Life.proteinInfo(state.save); const st = state.save.colony.store; const cap = Life.storeCap(state.save); const wf = Life.workforce(state.save);
   $('#hudName').textContent = state.save.colony.name;
-  $('#hudId').textContent = shortId(state.save.colonyId);
-  $('#hudCounts').textContent = `蟻后 ${c.queens}｜工蟻 ${c.workers}` + (Life.workforce(state.save).adapting ? `（適應中 ${Life.workforce(state.save).adapting}）` : '');
-  $('#hudCoins').textContent = `金幣 ${state.save.economy.coins}`;
-  const L = state.save.life;
-  const out = L.trips.length;
-  $('#hudBrood').textContent = `卵 ${c.eggs}・幼蟲 ${c.larvae}・蛹 ${c.pupae}` + (L.vacation ? '｜休假中' : state.save.move ? '｜搬家中' : state.save.hunt ? '｜狩獵中' : out ? `｜覓食 ${out} 隻` : '');
-  // 巢裡的存糧：三種食物放在同一行，用完的會變色
-  const P = Life.proteinInfo(state.save); const st = state.save.colony.store;
-  const food = $('#hudFood'); food.textContent = '';
-  food.append('巢內 ', h('span', { class: L.hunger.sugar > 0 ? 'bad-text' : '' }, `糖 ${Math.floor(st.sugar)}`), '・', h('span', { class: L.hunger.water > 0 ? 'bad-text' : '' }, `水 ${Math.floor(st.water)}`), '・',
-    h('span', { class: c.larvae && P.hours < 1 ? 'warn-text' : '' }, `蛋白質 ${Math.ceil(P.left - 1e-6)}`));
+  $('#hudCoins').textContent = String(state.save.economy.coins);
+  $('#hudCounts').textContent = `${c.workers} 隻`;
+  $('#hudDoing').textContent = L.vacation ? '休假中' : state.save.move ? '搬家中' : state.save.hunt ? '狩獵中' : wf.adapting ? `${wf.adapting} 隻適應中` : '';
+  // 三條量表：巢裡的糖、水、蛋白質。沒有了就變紅閃爍
+  meter('#mSugar', st.sugar / cap, L.hunger.sugar > 0, `糖 ${Math.floor(st.sugar)}`);
+  meter('#mWater', st.water / cap, L.hunger.water > 0, `水 ${Math.floor(st.water)}`);
+  meter('#mProtein', P.left / HUNT.barFull, c.larvae > 0 && c.workers >= HUNT.remindFrom && P.hours < 1, `蛋白質 ${Math.ceil(P.left - 1e-6)}`);
   updateNeedsChip();
   updateRoom();
-  const el = $('#hudSave');
-  el.className = 'colony-save';
-  if (state.readOnly) { el.textContent = '唯讀：不會存檔'; el.classList.add('warn'); }
-  else if (state.lastSaveError) { el.textContent = '⚠ 存檔失敗，請重試'; el.classList.add('bad'); }
-  else el.textContent = '上次儲存 ' + fmtTime(state.lastSaveOk);
+  // 存檔正常時不顯示，出問題才跳出來
+  const el = $('#hudSave'); el.hidden = !(state.readOnly || state.lastSaveError); el.textContent = state.readOnly ? '唯讀：不會存檔' : state.lastSaveError ? '⚠ 存檔失敗' : '';
 }
 
 function updateSelCard() {
@@ -1146,7 +1141,7 @@ function nearBrood(a) {
 
 function setToolbar(expanded) {
   $('#toolbar').hidden = !expanded;
-  $('#btnExpand').hidden = expanded;
+  $('#btnExpand').hidden = expanded; $('#btnCollapse').hidden = !expanded;
 }
 
 const OFFLINE_TEXT = {
@@ -1161,6 +1156,7 @@ function updateOfflineChip() {
   const st = state.offline.state;
   const [text, kind] = OFFLINE_TEXT[st] || ['—', ''];
   const chip = $('#offlineChip');
+  if (st === 'ready' && chip.dataset.state === 'installing' && state.phase === 'play') toast('已可離線遊玩');
   chip.textContent = (st === 'ready' ? '✓ ' : '') + text;
   chip.className = 'glass chip ' + kind;
   chip.dataset.state = st;
@@ -1173,17 +1169,17 @@ function updateModeChip() {
   chip.className = 'glass chip mode' + (state.standalone ? '' : ' preview');
 }
 
-// ---------- 面板 ----------
+// ---------- 內頁 ----------
+// 內容在 pages.js；這裡只負責打開、更新與關閉
 function showPanel(name, keepScroll = false) {
-  const body = $('#panelBody');
-  const top = keepScroll && state.openPanelName === name ? body.scrollTop : 0;
+  if (!state.save) return;
+  const body = $('#panelBody'); const same = state.openPanelName === name; const top = keepScroll && same ? body.scrollTop : 0;
+  if (!same) state.help = false;
   state.openPanelName = name;
-  for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.toggle('on', b.dataset.panel === name);
-  if (name === 'feed') openPanel('餵食與覓食區', feedPanel());
-  else if (name === 'colony') openPanel('族群', colonyPanel());
-  else if (name === 'shop') openPanel('商店與搬家', shopPanel());
-  else if (name === 'backup') openPanel('備份與還原', backupPanel());
-  else if (name === 'status') openPanel('狀態與版本', statusPanel());
+  const page = pages[name]();
+  const tab = { log: 'colony', backup: 'settings', status: 'settings' }[name] || name;
+  for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.toggle('on', b.dataset.panel === tab);
+  openPanel(page, { help: state.help, onHelp: () => { state.help = !state.help; showPanel(name, true); }, onBack: page.back ? () => showPanel(page.back) : null });
   if (top) body.scrollTop = top;
 }
 
@@ -1193,62 +1189,8 @@ function feederDist(x, y) {
   return routeLength(state.field, ...state.geom.home, x, y, need);
 }
 
-function feedPanel() {
-  const s = state.save;
-  if (!s) return h('p', {}, '尚未建立族群');
-  const L = s.life;
-  const cap = Life.storeCap(s);
-  const use = Life.hourlyUse(s);
-  const wrap = h('div', {}, h('p', { class: 'small' }, '金幣 ', h('b', {}, String(s.economy.coins))));
-  // 蛋白質放最上面：剩多少、還能撐多久、去哪裡補
-  const block = Life.preyBlock(s); const P = HUNT.mealworm; const R = L.stats.hunts;
-  const M = Life.proteinInfo(s); const pcs = Math.ceil(M.left - 1e-6); const full = P.meat.reduce((p, q) => p + q, 0);
-  const larvae = countAnts(s).larvae;
-  const lasts = larvae && M.left > 0 ? `，大約還能撐 ${M.hours >= 48 ? `${Math.round(M.hours / 24)} 天` : Life.fmtDur(M.hours * 3600)}` : '';
-  wrap.append(...[h('h3', {}, '蛋白質（來自獵物）'),
-    h('p', { class: 'small', id: 'proteinLine' }, `剩 ${pcs} 份`, M.left > 0 || !larvae ? null : h('b', { class: 'warn-text' }, '（吃完了，幼蟲長得比較慢）'), lasts),
-    h('p', { class: 'small muted', id: 'proteinUse' }, larvae ? `現在有 ${larvae} 隻幼蟲，每隻每小時吃 ${LIFE.eat.larva.protein} 份` : '只有幼蟲會吃，現在沒有幼蟲，不會消耗', h('br'), `一隻${P.name}是 ${full} 份`),
-    s.hunt ? h('p', { class: 'small' }, huntStatus(s).text) : null,
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnPrey', disabled: state.readOnly || !!block, onclick: () => startPlacing('prey') }, `放入${P.name}（${P.price} 金幣）`)),
-    block && !s.hunt ? h('p', { class: 'small muted' }, block) : null,
-    s.hunt ? null : h('p', { class: 'small muted' }, `發現的工蟻會先咬住、放出費洛蒙，附近的同伴就會圍過來；工蟻太少時可能圍不住，掙扎時可能有工蟻死亡。`)].filter(Boolean));
-  for (const kind of ['sugar', 'water']) {
-    const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water;
-    const nm = Life.KIND_NAME[kind];
-    const q = Life.fillQuote(s, kind);
-    wrap.append(h('h3', {}, `${nm}盤`),
-      h('p', { class: 'small' }, `剩 ${Math.floor(amt)} / ${Life.dishCap(s)} 滴`, amt <= 0 ? h('b', { class: 'bad-text' }, '（空了）') : null),
-      h('div', { class: 'btn-row' },
-        h('button', { type: 'button', class: 'btn primary', id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => fill(kind) }, fillLabel(q, amt, Life.dishCap(s))),
-        h('button', { type: 'button', class: 'btn', id: `btnMove-${kind}`, disabled: state.readOnly || !!s.move || !!s.hunt, onclick: () => startPlacing(kind) }, '移動位置')));
-  }
-  wrap.append(h('h3', {}, '巢內存糧'), kv([
-    ['蛋白質', `${pcs} 份${pcs ? '（幼蟲長得較快）' : ''}`],
-    pcs ? ['放在', larderText(s)] : null,
-    ['狩獵', `成功 ${R.won} 次・搬回 ${R.meat} 份・損失 ${R.lost} 隻`],
-    ['糖', `${L.hunger.sugar > 0 ? '0（缺糖）' : s.colony.store.sugar.toFixed(1)} / ${cap} 滴`],
-    ['水', `${L.hunger.water > 0 ? '0（缺水）' : s.colony.store.water.toFixed(1)} / ${cap} 滴`],
-    ['每小時消耗約', `糖 ${use.sugar.toFixed(1)}・水 ${use.water.toFixed(1)} 滴`],
-    ['外出覓食', `${L.trips.length} 隻`],
-    ['累計搬回', `糖 ${L.stats.delivered.sugar.toFixed(0)}・水 ${L.stats.delivered.water.toFixed(0)} 滴`],
-  ].filter(Boolean)));
-  wrap.append(h('p', { class: 'small muted' }, `工蟻會到覓食區取食，再搬回巢內存放；存糧滿了就不出門。糖水每滴 ${ECON.price.sugar} 金幣、飲水每滴 ${ECON.price.water} 金幣，只收補進去的量。金幣不夠時會補到買得起的量；真的用完時，每小時可領一次免費的急難補給。工蟻超過 ${LIFE.dishCapacity} 隻後，盤子能放的量會跟著增加。`));
-  return wrap;
-}
 
-// 獵物目前放在哪幾間
-function larderText(s) {
-  const n = {}; const total = Math.ceil(s.colony.store.protein - 1e-6);
-  for (let i = 0; i < total; i++) { const p = larderSlot(s, i); n[p.name] = (n[p.name] || 0) + 1; }
-  return Object.entries(n).map(([k, v]) => `${k} ${v} 份`).join('・');
-}
 
-function fillLabel(q, amt, cap) {
-  if (amt >= cap) return '已經是滿的';
-  if (q.aid) return `領取急難補給（${q.add} 滴，免費）`;
-  if (q.add <= 0) return '金幣不足';
-  return q.full ? `加滿（${q.cost} 金幣）` : `補 ${q.add} 滴（${q.cost} 金幣）`;
-}
 
 async function fill(kind) {
   if (!state.save || state.readOnly) return;
@@ -1265,19 +1207,19 @@ async function fill(kind) {
 
 function startPlacing(kind) {
   goTable();
-  state.placing = kind;
+  state.placing = kind; document.body.classList.add('placing');
   hidePanel();
   const prey = kind === 'prey';
   banner('placing', {
     kind: 'info',
-    text: prey ? `點一下覓食區內的位置，把${HUNT.mealworm.name}放進去（${HUNT.mealworm.price} 金幣；拖曳仍然是移動畫面）` : `點一下覓食區內的位置，把${Life.KIND_NAME[kind]}盤放過去（拖曳仍然是移動畫面）`,
+    text: `點一下沙地，把${prey ? HUNT.mealworm.name : `${Life.KIND_NAME[kind]}盤`}放過去`,
     actions: [{ label: '取消', onClick: stopPlacing }],
   });
   requestRender();
 }
 
 function stopPlacing() {
-  state.placing = null;
+  state.placing = null; document.body.classList.remove('placing');
   banner('placing', {});
   requestRender();
 }
@@ -1338,42 +1280,19 @@ function updateNeedsChip() {
   }
   if (!list.length || state.phase !== 'play') { chip.hidden = true; return; }
   const top = list.find((n) => n.level === 'bad') || list.find((n) => n.level === 'good') || list[0];
-  chip.textContent = (top.level === 'good' ? '' : '⚠ ') + top.text + (list.length > 1 ? ` 等 ${list.length} 項` : '');
+  const text = top.text + (list.length > 1 ? ` 等 ${list.length} 項` : '');
+  if (chip.dataset.text !== text) { chip.dataset.text = text; chip.textContent = ''; if (top.level !== 'good') chip.append(icon('warn', 17)); chip.append(text); }
   chip.className = 'glass chip ' + (top.level === 'bad' ? 'bad' : top.level === 'good' ? 'ok' : 'warn');
   chip.dataset.where = top.where;
   chip.hidden = false;
 }
 
-// ---------- 第 4 天：成長與休假 ----------
-function growthSection(s) {
-  const L = s.life; const c = countAnts(s);
-  const wrap = h('div', {});
-  const next = Life.nextEclosion(s);
-  const cap = Life.nestCapacity(s);
-  const sf = Life.spaceFactor({ ...c, brood: c.eggs + c.larvae + c.pupae }, cap);
-  wrap.append(h('h3', {}, '成長'), kv([
-    ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
-    ['下一隻新工蟻', L.vacation ? '休假中暫停' : next === null ? (c.larvae ? '幼蟲還沒化蛹' : '還沒有蛹') : `約 ${Life.fmtDur(next)} 後羽化`],
-    ['巢內空間', `工蟻 ${c.workers} / ${cap}` + (sf < 1 ? '（快滿了，產卵變慢）' : '')],
-    ['累計', `產卵 ${L.stats.laid}・羽化 ${L.stats.eclosed}・死亡 ${L.stats.diedWorkers + L.stats.diedBrood}`],
-  ]));
-  wrap.append(h('h3', {}, '休假模式'));
-  if (L.vacation) {
-    wrap.append(h('p', { class: 'small' }, `休假中（從 ${fmtDateTime(L.vacation.since)} 開始）：成長、壽命、消耗與事件都暫停，結束後不補算。`),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnVacationEnd', disabled: state.readOnly, onclick: toggleVacation }, '結束休假')));
-  } else {
-    wrap.append(h('p', { class: 'small muted' }, '要好幾天不能照顧時使用。休假期間族群完全暫停，回來後從暫停的地方繼續。平常短時間離開不需要開啟，離開超過 2 小時消耗和死亡風險會自動降低。'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnVacationStart', disabled: state.readOnly || !!s.move || !!s.hunt, onclick: toggleVacation }, '開始休假')));
-    if (s.move || s.hunt) wrap.append(h('p', { class: 'small muted' }, '搬家或狩獵結束後才能開始休假。'));
-  }
-  return wrap;
-}
 
 async function toggleVacation() {
   const s = state.save;
   if (!s || state.readOnly) return;
   if (!s.life.vacation) {
-    const ok = await modal({ title: '開始休假？', body: '<p>休假期間成長、壽命、消耗與事件全部暫停；結束休假後從暫停的地方繼續，不會補算休假的時間。</p>', buttons: [{ label: '取消', value: false }, { label: '開始休假', kind: 'primary', value: true }], dismissValue: false });
+    const ok = await modal({ title: '開始休假？', body: '<p>螞蟻會完全暫停，不吃、不長、不會死。回來後到「設定」結束休假。</p>', buttons: [{ label: '取消', value: false }, { label: '開始休假', kind: 'primary', value: true }], dismissValue: false });
     if (!ok) return;
     Life.startVacation(s, Date.now());
     toast('已開始休假');
@@ -1386,110 +1305,12 @@ async function toggleVacation() {
   syncTasks();
   await saveNow('vacation');
   updateHud();
-  showPanel('colony', true);
+  showPanel('settings', true);
 }
 
-// ---------- 第 5 天：商店、補購工蟻與搬家 ----------
-function moveTable(s) {
-  const c = Life.moveCensus(s);
-  const line = (q) => `蟻后 ${q.queens}・工蟻 ${q.workers}・卵與幼蟲蛹 ${q.brood}`;
-  const n = Life.counts(s);
-  return kv([
-    ['試管', line(c.old)],
-    ['路上與覓食區', line(c.between)],
-    ['新巢', line(c.nest)],
-    ['合計', `蟻后 ${n.queens}・工蟻 ${n.workers}・卵與幼蟲蛹 ${n.brood}`],
-  ]);
-}
 
-function shopPanel() {
-  const s = state.save;
-  if (!s) return h('p', {}, '尚未建立族群');
-  const E = s.economy; const w = Life.workforce(s); const nest = NESTS.acrylic;
-  const wrap = h('div', {});
-  wrap.append(h('p', {}, '金幣 ', h('b', { id: 'shopCoins' }, String(E.coins))));
 
-  // 住處與搬家
-  if (s.move) {
-    wrap.append(h('h3', {}, '搬家進行中'), moveTable(s),
-      h('p', { class: 'small muted' }, '螞蟻會自己走過覓食區和透明管。關掉遊戲時會停在原地，下次打開從同一個位置接著搬，不會再扣款。'));
-  } else if (s.colony.nest.type === 'acrylic') {
-    const on = !(s.settings && s.settings.nestLabels === false);
-    const n = Life.counts(s);
-    wrap.append(h('h3', {}, '目前住處'), s.annex ? annexTable(s) : kv([['巢', nest.name], ['工蟻', `${n.workers} / ${nest.capacity} 隻`]]),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnLabels', disabled: state.readOnly, onclick: toggleLabels }, on ? '隱藏房間名稱' : '顯示房間名稱')));
-    if (!s.annex) wrap.append(...annexOffer(s, n.workers));
-  } else {
-    const blocks = Life.moveBlocks(s);
-    const cv = h('canvas', { class: 'nest-preview', id: 'nestPreview' });
-    wrap.append(h('h3', {}, `${nest.name}（${nest.price} 金幣）`), cv,
-      h('p', { class: 'small muted' }, `${WORLD.acrylic.rooms.length} 間房，中間以走道相連，可容納工蟻 ${nest.capacity} 隻。圖中的房間和走道就是買到的樣子。`),
-      kv([
-        ['已適應的工蟻', `${w.adapted} / ${w.need} 隻`],
-        ['適應中', w.adapting ? `${w.adapting} 隻（最快約 ${Life.fmtDur(w.nextAdaptSec)} 後完成）` : '0 隻'],
-        ['金幣', `${E.coins} / ${nest.price}`],
-      ]),
-      h('p', { class: blocks.length ? 'small warn-text' : 'small ok-text', id: 'moveHint' },
-        blocks.length ? '還不能搬：' + blocks.join('；') : '條件都達到了，可以搬家。'),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnMoveNest', disabled: state.readOnly || blocks.length > 0, onclick: beginMove }, `購買並搬家（${nest.price} 金幣）`)));
-    requestAnimationFrame(() => { if (cv.isConnected) drawNestPreview(cv); });
-  }
 
-  // 補購工蟻
-  const p = ECON.price.worker;
-  wrap.append(h('h3', {}, `補購工蟻（每隻 ${p} 金幣）`));
-  const row = h('div', { class: 'btn-row' });
-  const lack = s.colony.nest.type === 'test-tube' ? w.lack : 0;
-  if (lack > 0) {
-    const why = Life.buyBlock(s, lack);
-    row.append(h('button', { type: 'button', class: 'btn primary', id: 'btnBuyLack', disabled: state.readOnly || !!why, onclick: () => buyAnts(lack, true) }, `補足差額 ${lack} 隻（${lack * p} 金幣）`));
-    if (why) wrap.append(h('p', { class: 'small muted' }, `補足差額：${why}`));
-  } else if (w.adapting && w.missing > 0) {
-    wrap.append(h('p', { class: 'small ok-text', id: 'lackOk' }, `適應中的 ${w.adapting} 隻完成後就夠 ${w.need} 隻，不用再買。`));
-  }
-  const why1 = Life.buyBlock(s, 1);
-  row.append(h('button', { type: 'button', class: 'btn', id: 'btnBuy1', disabled: state.readOnly || !!why1, onclick: () => buyAnts(1) }, `買 1 隻（${p} 金幣）`));
-  wrap.append(row);
-  if (why1) wrap.append(h('p', { class: 'small muted' }, why1));
-  wrap.append(h('p', { class: 'small muted' }, `買來的工蟻先放在覓食區，自己走回巢。適應期 ${Life.fmtDur(ECON.adaptSeconds)}，結束後才會工作，也才算進搬家門檻；自己羽化的工蟻不用適應。`));
-
-  // 收支與參數
-  wrap.append(h('h3', {}, '收支'), kv([
-    ['搬回食物', `+${E.earned.delivery}`], ['產卵', `+${E.earned.egg}`], ['搬回獵物', `+${E.earned.meat}`],
-    E.earned.backpay ? ['升級補發', `+${E.earned.backpay}`] : null,
-    ['糖水', `−${E.spent.sugar}`], ['飲水', `−${E.spent.water}`], ['補購工蟻', `−${E.spent.worker}`], ['麵包蟲', `−${E.spent.prey}`], ['巢', `−${E.spent.nest}`],
-  ].filter(Boolean)));
-  wrap.append(h('h3', {}, '參數表（暫定）'), kv([
-    ['每搬回 1 滴', `+${ECON.income.delivery} 金幣`], ['每產下 1 顆卵', `+${ECON.income.egg} 金幣`],
-    ['糖水／飲水每滴', `${ECON.price.sugar}／${ECON.price.water} 金幣`], ['工蟻每隻', `${p} 金幣`],
-    [`${HUNT.mealworm.name}每隻`, `${HUNT.mealworm.price} 金幣，搬回 1 份 +${ECON.income.meat}`],
-    ['適應時間', Life.fmtDur(ECON.adaptSeconds)], ['搬家門檻', `已適應工蟻 ${ECON.moveWorkers} 隻`],
-    [nest.name, `${nest.price} 金幣，容納 ${nest.capacity} 隻`],
-    [NESTS.plaster.name, `${NESTS.plaster.price} 金幣，再多容納 ${NESTS.plaster.capacity} 隻`],
-  ]));
-  return wrap;
-}
-
-function annexTable(s) {
-  const c = Life.annexCensus(s); const n = Life.counts(s); const open = !!s.annex.open;
-  const line = (q) => `工蟻 ${q.workers}・卵與幼蟲蛹 ${q.brood}`;
-  return h('div', {}, kv([
-    ['壓克力巢', `蟻后 ${c.nest.queens}・${line(c.nest)}`],
-    ['石膏巢', line(c.annex)],
-    ['管子與覓食區', line(c.between)],
-    ['合計', `工蟻 ${n.workers} / ${Life.nestCapacity(s)}・卵與幼蟲蛹 ${n.brood}`],
-  ]), h('p', { class: 'small muted', id: 'annexHint' }, open ? '工蟻會依族群大小分住兩座巢，蛹也會搬到石膏巢的大蛹室。覓食由住在壓克力巢的工蟻負責。' : '3 隻工蟻正在探路。至少 2 隻回來通知後，才會開始搬進石膏巢，空間也才算進上限。'));
-}
-
-function annexOffer(s, workers) {
-  const nest = NESTS.plaster; const blocks = Life.annexBlocks(s);
-  const cv = h('canvas', { class: 'nest-preview', id: 'annexPreview' });
-  requestAnimationFrame(() => { if (cv.isConnected) drawNestPreview(cv, 'plaster'); });
-  return [h('h3', {}, `擴建：${nest.name}（${nest.price} 金幣）`), cv,
-    h('p', { class: 'small muted' }, `${WORLD.plaster.rooms.length} 間洞室，用透明管接在壓克力巢的蛹室下方。兩座巢一起住，可容納的工蟻從 ${NESTS.acrylic.capacity} 隻增加到 ${NESTS.acrylic.capacity + nest.capacity} 隻。圖中的洞室和隧道就是買到的樣子。`),
-    h('p', { class: blocks.length ? 'small warn-text' : 'small ok-text', id: 'annexState' }, blocks.length ? '還不能擴建：' + blocks.join('；') : workers < NESTS.acrylic.capacity * 0.4 ? `可以擴建。目前只有 ${workers} 隻工蟻，壓克力巢還很寬，不急著買。` : '條件都達到了，可以擴建。'),
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnAnnex', disabled: state.readOnly || blocks.length > 0, onclick: beginAnnex }, `購買並接上（${nest.price} 金幣）`))];
-}
 
 let annexPending = false;
 async function beginAnnex() {
@@ -1501,7 +1322,7 @@ async function beginAnnex() {
     const ok = await modal({
       title: '購買石膏巢並接上？', id: 'annexConfirm',
       body: h('div', {}, h('p', {}, `花費 ${nest.price} 金幣，剩 ${s.economy.coins - nest.price} 金幣。`),
-        h('p', { class: 'small muted' }, '會用透明管接在壓克力巢下方。先由 3 隻工蟻探路，回來通知同伴後，才有工蟻慢慢搬過去住，並把蛹搬到比較寬敞的大蛹室。蟻后、卵和幼蟲留在壓克力巢。')),
+        h('p', { class: 'small muted' }, '先由 3 隻工蟻去探路，回來後才會慢慢搬過去。蟻后留在壓克力巢。')),
       buttons: [{ label: '取消', value: false }, { label: '購買並接上', kind: 'primary', value: true }], dismissValue: false,
     });
     if (!ok || state.save !== s) return;
@@ -1526,7 +1347,7 @@ async function toggleLabels() {
   s.settings = s.settings || {};
   s.settings.nestLabels = s.settings.nestLabels === false;
   touch(); requestRender();
-  showPanel('shop', true);
+  showPanel('settings', true);
   await saveNow('labels');
 }
 
@@ -1550,7 +1371,7 @@ async function buyAnts(n, fillGap = false) {
   const cost = n * ECON.price.worker;
   const ok = await modal({
     title: `補購 ${n} 隻工蟻？`,
-    body: h('div', {}, h('p', {}, `花費 ${cost} 金幣，買完剩 ${state.save.economy.coins - cost} 金幣。`), h('p', { class: 'small muted' }, `適應約 ${Life.fmtDur(ECON.adaptSeconds)}，期間會吃東西但不工作。`)),
+    body: h('div', {}, h('p', {}, `花費 ${cost} 金幣，買完剩 ${state.save.economy.coins - cost} 金幣。`), h('p', { class: 'small muted' }, `${Life.fmtDur(ECON.adaptSeconds)}後開始工作。`)),
     buttons: [{ label: '取消', value: false }, { label: `購買 ${n} 隻`, kind: 'primary', value: true }], dismissValue: false,
   });
   if (!ok || !state.save) return;
@@ -1564,7 +1385,7 @@ async function buyAnts(n, fillGap = false) {
   state.sim.setAnts(s.colony.ants);
   touch(); updateHud(); requestRender();
   await saveNow('buy-workers');
-  toast(`已補購 ${count} 隻工蟻，放在覓食區`);
+  toast(`買了 ${count} 隻工蟻，正從餵食區走回巢`);
   showPanel('shop', true);
 }
 
@@ -1578,7 +1399,7 @@ async function beginMove() {
     const ok = await modal({
       title: '購買壓克力巢並搬家？', id: 'moveConfirm',
       body: h('div', {}, h('p', {}, `花費 ${nest.price} 金幣，剩 ${s.economy.coins - nest.price} 金幣。`),
-        h('p', { class: 'small muted' }, '會拔掉試管的棉塞，3 隻工蟻先去探路，回來通知同伴後，再把卵、幼蟲、蛹一顆一顆搬過去，最後蟻后由工蟻陪著走過去。整個過程約 3～5 分鐘，中途可以關掉再回來接著搬。')),
+        h('p', { class: 'small muted' }, '3 隻工蟻先去探路，再把卵和幼蟲一顆一顆搬過去，最後蟻后才走。大約 3～5 分鐘，中途可以關掉。')),
       buttons: [{ label: '取消', value: false }, { label: '購買並搬家', kind: 'primary', value: true }], dismissValue: false,
     });
     if (!ok || state.save !== s) return;
@@ -1605,116 +1426,23 @@ async function beginMove() {
 }
 
 function hidePanel() {
-  state.openPanelName = null;
+  state.openPanelName = null; state.help = false;
   for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.remove('on');
   closePanel();
 }
 
-function colonyPanel() {
-  const s = state.save;
-  if (!s) return h('p', {}, '尚未建立族群');
-  const c = countAnts(s); const wf = Life.workforce(s);
-  const wrap = h('div', {});
-  wrap.append(h('h3', {}, s.colony.name),
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnRename', disabled: state.readOnly, onclick: renameColony }, '修改名稱')),
-    kv([
-      ['族群編號', s.colonyId],
-      ['物種', `${SPECIES.name}（${SPECIES.sci}）`],
-      ['巢位', NESTS[s.colony.nest.type].name + (s.move ? `（正在搬往${NESTS[s.move.type].name}）` : s.annex ? `＋${NESTS[s.annex.type].name}` : '')],
-      ['金幣', String(s.economy.coins)],
-      ['蟻后', String(c.queens)],
-      ['工蟻', `${c.workers}（已適應 ${wf.adapted}・適應中 ${wf.adapting}）`],
-      ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
-      ['成蟲合計', String(c.adults)],
-      ['建立時間', fmtDateTime(s.createdAt)],
-      ['上次儲存', fmtDateTime(s.savedAt)],
-      ['最後結算', fmtDateTime(s.lastSettledAt)],
-      ['存檔序號', String(s.revision)],
-    ]),
-    growthSection(s),
-    h('h3', {}, '事件紀錄'));
-  const ul = h('ul', { class: 'list events' });
-  for (const ev of s.events.slice(-30).reverse()) ul.append(h('li', {}, h('time', {}, fmtDateTime(ev.t)), ev.text, ev.offline ? h('span', { class: 'muted small' }, '（離線期間）') : null));
-  wrap.append(ul);
-  return wrap;
-}
 
-function backupPanel() {
-  const wrap = h('div', {});
-  const s = state.save;
-  const last = s && s.settings && s.settings.lastExportAt;
-  wrap.append(h('h3', {}, '匯出到「檔案」App'),
-    h('p', { class: 'small muted' }, '建議每天匯出一次。iPhone 會開啟分享選單，請選「儲存到檔案」。'),
-    h('p', { class: 'small' }, '上次匯出：', last ? fmtDateTime(last) : h('span', { class: 'warn-text' }, '從未')),
-    h('div', { class: 'btn-col' },
-      h('button', { type: 'button', class: 'btn primary', id: 'btnExport', onclick: exportViaShare }, '匯出備份'),
-      h('div', { class: 'btn-row' },
-        h('button', { type: 'button', class: 'btn small', id: 'btnExportDl', onclick: exportViaDownload }, '改用下載'),
-        h('button', { type: 'button', class: 'btn small', id: 'btnExportText', onclick: exportAsText }, '顯示備份文字'))),
-    h('h3', {}, '匯入備份檔'),
-    h('p', { class: 'small muted' }, '會先檢查檔案並顯示摘要，確認後才還原；還原前自動備份目前進度。損毀的檔案不會改動目前進度。'),
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'btnImport', disabled: state.readOnly, onclick: pickImportFile }, '選擇備份檔…')),
-    h('h3', {}, `本機備份（最多 ${MAX_LOCAL_BACKUPS} 份）`));
-  if (state.backups.length) wrap.append(backupButtons(state.backups, (b) => confirmLocalRestore(b)));
-  else wrap.append(h('p', { class: 'small muted' }, '目前沒有本機備份。'));
-  wrap.append(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', id: 'btnManualBackup', disabled: !s, onclick: async () => {
-    try { await backupCurrent('manual'); await refreshBackups(); toast('已建立本機備份'); } catch (err) { toast('備份失敗：' + err.message); }
-    showPanel('backup');
-  } }, '立即建立本機備份')));
-  wrap.append(h('p', { class: 'small muted' }, '本機備份與存檔放在同一支手機上；手機遺失或刪除 App 時會一起消失，所以仍需要匯出到「檔案」。'));
-  return wrap;
-}
 
-function statusPanel() {
-  const o = state.offline;
-  const [offText] = OFFLINE_TEXT[o.state] || ['—'];
-  const wrap = h('div', {});
-  wrap.append(h('h3', {}, '版本'), kv([
-    ['遊戲版本', APP_VERSION],
-    ['存檔格式版本', `v${FORMAT_VERSION}`],
-    ['離線快取版本', o.swVersion || '—'],
-  ]));
-  wrap.append(h('h3', {}, '離線'), kv([
-    ['離線狀態', offText],
-    ['核心資源', o.total ? `${o.total - (o.missing || []).length} / ${o.total}` : '—'],
-    ['網路', navigator.onLine ? '連線中' : '離線'],
-  ]));
-  if (o.reason) wrap.append(h('p', { class: 'small bad-text' }, o.reason));
-  if (o.missing && o.missing.length) wrap.append(h('p', { class: 'small bad-text' }, '缺少：' + o.missing.join('、')));
-  wrap.append(h('div', { class: 'btn-row' },
-    h('button', { type: 'button', class: 'btn small', onclick: () => pwa.recache() }, '重新準備離線'),
-    h('button', { type: 'button', class: 'btn small', id: 'btnCheckUpdate', onclick: checkUpdateNow }, '檢查更新')));
-  wrap.append(h('h3', {}, '存檔'), kv([
-    ['執行模式', state.standalone ? '主畫面 App（正式）' : '瀏覽器預覽'],
-    ['資料庫', DB_NAME],
-    ['部署路徑', BASE_PATH],
-    ['持久儲存', state.storage.persisted === null ? '不支援或未知' : (state.storage.persisted ? '已允許' : '未允許')],
-    ['已用空間', state.storage.usage === null ? '—' : `${Math.round(state.storage.usage / 1024)} KB`],
-  ]));
-  if (state.sim) {
-    const st = state.sim.stats;
-    const mins = Math.max(0, (Date.now() - state.navCheck.since) / 60000);
-    wrap.append(h('h3', {}, '移動檢查（本次開啟後）'), kv([
-      ['觀察時間', `${mins.toFixed(1)} 分鐘`],
-      ['穿牆偵測', state.navCheck.frames ? h('span', { class: 'bad-text' }, `${state.navCheck.frames} 次（${state.navCheck.ants.size} 隻）`) : h('span', { class: 'ok-text' }, '0 次')],
-      ['瞬移', st.teleports ? h('span', { class: 'bad-text' }, String(st.teleports)) : h('span', { class: 'ok-text' }, '0 次')],
-      ['卡住後重新尋路', `${st.replans} 次（最長卡住 ${st.maxStuck.toFixed(1)} 秒）`],
-      ['載入時位置修正', `${st.repairs} 隻`],
-    ]), h('div', { class: 'btn-row' },
-      h('button', { type: 'button', class: 'btn small', id: 'btnDebugNav', onclick: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status'); } },
-        state.debugNav ? '隱藏可走範圍與路線' : '顯示可走範圍與路線'),
-      h('button', { type: 'button', class: 'btn small', onclick: () => showPanel('status') }, '更新數字')),
-    h('p', { class: 'small muted' }, '藍色虛線是可走範圍，黃線是路線，綠圈是身體檢查點（變紅代表穿牆）。只影響畫面，不影響存檔。'));
-  }
-  wrap.append(h('h3', {}, '開發者驗收'),
-    h('p', { class: 'small muted' }, '自我測試使用獨立的測試資料庫，不會讀寫正式族群。'),
-    h('p', { class: 'small muted' }, '以下使用另外的存檔，可以直接檢查搬家門檻、狩獵、接第二座巢與大族群，不會動到正式族群。'),
-    h('div', { class: 'btn-row' }, h('a', { class: 'btn linkbtn', id: 'goW19', href: BASE_PATH + '?sandbox=w19' }, '測試：19 隻工蟻'), h('a', { class: 'btn linkbtn', id: 'goW20', href: BASE_PATH + '?sandbox=w20' }, '測試：20 隻工蟻')),
-    h('div', { class: 'btn-row' }, h('a', { class: 'btn linkbtn', id: 'goH5', href: BASE_PATH + '?sandbox=h5' }, '狩獵：5 隻工蟻'), h('a', { class: 'btn linkbtn', id: 'goH24', href: BASE_PATH + '?sandbox=h24' }, '狩獵：24 隻工蟻')),
-    h('div', { class: 'btn-row' }, h('a', { class: 'btn linkbtn', id: 'goX60', href: BASE_PATH + '?sandbox=x60' }, '擴建：60 隻工蟻'), h('a', { class: 'btn linkbtn', id: 'goX280', href: BASE_PATH + '?sandbox=x280' }, '大族群：280 隻工蟻')),
-    h('div', { class: 'btn-row' }, h('a', { class: 'btn small', href: 'tests/index.html', style: 'text-decoration:none;display:inline-flex;align-items:center' }, '開啟自我測試頁')));
-  return wrap;
+
+async function manualBackup() {
+  try { await backupCurrent('manual'); await refreshBackups(); toast('已備份一份在手機裡'); } catch (err) { toast('備份失敗：' + err.message); }
+  showPanel('backup');
 }
+const pages = makePages(state, {
+  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, buyAnts, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
+  backupButtons: (list) => backupButtons(list, confirmLocalRestore), offlineText: () => (OFFLINE_TEXT[state.offline.state] || ['—'])[0], recache: () => pwa.recache(),
+  toggleDebug: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status', true); },
+});
 
 async function refreshStorageInfo() {
   try {
@@ -1734,6 +1462,7 @@ async function requestPersist() {
 const pwa = new PWA({
   onStatus: (st) => { state.offline = st; updateOfflineChip(); },
   onUpdateReady: () => {
+    if (state.openPanelName === 'settings') hidePanel();   // 剛按了「檢查更新」：關掉內頁才看得到提示；在看別頁時不打斷
     banner('update', {
       kind: 'info',
       text: '新版本已完整下載。先存檔再重新啟動即可套用；族群資料不會被清除。',
@@ -1744,6 +1473,7 @@ const pwa = new PWA({
     });
   },
   onUpdateFailed: () => {
+    if (state.openPanelName === 'settings') hidePanel();
     banner('update', { kind: 'warn', text: '新版本下載失敗，已保留目前版本，可以照常遊玩。', actions: [{ label: '知道了', onClick: () => banner('update', {}) }] });
   },
 });
@@ -1790,12 +1520,15 @@ window.addEventListener('offline', () => { if (state.openPanelName === 'status')
 // ---------- 按鈕 ----------
 $('#colonyChip').addEventListener('click', () => (state.openPanelName === 'colony' ? hidePanel() : showPanel('colony')));
 $('#offlineChip').addEventListener('click', () => { if (state.phase === 'play') showPanel('status'); else pwa.refresh(); });
+$('#dim').addEventListener('click', hidePanel);
 $('#panelClose').addEventListener('click', hidePanel);
 for (const b of document.querySelectorAll('.tool[data-panel]')) {
   b.addEventListener('click', () => (state.openPanelName === b.dataset.panel ? hidePanel() : showPanel(b.dataset.panel)));
 }
 const VIEWS = [['nest', '壓克力巢'], ['annex', '石膏巢'], ['all', '全部']];
-$('#tableBtn').addEventListener('click', () => goTable());
+room.onTable = () => goTable();
+room.onTurned = () => { $('#roomHint').textContent = '點一下桌子，進去看螞蟻'; };
+$('#btnRoomView').addEventListener('click', () => room.reset());
 $('#tableCard').addEventListener('click', () => goTable());
 $('#btnRoom').addEventListener('click', () => goRoom());
 $('#btnFit').addEventListener('click', () => {

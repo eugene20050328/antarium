@@ -153,6 +153,7 @@ export function validateSave(save) {
       if (!b || typeof b.id !== 'string' || bids.has(b.id)) { e.push('卵、幼蟲或蛹的編號無效或重複'); break; }
       bids.add(b.id);
       if (!['egg', 'larva', 'pupa'].includes(b.stage)) { e.push('發育階段無效'); break; }
+      if (b.pace !== undefined && !(isNum(b.pace) && b.pace > 0 && b.pace <= 1)) { e.push('成長速度無效'); break; }
       if (![b.age, b.dur, b.hungry].every((v) => isNum(v) && v >= 0 && v <= 1e9)) { e.push('發育時間無效'); break; }
       if (!(b.at === undefined || (['east', 'south'].includes(b.at) && c.nest && c.nest.type === 'acrylic') || (b.at === 'annex' && save.annex)) || !(b.drop === undefined || (Array.isArray(b.drop) && isNum(b.drop[0]) && isNum(b.drop[1])))) { e.push('卵、幼蟲或蛹的位置無效'); break; }
     }

@@ -20,30 +20,27 @@
 <div id="app">
   <canvas id="stage" aria-label="試管蟻巢畫面"></canvas>
 
-  <!-- 房間：打開遊戲先看到的畫面，點桌子才進到上面的 stage（見 js/room.js） -->
+  <!-- 房間：打開遊戲先看到的畫面，可以轉動；點桌子才進到上面的 stage（見 js/room.js） -->
   <section id="room" class="room" hidden>
-    <div class="room-cam">
-      <img id="roomImg" src="img/room.jpg" width="2112" height="960" alt="">
-      <canvas></canvas>
-      <button type="button" id="tableBtn" class="table-btn" aria-label="點桌子進去看螞蟻"></button>
-    </div>
-    <div class="room-chip room-title"><b>我的房間</b><span id="roomCoins">金幣 0</span></div>
+    <canvas aria-label="我的房間"></canvas>
+    <div class="room-chip room-title"><b>我的房間</b><span class="coins"><svg class="i" width="17" height="17" aria-hidden="true"><use href="#i-coin"/></svg><span id="roomCoins">0</span></span></div>
     <button type="button" id="tableCard" class="room-chip table-card"></button>
-    <p id="roomHint" class="room-chip room-hint">點一下桌子，進去看螞蟻</p>
+    <p id="roomHint" class="room-chip room-hint">點桌子進去・手指滑動可以轉</p>
+    <button type="button" id="btnRoomView" class="room-chip round room-reset" aria-label="回到原本的角度"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-view"/></svg></button>
     <nav class="room-chip room-bar">
       <button type="button" data-panel="shop" class="tool">商店</button>
-      <button type="button" data-panel="backup" class="tool">備份</button>
-      <button type="button" data-panel="status" class="tool">狀態</button>
+      <button type="button" data-panel="settings" class="tool">設定</button>
     </nav>
   </section>
 
   <div id="hud" class="hud" hidden>
     <button id="colonyChip" class="glass colony-chip" type="button" aria-label="族群資訊">
-      <span class="colony-top"><span class="colony-name" id="hudName">—</span><span class="colony-coins" id="hudCoins">金幣 0</span></span>
-      <span class="colony-meta"><span id="hudId">#</span>・<span id="hudCounts">—</span></span>
-      <span class="colony-meta" id="hudBrood">—</span>
-      <span class="colony-meta" id="hudFood">—</span>
-      <span class="colony-save" id="hudSave">尚未儲存</span>
+      <span class="colony-top"><b class="colony-name" id="hudName">—</b><span class="coins"><svg class="i" width="17" height="17" aria-hidden="true"><use href="#i-coin"/></svg><span id="hudCoins">0</span></span></span>
+      <span class="meter" id="mSugar"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-honey"/></svg><span class="bar"><i class="sug"></i></span></span>
+      <span class="meter" id="mWater"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-water"/></svg><span class="bar"><i class="wat"></i></span></span>
+      <span class="meter" id="mProtein"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-worm"/></svg><span class="bar"><i class="pro"></i></span></span>
+      <span class="colony-pop"><svg class="i" width="24" height="20" aria-hidden="true"><use href="#i-ant"/></svg><span id="hudCounts">—</span><span id="hudDoing" class="doing"></span></span>
+      <span class="colony-save" id="hudSave" hidden></span>
     </button>
   </div>
 
@@ -57,32 +54,38 @@
   <div id="banners" class="banners"></div>
 
   <nav id="toolbar" class="toolbar glass" hidden>
-    <button type="button" id="btnRoom" class="tool"><span class="ic">🏠</span><span>房間</span></button>
-    <button type="button" id="btnHunt" class="tool" hidden><span class="ic">🎯</span><span>狩獵</span></button>
-    <button type="button" data-panel="feed" class="tool"><span class="ic">🍯</span><span>餵食</span></button>
-    <button type="button" data-panel="colony" class="tool"><span class="ic">🐜</span><span>族群</span></button>
-    <button type="button" data-panel="shop" class="tool"><span class="ic">🪙</span><span>商店</span></button>
-    <button type="button" data-panel="backup" class="tool"><span class="ic">💾</span><span>備份</span></button>
-    <button type="button" id="btnFit" class="tool"><span class="ic">⤢</span><span>視角</span></button>
-    <button type="button" data-panel="status" class="tool"><span class="ic">ⓘ</span><span>狀態</span></button>
-    <button type="button" id="btnCollapse" class="tool tool-collapse" aria-label="收合工具列"><span class="ic">⌄</span><span>收合</span></button>
+    <button type="button" id="btnRoom" class="tool"><svg class="i" width="28" height="28" aria-hidden="true"><use href="#i-home"/></svg><span>房間</span></button>
+    <button type="button" id="btnHunt" class="tool" hidden><svg class="i" width="28" height="28" aria-hidden="true"><use href="#i-hunt"/></svg><span>狩獵</span></button>
+    <button type="button" data-panel="feed" class="tool"><svg class="i" width="28" height="28" aria-hidden="true"><use href="#i-honey"/></svg><span>餵食</span></button>
+    <button type="button" data-panel="colony" class="tool"><svg class="i" width="34" height="28" aria-hidden="true"><use href="#i-ant"/></svg><span>族群</span></button>
+    <button type="button" data-panel="shop" class="tool"><svg class="i" width="28" height="28" aria-hidden="true"><use href="#i-shop"/></svg><span>商店</span></button>
+    <button type="button" data-panel="settings" class="tool"><svg class="i" width="28" height="28" aria-hidden="true"><use href="#i-gear"/></svg><span>設定</span></button>
   </nav>
   <nav id="huntBar" class="toolbar glass hunt-bar" hidden>
     <span id="huntText" class="hunt-text">—</span>
-    <button type="button" id="huntPause" class="tool"><span class="ic">⏸</span><span class="lb">暫停</span></button>
+    <button type="button" id="huntPause" class="tool"><span class="ic"></span><span class="lb">暫停</span></button>
     <button type="button" id="huntSpeed" class="tool"><span class="ic">1×</span><span class="lb">速度</span></button>
-    <button type="button" id="huntClamp" class="tool"><span class="ic">🤏</span><span class="lb">夾住</span></button>
-    <button type="button" id="huntRemove" class="tool"><span class="ic">✕</span><span class="lb">移除</span></button>
-    <button type="button" id="huntMenu" class="tool"><span class="ic">☰</span><span class="lb">選單</span></button>
+    <button type="button" id="huntClamp" class="tool"><span class="ic"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-clamp"/></svg></span><span class="lb">夾住</span></button>
+    <button type="button" id="huntRemove" class="tool"><span class="ic"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-cross"/></svg></span><span class="lb">移除</span></button>
+    <button type="button" id="huntMenu" class="tool"><span class="ic"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-menu"/></svg></span><span class="lb">選單</span></button>
   </nav>
-  <button type="button" id="btnExpand" class="glass expand-btn" aria-label="展開工具列" hidden>☰</button>
+  <div id="corner" class="corner" hidden>
+    <button type="button" id="btnFit" class="glass round" aria-label="換視角"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-view"/></svg></button>
+    <button type="button" id="btnCollapse" class="glass round" aria-label="收起下方按鈕"><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-down"/></svg></button>
+    <button type="button" id="btnExpand" class="glass round" aria-label="打開下方按鈕" hidden><svg class="i" width="22" height="22" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  </div>
 
   <div id="selCard" class="sel-card glass" hidden></div>
 
+  <div id="dim" class="dim" hidden></div>
   <aside id="panel" class="panel" hidden>
     <header class="panel-head">
+      <button type="button" id="panelBack" class="round soft" aria-label="回上一頁" hidden><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-back"/></svg></button>
       <h2 id="panelTitle">—</h2>
-      <button type="button" id="panelClose" class="icon-btn" aria-label="關閉">✕</button>
+      <button type="button" id="panelEdit" class="round soft" aria-label="改名" hidden><svg class="i" width="18" height="18" aria-hidden="true"><use href="#i-pen"/></svg></button>
+      <button type="button" id="panelHelp" class="round soft" aria-label="說明" hidden>？</button>
+      <span id="panelCoins" class="coins big" hidden><svg class="i" width="21" height="21" aria-hidden="true"><use href="#i-coin"/></svg><span id="panelCoinsNum"></span></span>
+      <button type="button" id="panelClose" class="round soft close" aria-label="關閉">✕</button>
     </header>
     <div id="panelBody" class="panel-body"></div>
   </aside>

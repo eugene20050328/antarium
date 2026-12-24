@@ -114,21 +114,28 @@ export function banner(key, { text, kind = 'info', actions = [] } = {}) {
   }
 }
 
-// ---------- 面板 ----------
-export function openPanel(title, content) {
-  $('#panelTitle').textContent = title;
+// ---------- 內頁 ----------
+// page：pages.js 產生的 { title, kind: 'side' 靠右｜'sheet' 置中, body, help 說明, edit 改名, coins }
+export function openPanel(page, { help = false, onHelp, onBack } = {}) {
+  const el = $('#panel'); const show = (sel, on, fn) => { const b = $(sel); b.hidden = !on; b.onclick = fn || null; };
+  el.className = 'panel ' + page.kind;
+  $('#panelTitle').textContent = page.title;
+  show('#panelBack', !!onBack, onBack); show('#panelEdit', !!page.edit, page.edit); show('#panelHelp', !!page.help, onHelp);
+  $('#panelHelp').classList.toggle('on', help);
+  $('#panelCoins').hidden = page.coins === undefined; $('#panelCoinsNum').textContent = page.coins === undefined ? '' : String(page.coins);
   const body = $('#panelBody');
-  body.innerHTML = '';
-  body.append(content);
-  $('#panel').hidden = false;
+  body.textContent = '';
+  if (help && page.help) body.append(h('div', { class: 'help', id: 'helpBox' }, ...page.help.map((t) => h('p', {}, t))));
+  body.append(page.body);
+  el.hidden = false; $('#dim').hidden = page.kind !== 'sheet';
   body.scrollTop = 0;
-  document.body.classList.add('panel-open');
+  document.body.classList.toggle('panel-open', page.kind === 'side'); document.body.classList.toggle('sheet-open', page.kind === 'sheet');
 }
 
 export function closePanel() {
-  $('#panel').hidden = true;
-  document.body.classList.remove('panel-open');
-  $('#panelBody').innerHTML = '';
+  $('#panel').hidden = true; $('#dim').hidden = true;
+  document.body.classList.remove('panel-open', 'sheet-open');
+  $('#panelBody').textContent = '';
 }
 
 export function kv(pairs) {

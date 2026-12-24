@@ -21,8 +21,8 @@ import { duoGeometry, plasterRooms, plasterTunnels, larderSlot, sceneOf, nestAt 
 import { TEND } from '../js/config.js';
 import { huntQuota } from '../js/hunt.js';
 import { sceneGeometry, tubeOut, tubeClear, zoneAt, larders } from '../js/geometry.js';
-import { RoomView, piecesOf, fitOf, project, rowToY } from '../js/room.js';
-import { ROOM } from '../js/config.js';
+import { RoomView, piecesOf, fitOf } from '../js/room.js';
+import { ROOM, PACE } from '../js/config.js';
 import { Renderer } from '../js/render.js';
 import { Camera } from '../js/camera.js';
 
@@ -1038,11 +1038,11 @@ async function run() {
     expect(!mk((s) => { s.annex = null; }).ok && !mk((s) => { s.colony.equipment = s.colony.equipment.filter((q) => q.type !== 'plaster'); }).ok && !mk((s) => { s.tend.carry = { 'ant-nobody1': { b: s.colony.brood[8].id, to: 'annex' } }; }).ok, '接受無效資料');
   });
 
-  await t('兩座巢照顧 6 天：成長到約 300 隻、沒有餓死，食物與金幣帳目正確；一次結算與分段結算相同', async () => {
+  await t('兩座巢照顧 6 天：滿 100 隻後放慢，成長到 260 隻以上、沒有餓死，食物與金幣帳目正確；一次結算與分段結算相同', async () => {
     const mk = () => { const s = makeSandboxSave('x60', T0); s.colonyId = 'col-00000000-0000-4000-8000-000000000064'; s.feeders = clone(base.feeders); s.economy = Life.newEconomy(2000); Life.buyAnnex(s, T0); s.annex.found = s.annex.open = T0; return s; };
     const s = mk(); const H = 3600000;
     for (let h = 0; h <= 144; h += 6) { for (let m = 0; m < 4; m++) { const now = T0 + h * H + m * 300000; Life.settle(s, now); Life.markActive(s, now); for (const k of ['sugar', 'water']) Life.fillDish(s, k); } if (h % 24 === 0) await yieldUI(); }
-    const c = Life.counts(s); expect(c.workers > 280 && c.workers <= 305 && s.life.stats.diedWorkers === 0, `工蟻 ${c.workers}、死亡 ${s.life.stats.diedWorkers}`);
+    const c = Life.counts(s); expect(c.workers > 255 && c.workers <= 305 && s.life.stats.diedWorkers === 0, `工蟻 ${c.workers}、死亡 ${s.life.stats.diedWorkers}`);
     expect(balanced(s) && validateSave(s).ok && Life.dishCap(s) >= 280, '帳目或盤子容量不對');
     const one = mk(); const many = mk(); many.colony.ants.forEach((a, i) => { Object.assign(a, one.colony.ants[i]); });
     Life.settle(one, T0 + 20 * H); for (let k = 1; k <= 200; k++) Life.settle(many, T0 + k * 0.1 * H);
@@ -1064,11 +1064,26 @@ async function run() {
     return s;
   };
   const SCENES = ['tube', 'acrylic', 'nest', 'duo-tube', 'duo'];
-  await t('房間：桌面座標與圖片像素互相換算誤差小於 0.1 mm；桌子四角都在圖片裡', () => {
-    const B = ROOM.table; let worst = 0;
-    for (let y = -B.d / 2; y <= B.d / 2; y += 0.05) for (const z of [B.z, B.z + 0.06]) { const [, py] = project(0.3, y, z); worst = Math.max(worst, Math.abs(rowToY(py, z) - y)); }
-    expect(worst < 1e-4, `誤差 ${worst}`);
-    for (const x of [-1, 1]) for (const y of [-1, 1]) { const [px, py] = project(x * B.w / 2, y * B.d / 2, B.z); expect(px > 0 && px < ROOM.w && py > 0 && py < ROOM.h, '桌角在圖片外'); }
+  const roomView = () => { const el = document.createElement('div'); el.hidden = true; el.innerHTML = '<canvas></canvas><button id="tableCard"></button>'; const v = new RoomView(el); v.layout(736, 414); return v; };
+  await t('房間：3D 模型的桌子和程式裡的尺寸相同，四面牆與盆栽都分得開', async () => {
+    const r = await fetch('../img/room.bin'); expect(r.ok, '讀不到模型'); const b = await r.arrayBuffer(); const n = new Uint32Array(b, 0, 1)[0]; const H = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n)));
+    expect(H.table[0] === ROOM.table.w && H.table[1] === ROOM.table.d && H.table[2] === ROOM.table.z, `模型的桌子是 ${H.table}`);
+    expect(['core', 'back', 'left', 'right', 'front', 'corner'].every((g) => H.parts.some((q) => q.group === g && q.count > 0)), '缺少某一組');
+    expect(b.byteLength === 4 + n + H.verts * 12 + H.index * 4 && H.parts.reduce((a, q) => a + q.count, 0) === H.index, '檔案長度不對');
+    const ix = new Uint32Array(b.slice(4 + n + H.verts * 12)); let top = 0; for (const v of ix) top = Math.max(top, v); expect(top === H.verts - 1, '索引超出範圍');
+  });
+  await t('房間：轉到任何角度，畫面上的點和桌面上的點都能正確互換；桌子永遠完整在畫面裡', () => {
+    const v = roomView(); let worst = 0; const B = ROOM.table;
+    for (const [w, h] of [[568, 320], [736, 414], [932, 430], [1024, 768]]) for (let az = 0; az < 360; az += 30) for (const el of [ROOM.view.el[0], 32, ROOM.view.el[1]]) {
+      v.vw = w; v.vh = h; Object.assign(v.cam, ROOM.view.home, { az, el }); const m = v.matrix();
+      for (const [x, y] of [[0, 0], [0.7, 0.4], [-0.6, -0.3]]) { const [sx, sy, d] = v.toScreen(x, y, B.z, m); const q = v.toPlane(sx, sy, B.z); worst = Math.max(worst, Math.hypot(q[0] - x, q[1] - y)); expect(d > 0, '桌子跑到鏡頭後面'); expect(v.hitsTable(sx, sy), '點不到桌子'); }
+      for (const x of [-1, 1]) for (const y of [-1, 1]) { const [sx, sy] = v.toScreen(x * B.w / 2, y * B.d / 2, B.z, m); expect(sx > 0 && sx < w && sy > 0 && sy < h, `${w}×${h} 方位 ${az}、仰角 ${el} 時桌角在畫面外`); }
+    }
+    expect(worst < 1e-6, `誤差 ${worst} 公尺`);
+  });
+  await t('房間：鏡頭繞到牆外時，擋在前面的牆會收起來，其他的留著', () => {
+    const v = roomView(); v.g3.head = { room: [-2.15, 2.15, -2.2, 1.55, 2.6] }; const at = (az) => { Object.assign(v.cam, ROOM.view.home, { az }); return [...v.hidden()].sort().join(); };
+    expect(at(0) === 'front' && at(90) === 'right' && at(180) === 'back,corner' && at(270) === 'corner,left', [0, 90, 180, 270].map(at).join('／'));
   });
   await t('房間：五種擺法都完整放在桌面內，也不會壓到桌上的放大鏡和滴管', () => {
     const B = ROOM.table; const props = [[-0.7, -0.37, 0.07], [-0.62, 0.4, 0.03]]; const out = [];
@@ -1077,27 +1092,53 @@ async function run() {
       for (const p of ps) {
         const x0 = (p.r[0] - f.cx) * f.k; const x1 = (p.r[2] - f.cx) * f.k; const y1 = B.cy - (p.r[1] - f.cy) * f.k; const y0 = B.cy - (p.r[3] - f.cy) * f.k;
         edge = Math.min(edge, x0 + B.w / 2, B.w / 2 - x1, y0 + B.d / 2, B.d / 2 - y1);
-        for (const [x, y, r] of props) expect(Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1)) > r, `${name} 的 ${p.id} 壓到桌上的東西`);
+        for (const [x, y, q] of props) expect(Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1)) > q, `${name} 的 ${p.id} 壓到桌上的東西`);
       }
       expect(edge > 0.02, `${name} 離桌邊只剩 ${edge.toFixed(3)} 公尺`); out.push(`${name} ${ps.length} 件`);
     }
     nests.push('房間擺法：' + out.join('、'));
   });
   await t('房間：桌上的縮小模型畫得出五種擺法，螞蟻位置與近看相同（記錄 280 隻時畫一次的時間）', () => {
-    const el = document.createElement('div'); el.innerHTML = '<div class="room-cam"><canvas></canvas><button id="tableBtn"></button></div><button id="tableCard"></button>';
-    const v = new RoomView(el); const r = new Renderer(document.createElement('canvas'), new Camera()); v.layout(736, 414); let ms = 0; let n = 0;
-    const px = v.cv.getContext('2d', { willReadFrequently: true });
+    const v = roomView(); const ren = new Renderer(document.createElement('canvas'), new Camera()); let ms = 0; let n = 0;
     for (const name of SCENES) {
-      const s = sceneSave(name); const spots = r.broodSpots(s, false); v.draw(s, spots); n += spots.length;
+      const s = sceneSave(name); const spots = ren.broodSpots(s, false); v.draw(s, spots); n += spots.length;
       expect(v.key.startsWith(name + ','), `畫成 ${v.key}`);
-      // 蟻后的位置：畫布上那一點應該是深色
-      const q = s.colony.ants[0]; const [x, y] = v.at(q.x - Math.cos(q.a) * q.size * 0.24, q.y - Math.sin(q.a) * q.size * 0.24, v.floorAt(q.x, q.y));
-      const c = px.getImageData(Math.round(x) - 1, Math.round(y) - 1, 3, 3).data; let dark = 999; for (let i = 0; i < c.length; i += 4) dark = Math.min(dark, c[i] + c[i + 1] + c[i + 2]);
+      const q = s.colony.ants[0]; const [bx0, by0, bx1] = v.fit.box; const k = v.live.width / (bx1 - bx0); const x = (q.x - Math.cos(q.a) * q.size * 0.24 - bx0) * k; const y = (q.y - Math.sin(q.a) * q.size * 0.24 - by0) * k;
+      const c = v.live.getContext('2d').getImageData(Math.round(x) - 1, Math.round(y) - 1, 3, 3).data; let dark = 999; for (let i = 0; i < c.length; i += 4) if (c[i + 3] > 200) dark = Math.min(dark, c[i] + c[i + 1] + c[i + 2]);
       expect(dark < 330, `${name}：蟻后的位置沒有畫到螞蟻（亮度 ${dark}）`);
-      if (name === 'duo') { const t0 = performance.now(); for (let i = 0; i < 20; i++) v.draw(s, spots); ms = (performance.now() - t0) / 20; }
+      if (name === 'duo') { const t0 = performance.now(); for (let i = 0; i < 20; i++) v.paintLive(s, spots); ms = (performance.now() - t0) / 20; }
     }
     expect(n > 0, '沒有卵、幼蟲或蛹');
     nests.push(`房間：280 隻每次 ${ms.toFixed(1)} 毫秒，每秒畫 10 次`);
+  });
+
+  // ---------- 成長速度 ----------
+  await t('成長速度分關：100 隻慢一半、1000 隻再慢一半，掉回門檻以下就恢復；只有一張表', () => {
+    expect([5, 99, 100, 121, 999, 1000, 5000].map((n) => Life.paceOf(n).rate).join() === '1,1,0.5,0.5,0.5,0.25,0.25', '門檻不對');
+    expect(PACE.length === 3 && PACE.every((q, i) => !i || (q.from > PACE[i - 1].from && q.rate < PACE[i - 1].rate)), '表的順序不對');
+  });
+  await t('成長速度：已經在巢裡的卵、幼蟲、蛹照原本的時間；滿 100 隻後產的卵從頭到尾都慢一半', () => {
+    // 同一批卵，只差在產下時是 99 隻還是 100 隻
+    const run = (workers) => {
+      const s = makeSandboxSave('x280', T0); s.colonyId = 'col-00000000-0000-4000-8000-000000000077'; s.colony.ants = s.colony.ants.slice(0, workers + 1).map((a) => { const q = { ...a }; delete q.base; return q; }); s.colony.brood = []; s.economy.coins = 0;
+      s.colony.brood.push({ id: 'old', stage: 'egg', age: 0, dur: 1000, hungry: 0 }); let first = null; let done = null; let old = null; const H = 3600000;
+      for (let k = 1; k <= 12 * 120; k++) {
+        s.colony.store = { sugar: 200, water: 200, protein: 0 }; Life.settle(s, T0 + k * 30000);
+        const seen = s.colony.brood.find((b) => b.id !== 'old'); if (!first && seen) first = { id: seen.id, at: k / 120, pace: seen.pace };
+        if (!old && !s.colony.brood.some((b) => b.id === 'old')) old = k / 120; if (first && !done && !s.colony.brood.some((b) => b.id === first.id)) done = k / 120 - first.at; if (old && done) break;
+      }
+      expect(validateSave(s).ok, validateSave(s).errors.join('；')); return { first, done, old, H };
+    };
+    const a = run(98); const b = run(110);
+    expect(!a.first.pace && b.first.pace === 0.5, `產卵時的速度 ${a.first.pace}／${b.first.pace}`);
+    expect(Math.abs(a.old - b.old) < 0.02 && a.old < 1.8, `原本的卵 ${a.old.toFixed(2)}／${b.old.toFixed(2)} 小時`);
+    expect(a.done > 1.25 && a.done < 1.72 && b.done > 2.5 && b.done < 3.4, `新產的卵 ${a.done.toFixed(2)}／${b.done.toFixed(2)} 小時`);
+    nests.push(`成長：99 隻以下 ${a.done.toFixed(1)} 小時、100 隻以上 ${b.done.toFixed(1)} 小時`);
+  });
+  await t('下一隻新工蟻：有蛹時和實際羽化時間相同；只有卵或幼蟲時估得出來', () => {
+    const s = makeSandboxSave('w19', T0); s.colony.store = { sugar: 60, water: 60, protein: 0 }; const n = Life.nextWorker(s); expect(Math.abs(n.left - Life.nextEclosion(s)) < 1, `${n.left}／${Life.nextEclosion(s)}`);
+    s.colony.brood = s.colony.brood.filter((b) => b.stage === 'egg'); const e = Life.nextWorker(s); expect(e.left > 4500 && e.left < 6300 && e.share < 0.05, `只有卵：${e.left}`);
+    s.colony.brood = []; expect(Life.nextWorker(s) === null, '沒有卵時應該是 null');
   });
   await t('280 隻時每步移動計算時間（只記錄，不同裝置會不同）', async () => {
     const s = makeSandboxSave('x280', T0); s.feeders = clone(base.feeders); duoF.setObstacles(dishObstacles(s.feeders)); const sim = new AntSim(duoG, s.colony.ants, { seed: 'speed', field: duoF });

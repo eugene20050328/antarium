@@ -1,0 +1,185 @@
+// 內頁：餵食、族群、商店、設定，以及收在設定裡的備份與開發者資料。
+// 平常只放圖示、量表和按鈕；說明收在標題旁的「？」，除錯用的數字收在「開發者資料」。
+import { ECON, NESTS, HUNT, LIFE, SPECIES, MAX_LOCAL_BACKUPS, APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH } from './config.js';
+import { fmtDateTime, fmtTime } from './util.js';
+import { countAnts } from './schema.js';
+import * as Life from './life.js';
+import { huntStatus } from './hunt.js';
+import { larderSlot } from './geometry.js';
+import { drawNestPreview } from './render.js';
+import { h, kv } from './ui.js';
+import { icon } from './icons.js';
+
+// 一般時間：超過兩天只寫幾天，不寫到分
+export const lasting = (hours) => (hours >= 48 ? `${Math.round(hours / 24)} 天` : hours >= 10 ? `${Math.round(hours)} 小時` : Life.fmtDur(hours * 3600));
+const bar = (kind, share) => h('div', { class: 'bar' + (share <= 0 ? ' empty' : '') }, h('i', { class: kind, style: `width:${Math.round(Math.max(0, Math.min(1, share)) * 100)}%` }));
+const price = (n) => [icon('coin', 17), String(n)];
+const btn = (cls, attrs, ...kids) => h('button', { type: 'button', ...attrs, class: 'btn ' + cls }, ...kids);
+// 「已適應的工蟻 19 / 20 隻」這類原因只拿第一個，卡片上放得下
+const first = (list) => (Array.isArray(list) ? list[0] : list) || '';
+
+export function makePages(state, act) {
+  // ---------- 餵食 ----------
+  function feed() {
+    const s = state.save; const L = s.life; const c = countAnts(s); const M = Life.proteinInfo(s); const pcs = Math.ceil(M.left - 1e-6); const P = HUNT.mealworm;
+    const full = P.meat.reduce((p, q) => p + q, 0); const block = Life.preyBlock(s);
+    const row = (ic, name, num, share, kind, note, button) => h('div', { class: 'feed-row' }, icon(ic, 42), h('div', { class: 'feed-mid' }, h('div', { class: 'feed-name' }, h('b', {}, name), h('span', { id: `num-${kind}` }, num)), bar(kind, share), note), button);
+    const meatNote = s.hunt ? h('small', { id: 'proteinLine' }, huntStatus(s).text.split('\n')[0])
+      : h('small', { id: 'proteinLine', class: c.larvae && M.hours < 1 ? 'warn-text' : '' }, !c.larvae ? '現在沒有幼蟲，不會消耗' : M.left > 0 ? `還能撐 ${lasting(M.hours)}` : '吃完了，幼蟲長得慢');
+    const body = h('div', { class: 'feed' },
+      row('worm', '蛋白質', `${pcs} 份`, M.left / HUNT.barFull, 'pro', meatNote,
+        btn('pro', { id: 'btnPrey', disabled: state.readOnly || !!block, title: block || null, onclick: () => act.startPlacing('prey') }, `放${P.name}`, ...price(P.price))));
+    for (const kind of ['sugar', 'water']) {
+      const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water; const cap = Life.dishCap(s); const q = Life.fillQuote(s, kind); const hungry = L.hunger[kind] > 0; const k = kind === 'sugar' ? 'sug' : 'wat';
+      const label = amt >= cap ? ['已經滿了'] : q.aid ? [`免費領 ${q.add} 滴`] : q.add <= 0 ? ['金幣不夠'] : q.full ? ['加滿', ...price(q.cost)] : [`補 ${Math.round(q.add)} 滴`, ...price(q.cost)];
+      body.append(row(kind === 'sugar' ? 'honey' : 'water', Life.KIND_NAME[kind], `${Math.floor(amt)}／${cap}`, amt / cap, k,
+        h('small', { class: hungry ? 'bad-text' : '' }, amt <= 0 ? h('b', { class: 'bad-text' }, '盤子空了・') : null, hungry ? '巢裡沒有了' : `巢裡還有 ${Math.floor(s.colony.store[kind])}`),
+        btn(k, { id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => act.fill(kind) }, ...label)));
+    }
+    const lock = state.readOnly || !!s.move || !!s.hunt;
+    body.append(h('div', { class: 'ghost-row' }, ...['sugar', 'water'].map((k) => btn('ghost', { id: `btnMove-${k}`, disabled: lock, onclick: () => act.startPlacing(k) }, icon('move', 16), `移動${Life.KIND_NAME[k]}盤`))));
+    return { title: '餵食', kind: 'side', body, help: [
+      `只有幼蟲吃蛋白質：現在 ${c.larvae} 隻，每隻每小時吃 ${LIFE.eat.larva.protein} 份。一隻${P.name}是 ${full} 份。`,
+      '工蟻會自己出門，把糖水和水搬回巢裡。',
+      `金幣不夠時，每小時可以免費領一次 ${ECON.aid.drops} 滴。`,
+      '工蟻太少時圍不住獵物，掙扎時也可能有工蟻死掉。',
+    ] };
+  }
+
+  // ---------- 族群 ----------
+  const EVENT_ICON = { egg: 'egg', larva: 'larva', pupa: 'pupa', worker: 'ant', milestone: 'ant', buy: 'ant', adapted: 'ant', death: 'cross', hunt: 'hunt', protein: 'worm', space: 'home', move: 'home', annex: 'home', delivery: 'honey', vacation: 'moon' };
+  const news = (n) => state.save.events.filter((e) => EVENT_ICON[e.type]).slice(-n).reverse();
+  function colony() {
+    const s = state.save; const c = countAnts(s); const L = s.life; const cap = Life.nestCapacity(s); const wf = Life.workforce(s); const next = Life.nextWorker(s); const pace = Life.paceOf(c.workers);
+    const stage = (ic, n, name, big) => h('div', { class: 'stage' + (big ? ' big' : '') }, h('div', { class: 'ring' }, icon(ic, 40)), h('b', { id: `n-${ic}` }, String(n)), name);
+    const go = () => h('span', { class: 'go' }, '›');
+    const line = h('div', { class: 'stages' }, stage('queen', c.queens, '蟻后'), go(), stage('egg', c.eggs, '卵'), go(), stage('larva', c.larvae, '幼蟲'), go(), stage('pupa', c.pupae, '蛹'), go(), stage('ant', c.workers, '工蟻', true));
+    const nextBox = h('div', { class: 'box' }, '下一隻新工蟻',
+      h('div', { class: 'num', id: 'nextWorker' }, L.vacation ? '休假中' : !next ? '等蟻后產卵' : next.left < 60 ? '快出來了' : `約 ${lasting(next.left / 3600)}`),
+      next && !L.vacation ? bar('ok', next.share) : null,
+      pace.rate < 1 && !L.vacation ? h('small', { id: 'paceNote' }, `滿 ${pace.from} 隻，成長慢下來了`) : null);
+    const room = h('div', { class: 'box' }, '巢裡的空位', h('div', { class: 'num' }, `${c.workers}／${cap}`), bar(c.workers / cap > 0.85 ? 'pro' : 'sug', c.workers / cap),
+      s.move ? moveNote(s) : s.annex ? annexNote(s) : wf.adapting ? h('small', {}, `${wf.adapting} 隻正在適應`) : null);
+    const list = news(3);
+    const box = h('button', { type: 'button', class: 'box news', id: 'goLog', onclick: () => act.showPanel('log') }, '最近發生的事', ...(list.length ? list.map((e) => h('div', { class: 'news-line' }, icon(EVENT_ICON[e.type], 15), h('span', {}, e.text))) : [h('small', {}, '還沒有')]));
+    return { title: s.colony.name, kind: 'sheet', edit: state.readOnly ? null : act.renameColony, body: h('div', {}, line, h('div', { class: 'boxes' }, nextBox, room, box)), help: [
+      `${SPECIES.name}（${SPECIES.sci}）。卵孵化成幼蟲，幼蟲結繭變成蛹，再羽化成工蟻。`,
+      '工蟻滿 100 隻，成長慢一半；滿 1000 隻，再慢一半。',
+      '巢住滿一半之後，蟻后會越來越少產卵。擴建就會恢復。',
+    ] };
+  }
+  function moveNote(s) {
+    const m = Life.moveCensus(s);
+    return h('small', { id: 'moveNote' }, s.move.scouts && !s.move.started ? '搬家中：工蟻正在探路' : `搬家中：${m.nest.queens + m.nest.workers} 隻已進新巢`);
+  }
+  function annexNote(s) {
+    const a = Life.annexCensus(s);
+    return h('small', { id: 'annexHint' }, s.annex.open ? `壓克力巢 ${a.nest.workers}・石膏巢 ${a.annex.workers}` : '工蟻正在探路，回來後才會搬進石膏巢');
+  }
+  function log() {
+    const ul = h('ul', { class: 'list events' });
+    for (const ev of state.save.events.slice(-60).reverse()) ul.append(h('li', {}, h('time', {}, fmtDateTime(ev.t)), ev.text, ev.offline ? h('span', { class: 'muted small' }, '（離線期間）') : null));
+    return { title: '全部紀錄', kind: 'sheet', back: 'colony', body: ul };
+  }
+
+  // ---------- 商店 ----------
+  const art = {};
+  function nestArt(type) {
+    if (!art[type]) { const cv = h('canvas', { class: 'nest-preview', id: type === 'acrylic' ? 'nestPreview' : 'annexPreview' }); drawNestPreview(cv, type, false); cv.style.height = ''; art[type] = cv; }
+    return art[type];
+  }
+  function card({ pic, name, note, noteId, warn, buttons, locked }) {
+    return h('div', { class: 'card' + (locked ? ' locked' : '') }, h('div', { class: 'art' }, pic), h('b', {}, name), h('small', { id: noteId || null, class: warn ? 'warn-text' : '' }, note), h('div', { class: 'card-btns' }, ...buttons));
+  }
+  function shop() {
+    const s = state.save; const w = Life.workforce(s); const tube = s.colony.nest.type === 'test-tube'; const p = ECON.price.worker; const cards = []; const later = []; const top = [];
+    if (s.move) {
+      const m = Life.moveCensus(s); const all = s.colony.ants.length; const inNest = m.nest.queens + m.nest.workers;
+      top.push(h('div', { class: 'box wide' }, h('div', { class: 'feed-name' }, h('b', {}, '搬家中'), h('span', {}, `${inNest}／${all}`)), bar('ok', inNest / all), moveNote(s)));
+    } else if (tube) {
+      const why = Life.moveBlocks(s);
+      cards.push(card({ pic: nestArt('acrylic'), name: NESTS.acrylic.name.replace('透明', ''), noteId: 'moveHint', warn: why.length > 0, note: why.length ? first(why) : `可以搬了，住 ${NESTS.acrylic.capacity} 隻`,
+        buttons: [btn('main', { id: 'btnMoveNest', disabled: state.readOnly || why.length > 0, onclick: act.beginMove }, ...price(NESTS.acrylic.price))] }));
+    }
+    if (!s.annex) {
+      const why = Life.annexBlocks(s); const early = tube || s.move;
+      const plaster = card({ pic: nestArt('plaster'), name: NESTS.plaster.name.replace('仿生', ''), noteId: 'annexState', locked: early, warn: !early && why.length > 0, note: early ? '要先住進壓克力巢' : why.length ? first(why) : `多住 ${NESTS.plaster.capacity} 隻`,
+        buttons: [btn('main', { id: 'btnAnnex', disabled: state.readOnly || why.length > 0, onclick: act.beginAnnex }, ...price(NESTS.plaster.price))] });
+      if (early) later.push(plaster); else cards.push(plaster);
+    }
+    // 工蟻：住試管時先算好還差幾隻才能搬家
+    const lack = tube && !s.move ? w.lack : 0; const why1 = Life.buyBlock(s, 1); const whyN = lack > 1 ? Life.buyBlock(s, lack) : why1;
+    const wait = tube && !s.move && !lack && w.adapting > 0 && w.missing > 0;
+    cards.push(card({ pic: icon('ant', 62), name: '工蟻', noteId: wait ? 'lackOk' : null, warn: !!why1, note: wait ? `${w.adapting} 隻適應完就夠了` : why1 || (w.adapting ? `${w.adapting} 隻適應中` : `${Life.fmtDur(ECON.adaptSeconds)}後開始工作`),
+      buttons: [lack > 0 ? btn('main', { id: 'btnBuyLack', disabled: state.readOnly || !!whyN, onclick: () => act.buyAnts(lack, true) }, `補 ${lack} 隻`, ...price(lack * p)) : null,
+        lack === 1 ? null : btn(lack > 0 ? 'ghost' : 'main', { id: 'btnBuy1', disabled: state.readOnly || !!why1, onclick: () => act.buyAnts(1) }, lack > 0 ? '1 隻' : null, ...price(p))] }));
+    const prey = Life.preyBlock(s); const M = HUNT.mealworm;
+    cards.push(card({ pic: icon('worm', 66), name: M.name, warn: !!prey, note: prey || `${M.meat.reduce((a, b) => a + b, 0)} 份蛋白質`, buttons: [btn('main', { id: 'btnShopPrey', disabled: state.readOnly || !!prey, onclick: () => act.startPlacing('prey') }, ...price(M.price))] }));
+    if (!tube) cards.push(card({ pic: icon('lock', 52), name: '第二種螞蟻', note: '還沒開放', locked: true, buttons: [btn('main', { disabled: true }, '敬請期待')] }));
+    return { title: '商店', kind: 'sheet', coins: s.economy.coins, body: h('div', {}, ...top, h('div', { class: 'cards' }, ...cards, ...later)), help: [
+      `金幣來自螞蟻：搬回 1 滴食物 +${ECON.income.delivery}、產下 1 顆卵 +${ECON.income.egg}、搬回 1 份獵物 +${ECON.income.meat}。`,
+      `有 ${ECON.moveWorkers} 隻適應好的工蟻，就能搬進壓克力巢。`,
+      '買來的工蟻會從餵食區自己走回巢。自己羽化的不用適應。',
+      '圖裡的房間和通道，就是買到的樣子。',
+    ] };
+  }
+
+  // ---------- 設定 ----------
+  function settings() {
+    const s = state.save; const o = state.offline; const labels = !(s.settings && s.settings.nestLabels === false); const vac = !!s.life.vacation; const last = s.settings && s.settings.lastExportAt;
+    const tile = (id, ic, name, note, onclick, { on, disabled } = {}) => h('button', { type: 'button', class: 'tile' + (on ? ' on' : ''), id, disabled: !!disabled, onclick }, icon(ic, 34), h('b', {}, name), h('small', {}, note));
+    const old = !last || Date.now() - last > 3 * 86400000;
+    return { title: '設定', kind: 'sheet', body: h('div', {}, h('div', { class: 'tiles' },
+      tile('btnExport', 'out', '匯出備份', h('span', { class: old ? 'warn-text' : '' }, last ? `上次 ${fmtDateTime(last).slice(5, 16)}` : '還沒匯出過'), act.exportViaShare),
+      tile('goBackup', 'box', '還原備份', '匯入檔案、本機備份', () => act.showPanel('backup')),
+      tile('btnCheckUpdate', 'sync', '檢查更新', `現在 ${APP_VERSION}`, act.checkUpdateNow),
+      s.colony.nest.type === 'acrylic' ? tile('btnLabels', 'tag', '房間名稱', labels ? '顯示中' : '已隱藏', act.toggleLabels, { on: labels, disabled: state.readOnly }) : null,
+      tile(vac ? 'btnVacationEnd' : 'btnVacationStart', 'moon', vac ? '結束休假' : '休假', vac ? '螞蟻暫停中' : '出遠門時暫停', act.toggleVacation, { on: vac, disabled: state.readOnly || (!vac && (!!s.move || !!s.hunt)) }),
+      tile('goStatus', 'tool', '開發者資料', '測試和除錯用', () => act.showPanel('status'))),
+    h('p', { class: 'foot' }, `${o.state === 'ready' ? '✓ 已可離線遊玩' : '離線還沒準備好'}・${state.lastSaveError ? '存檔失敗' : `上次儲存 ${fmtTime(state.lastSaveOk)}`}`)),
+    help: ['每隔幾天匯出一次備份，選「儲存到檔案」。手機弄丟或刪掉遊戲時，靠它救回來。', '休假時螞蟻完全暫停，不吃、不長、不會死。平常短時間離開不用開。'] };
+  }
+  function backup() {
+    const list = state.backups;
+    return { title: '還原備份', kind: 'sheet', back: 'settings', body: h('div', {},
+      h('div', { class: 'btn-row' }, btn('main', { id: 'btnImport', disabled: state.readOnly, onclick: act.pickImportFile }, icon('box', 18), '匯入備份檔'),
+        btn('ghost', { id: 'btnManualBackup', disabled: !state.save, onclick: act.manualBackup }, '現在備份一份')),
+      h('h3', {}, `存在手機裡的備份（最多 ${MAX_LOCAL_BACKUPS} 份）`), list.length ? act.backupButtons(list) : h('p', { class: 'small muted' }, '還沒有'),
+      h('h3', {}, '匯出有問題時'), h('div', { class: 'btn-row' }, btn('ghost', { id: 'btnExportDl', onclick: act.exportViaDownload }, '改用下載'), btn('ghost', { id: 'btnExportText', onclick: act.exportAsText }, '顯示備份文字'))),
+    help: ['匯入前會先檢查檔案，並把現在的進度備份起來。壞掉的檔案不會動到進度。', '手機裡的備份會跟著遊戲一起被刪掉，所以還是要匯出到「檔案」。'] };
+  }
+
+  // ---------- 開發者資料：驗收與除錯用的數字全部集中在這裡 ----------
+  function status() {
+    const o = state.offline; const s = state.save; const wrap = h('div', { class: 'dev' }); const small = (id, text, onclick) => btn('ghost', { id, onclick }, text);
+    wrap.append(h('h3', {}, '版本與離線'), kv([['遊戲版本', APP_VERSION], ['存檔格式', `v${FORMAT_VERSION}`], ['離線快取', o.swVersion || '—'], ['離線狀態', act.offlineText()], ['核心資源', o.total ? `${o.total - (o.missing || []).length} / ${o.total}` : '—'], ['網路', navigator.onLine ? '連線中' : '離線']]));
+    if (o.reason) wrap.append(h('p', { class: 'small bad-text' }, o.reason));
+    if (o.missing && o.missing.length) wrap.append(h('p', { class: 'small bad-text' }, '缺少：' + o.missing.join('、')));
+    wrap.append(h('div', { class: 'btn-row' }, small('btnRecache', '重新準備離線', act.recache)));
+    if (s) {
+      const L = s.life; const c = countAnts(s); const wf = Life.workforce(s); const use = Life.hourlyUse(s); const cap = Life.storeCap(s); const E = s.economy; const R = L.stats.hunts;
+      wrap.append(h('h3', {}, '族群'), kv([['編號', s.colonyId], ['巢', NESTS[s.colony.nest.type].name + (s.annex ? `＋${NESTS[s.annex.type].name}` : '')], ['工蟻', `${c.workers}（已適應 ${wf.adapted}・適應中 ${wf.adapting}）`], ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
+        ['成長速度', `${Life.paceOf(c.workers).rate} 倍`], ['累計', `產卵 ${L.stats.laid}・羽化 ${L.stats.eclosed}・死亡 ${L.stats.diedWorkers + L.stats.diedBrood}`], ['建立時間', fmtDateTime(s.createdAt)], ['最後結算', fmtDateTime(s.lastSettledAt)], ['上次儲存', fmtDateTime(s.savedAt)], ['存檔序號', String(s.revision)]]));
+      wrap.append(h('h3', {}, '食物'), kv([['巢內糖／水', `${s.colony.store.sugar.toFixed(1)}／${s.colony.store.water.toFixed(1)}，上限 ${cap}`], ['每小時消耗', `糖 ${use.sugar.toFixed(1)}・水 ${use.water.toFixed(1)} 滴`], ['獵物放在', larderText(s) || '—'], ['外出覓食', `${L.trips.length} 隻`],
+        ['累計搬回', `糖 ${L.stats.delivered.sugar.toFixed(0)}・水 ${L.stats.delivered.water.toFixed(0)} 滴`], ['狩獵', `成功 ${R.won}・搬回 ${R.meat} 份・損失 ${R.lost} 隻`]]));
+      wrap.append(h('h3', {}, '收支'), kv([['收入', `搬食物 ${E.earned.delivery}・產卵 ${E.earned.egg}・獵物 ${E.earned.meat}${E.earned.backpay ? `・補發 ${E.earned.backpay}` : ''}`], ['支出', `糖水 ${E.spent.sugar}・飲水 ${E.spent.water}・工蟻 ${E.spent.worker}・獵物 ${E.spent.prey}・巢 ${E.spent.nest}`]]));
+    }
+    wrap.append(h('h3', {}, '存檔'), kv([['執行模式', state.standalone ? '主畫面 App（正式）' : '瀏覽器預覽'], ['資料庫', DB_NAME], ['路徑', BASE_PATH], ['持久儲存', state.storage.persisted === null ? '不支援或未知' : state.storage.persisted ? '已允許' : '未允許'], ['已用空間', state.storage.usage === null ? '—' : `${Math.round(state.storage.usage / 1024)} KB`]]));
+    if (state.sim) {
+      const st = state.sim.stats; const mins = Math.max(0, (Date.now() - state.navCheck.since) / 60000);
+      wrap.append(h('h3', {}, '移動檢查（本次開啟後）'), kv([['觀察時間', `${mins.toFixed(1)} 分鐘`], ['穿牆偵測', state.navCheck.frames ? h('span', { class: 'bad-text' }, `${state.navCheck.frames} 次（${state.navCheck.ants.size} 隻）`) : h('span', { class: 'ok-text' }, '0 次')], ['瞬移', st.teleports ? h('span', { class: 'bad-text' }, String(st.teleports)) : h('span', { class: 'ok-text' }, '0 次')],
+        ['卡住後重新尋路', `${st.replans} 次（最長卡住 ${st.maxStuck.toFixed(1)} 秒）`], ['載入時位置修正', `${st.repairs} 隻`]]),
+      h('div', { class: 'btn-row' }, small('btnDebugNav', state.debugNav ? '隱藏可走範圍與路線' : '顯示可走範圍與路線', act.toggleDebug), small('btnRefresh', '更新數字', () => act.showPanel('status', true))));
+    }
+    const link = (id, kind, text) => h('a', { class: 'btn ghost linkbtn', id, href: `${BASE_PATH}?sandbox=${kind}` }, text);
+    wrap.append(h('h3', {}, '測試存檔'), h('p', { class: 'small muted' }, '使用另外的資料庫，不會動到正式族群。'),
+      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
+    return { title: '開發者資料', kind: 'sheet', back: 'settings', body: wrap };
+  }
+  function larderText(s) {
+    const n = {}; const total = Math.ceil(s.colony.store.protein - 1e-6);
+    for (let i = 0; i < total; i++) { const p = larderSlot(s, i); n[p.name] = (n[p.name] || 0) + 1; }
+    return Object.entries(n).map(([k, v]) => `${k} ${v} 份`).join('・');
+  }
+  return { feed, colony, log, shop, settings, backup, status };
+}

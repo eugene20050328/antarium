@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.7.6';
+export const APP_VERSION = '0.8.6';
 export const FORMAT_VERSION = 5;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -99,12 +99,15 @@ export const WORLD = {
 // 繪圖：裝置像素比上限（降低舊手機負擔，不影響遊戲資料）
 export const MAX_DPR = 2;
 
-// 房間圖（img/room.jpg）的大小、拍攝的鏡頭與桌子位置（公尺）。必須與 dev/make_room.py 相同，桌上的巢才會貼在桌面上
+// 3D 房間（模型與貼圖由 dev/make_room.py 產生）。單位是公尺，角度是度
 export const ROOM = {
-  w: 2112, h: 960,
-  cam: { at: [0, -2.75, 2.62], to: [0, 0.3, 0.93], lens: 28.5, sensor: 20.25 },
-  // useW／useD：巢最多占桌面多大；maxK：最多放大到每 mm 幾公尺（只是展示用的比例）
+  // 桌子必須與 dev/make_room.py 相同。useW／useD：巢最多占桌面多大；maxK：最多放大到每 mm 幾公尺（只是展示用的比例）
   table: { z: 0.74, w: 1.7, d: 1.0, cy: 0.02, useW: 1.42, useD: 0.84, maxK: 0.0054 },
+  view: {
+    home: { az: 0, el: 30, d: 3.45, x: 0, y: 0.05, z: 0.96 },   // 一開始站的位置：方位、仰角、距離、看著哪裡
+    el: [14, 72], d: [1.5, 3.9], turn: 0.32, spin: 260,         // 可調的範圍；手指滑 1 點轉幾度；放開後最快每秒滑幾度
+    fov: 39, fovX: 62, wallMargin: 0.12,
+  },
 };
 
 // 螞蟻移動（世界單位：公釐、秒）。移動只依時間計算，與鏡頭縮放無關。
@@ -126,6 +129,11 @@ export const DISH = {
   headR: 2.9,      // 頭與大顎可以伸過盤緣，但最多到這裡
   mouthR: 3.3,     // 取食時大顎停在離盤心這麼遠的地方（剛好碰到液面）
 };
+
+// ---------- 成長速度（所有螞蟻共用這一張表） ----------
+// 工蟻達到 from 隻之後，產卵與發育的速度變成 rate 倍。掉回門檻以下時恢復，讓族群救得回來。
+// 速度在產卵時決定，之後不變：已經在巢裡的卵、幼蟲、蛹照原本的時間長完
+export const PACE = [{ from: 0, rate: 1 }, { from: 100, rate: 0.5 }, { from: 1000, rate: 0.25 }];
 
 // ---------- 第 3、4 天：食物與生命週期（遊戲參數，全部集中在這裡） ----------
 // 單位：時間為秒，食物為「滴」。這些是遊戲節奏，不是真實生物數據。
@@ -199,6 +207,7 @@ export const HUNT = {
   relay: 7,            // 被叫到的工蟻出門途中，會再帶上離這麼近的同伴（mm）
   // 最多幾隻一起參與：工蟻少時約六成，23 隻以上每多 4 隻多 1 隻，最多 30 隻
   share: 0.6, shareTo: 23, moreEvery: 4, maxHunters: 30,
+  barFull: 48,         // 蛋白質量表到這麼多份算滿（只影響畫面）
   remindFrom: 12,      // 工蟻至少幾隻，才提醒缺蛋白質（太少時抓不到獵物）
   minAllies: 3,        // 被甩開後，身邊至少有幾隻同伴才會再上
   close: 17,           // 離獵物這麼近才開始挑咬的位置，之前先一路走過去（mm）

@@ -4,7 +4,7 @@
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, NESTS, ECON, HUNT, ANNEX } from './config.js';
+import { LIFE, NESTS, ECON, HUNT, ANNEX, PACE } from './config.js';
 import { SITES, siteOf, nestAt, tubeClear } from './geometry.js';
 import { fnv1a, newAntId } from './util.js';
 
@@ -96,6 +96,9 @@ export const nestCapacity = (save) => NESTS[nestType(save)].capacity + (annexOpe
 export const nestName = (save) => (annexOpen(save) ? '兩座巢' : NESTS[nestType(save)].name);
 // 食物盤容量：基本 60 滴；工蟻多了就能多放一些，否則大族群很快就吃光
 export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.colony.ants.length - 1) / 10) * 10);
+
+// 目前的成長速度：PACE 裡符合的最後一列
+export const paceOf = (workers) => PACE.reduce((a, q) => (workers >= q.from ? q : a));
 
 export function spaceFactor(c, cap) {
   return Math.max(0, Math.min(1, (cap - c.workers - 0.5 * c.brood) / (cap * 0.5)));
@@ -190,7 +193,7 @@ function step(save, k) {
         L.milestones[mark] = t;
         event(save, 'space', `${nestName(save)}空間快滿了，蟻后產卵變慢${mark === 'space' ? '（可以搬進較大的巢）' : mark === 'space-acrylic' ? '（可以再接一座石膏巢）' : ''}`, t, away);
       }
-      L.layAcc = round3(L.layAcc + LIFE.layPerHour * fed * sf * dt / 3600);
+      L.layAcc = round3(L.layAcc + LIFE.layPerHour * paceOf(c.workers).rate * fed * sf * dt / 3600);
       while (L.layAcc >= 1) { L.layAcc = round3(L.layAcc - 1); layEgg(save, t, away); }
     }
   }
@@ -227,11 +230,11 @@ function step(save, k) {
       }
       if (b.age >= b.dur) {
         if (b.stage === 'egg') {
-          b.stage = 'larva'; b.age = 0; b.dur = Math.round(between(LIFE.larva, rand(seed, 'larva', b.id)));
+          b.stage = 'larva'; b.age = 0; b.dur = Math.round(between(LIFE.larva, rand(seed, 'larva', b.id)) / (b.pace || 1));
           S.hatched++;
           if (!L.milestones.firstLarva) { L.milestones.firstLarva = t; event(save, 'larva', '第一批卵孵化成幼蟲，工蟻開始餵食', t, away); }
         } else if (b.stage === 'larva') {
-          b.stage = 'pupa'; b.age = 0; b.dur = Math.round(between(LIFE.pupa, rand(seed, 'pupa', b.id)));
+          b.stage = 'pupa'; b.age = 0; b.dur = Math.round(between(LIFE.pupa, rand(seed, 'pupa', b.id)) / (b.pace || 1));
           S.pupated++;
           if (!L.milestones.firstPupa) { L.milestones.firstPupa = t; event(save, 'pupa', '第一隻幼蟲吐絲結繭，進入蛹期', t, away); }
         } else {
@@ -306,7 +309,9 @@ function spawnPoint(save, b) {
 function layEgg(save, t, away) {
   const L = save.life;
   const id = 'b' + L.nextId++;
-  save.colony.brood.push({ id, stage: 'egg', age: 0, dur: Math.round(between(LIFE.egg, rand(save.colonyId, 'egg', id))), hungry: 0 });
+  const { rate } = paceOf(counts(save).workers);
+  // pace：這顆從產下到羽化都用同一個速度（1 倍時不記，和舊存檔相同）
+  save.colony.brood.push({ id, stage: 'egg', age: 0, dur: Math.round(between(LIFE.egg, rand(save.colonyId, 'egg', id)) / rate), hungry: 0, ...(rate < 1 ? { pace: rate } : {}) });
   L.stats.laid++;
   earn(save, 'egg', ECON.income.egg);
   if (save.move && siteOf(queenOf(save).x) === 'nest') save.move.placed.push(id);   // 蟻后已在新巢，卵就產在新巢
@@ -713,6 +718,17 @@ export function nextEclosion(save) {
   let best = null;
   for (const b of save.colony.brood) if (b.stage === 'pupa') { const r = b.dur - b.age; if (best === null || r < best) best = r; }
   return best === null ? null : Math.max(0, best);
+}
+
+// 最快長成工蟻的那一顆：大約還要幾秒、走完幾成。還沒到的階段用平均時間估，所以是「約」
+export function nextWorker(save) {
+  const mean = (r) => (r[0] + r[1]) / 2; const fed = save.colony.store.protein > 0 ? 1 + LIFE.proteinBoost : 1; let best = null;
+  for (const b of save.colony.brood) {
+    const p = b.pace || 1; const E = mean(LIFE.egg) / p; const V = mean(LIFE.larva) / p / fed; const U = mean(LIFE.pupa) / p; const now = Math.max(0, b.dur - b.age) / (b.stage === 'larva' ? fed : 1);
+    const left = b.stage === 'egg' ? now + V + U : b.stage === 'larva' ? now + U : now;
+    if (!best || left < best.left) best = { left, share: Math.max(0, Math.min(1, 1 - left / (E + V + U))) };
+  }
+  return best;
 }
 
 export function fmtDur(sec) {

@@ -42,6 +42,8 @@ for f in ['css/style.css', 'manifest.webmanifest', 'index.html']:
 idx = (root / 'index.html').read_text(encoding='utf-8')
 for m in re.finditer(r'(?:src|href)="([^"]+)"', idx):
     u = m.group(1)
+    if u.startswith('#'):
+        continue   # 頁面裡的圖示
     if u.startswith('/') or u.startswith('http'):
         errors.append(f'index.html 使用了絕對路徑：{u}')
     elif not (root / u).exists():

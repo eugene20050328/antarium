@@ -97,8 +97,8 @@ def db_read(page):
 
 def hud(page):
     return page.evaluate("""() => ({ name: document.querySelector('#hudName').textContent,
-      id: document.querySelector('#hudId').textContent, counts: document.querySelector('#hudCounts').textContent,
-      save: document.querySelector('#hudSave').textContent,
+      id: '#' + window.__antarium.state.save.colonyId.slice(0, 8), counts: document.querySelector('#hudCounts').textContent,
+      save: document.querySelector('#hudSave').hidden && window.__antarium.state.lastSaveOk ? '已儲存' : document.querySelector('#hudSave').textContent,
       colonyId: window.__antarium.state.save && window.__antarium.state.save.colonyId,
       version: window.__antarium.version })""")
 
@@ -108,13 +108,21 @@ def wait_play(page, timeout=15000):
 
 
 
+def go(pg, name):
+    """用介面打開一頁。0.8 起備份與開發者資料收在「設定」裡；舊版還在下方按鈕上"""
+    if not pg.is_hidden('#panel'):
+        pg.click('#panelClose')
+    if name in ('backup', 'status') and not pg.query_selector(f'#toolbar .tool[data-panel={name}]'):
+        pg.click('#toolbar .tool[data-panel=settings]'); pg.click('#goBackup' if name == 'backup' else '#goStatus')
+    else:
+        pg.click(f'#toolbar .tool[data-panel={name}]')
+
+
 def rename(pg, name):
     """用介面改名：確保族群面板開著再按「修改名稱」"""
-    if pg.is_hidden('#panel') or pg.text_content('#panelTitle') != '族群':
-        if not pg.is_hidden('#panel'):
-            pg.click('#panelClose')
-        pg.click('#colonyChip')
-    pg.click('#btnRename')
+    if not pg.is_hidden('#panel'):
+        pg.click('#panelClose')
+    pg.click('#colonyChip'); pg.click('#panelEdit')
     pg.fill('#nameInput', name)
     pg.click('#modal .btn.primary')
     # 等到真的寫進資料庫（避免太快關閉分頁）
@@ -150,22 +158,22 @@ def day5(browser, base):
         pg.goto(base); pg.wait_for_selector('#btnCreate')
         pg.click('#btnCreate'); pg.fill('#nameInput', '正式族群'); pg.click('#modal .btn.primary'); wait_play(pg); pg.clock.run_for(1000)
         pg.evaluate("window.__antarium.saveNow('t')"); pg.clock.run_for(500)
-        pg.click('#toolbar .tool[data-panel=status]'); pg.clock.run_for(200)
+        go(pg, 'status'); pg.clock.run_for(200)
         with pg.expect_navigation():
             pg.click('#goW19')
         wait_play(pg); pg.clock.run_for(800)
         official = json.dumps(main_db(pg)['save'], sort_keys=True)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300)
+        go(pg, 'shop'); pg.clock.run_for(300)
         a = pg.evaluate("({ hint: document.querySelector('#moveHint').textContent, dis: document.querySelector('#btnMoveNest').disabled, lack: document.querySelector('#btnBuyLack').textContent })")
         pg.screenshot(path=str(OUT / 'shop_w19.png'))
         pg.click('#btnBuyLack'); pg.clock.run_for(100); pg.locator('#modal .btn.primary').dblclick(); pg.clock.run_for(800)
-        b = pg.evaluate("({ hint: document.querySelector('#moveHint').textContent, dis: document.querySelector('#btnMoveNest').disabled, lack: !!document.querySelector('#btnBuyLack'), ok: (document.querySelector('#lackOk')||{}).textContent, coins: window.__antarium.state.save.economy.coins, hud: document.querySelector('#hudCounts').textContent })")
-        pg.clock.fast_forward(29 * 60 * 1000); pg.clock.run_for(1500); pg.click('#panelClose'); pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300)
+        b = pg.evaluate("({ hint: document.querySelector('#moveHint').textContent, dis: document.querySelector('#btnMoveNest').disabled, lack: !!document.querySelector('#btnBuyLack'), ok: (document.querySelector('#lackOk')||{}).textContent, coins: window.__antarium.state.save.economy.coins, hud: document.querySelector('.colony-pop').textContent })")
+        pg.clock.fast_forward(29 * 60 * 1000); pg.clock.run_for(1500); go(pg, 'shop'); pg.clock.run_for(300)
         c1 = pg.evaluate("({ w: window.__antarium.Life.workforce(window.__antarium.state.save), dis: document.querySelector('#btnMoveNest').disabled })")
-        pg.clock.fast_forward(90 * 1000); pg.clock.run_for(1500); pg.click('#panelClose'); pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300)
+        pg.clock.fast_forward(90 * 1000); pg.clock.run_for(1500); go(pg, 'shop'); pg.clock.run_for(300)
         c2 = pg.evaluate("({ w: window.__antarium.Life.workforce(window.__antarium.state.save), dis: document.querySelector('#btnMoveNest').disabled })")
-        ok = (a['dis'] and '19 / 20' in a['hint'] and '1 隻（20 金幣）' in a['lack'] and b['dis'] and not b['lack'] and '不用再買' in (b['ok'] or '') and b['coins'] == 380
-              and '適應中 1' in b['hud'] and c1['dis'] and c1['w']['adapted'] == 19 and not c2['dis'] and c2['w']['adapted'] == 20)
+        ok = (a['dis'] and '19 / 20' in a['hint'] and '補 1 隻' in a['lack'] and '20' in a['lack'] and b['dis'] and not b['lack'] and '適應完就夠了' in (b['ok'] or '') and b['coins'] == 380
+              and '1 隻適應中' in b['hud'] and c1['dis'] and c1['w']['adapted'] == 19 and not c2['dis'] and c2['w']['adapted'] == 20)
         record('P42', '19 隻不能搬：補足差額只買 1 隻，連點只扣一次；適應滿 30 分鐘變 20 隻才能搬', ok, '搬家鈕停用 → 買 1 隻剩 380 金幣、不再提供購買差額 → 29 分鐘仍停用 → 30 分鐘後可用',
                f"{a['hint']}；按鈕「{a['lack']}」；購買後 {b['coins']} 金幣、{b['hud']}；29 分鐘後 {c1['w']['adapted']} 隻（{'停用' if c1['dis'] else '可用'}）；30 分鐘後 {c2['w']['adapted']} 隻（{'停用' if c2['dis'] else '可用'}）",
                '狀態 → 測試：19 隻工蟻 → 商店')
@@ -188,7 +196,7 @@ def day5(browser, base):
         pg = ctx.new_page(); attach(pg, 'move'); pg.clock.install(time=1798000000)
         pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); pg.clock.run_for(800)
         rep0 = pg.evaluate(CENSUS)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300)
+        go(pg, 'shop'); pg.clock.run_for(300)
         prev = pg.evaluate('''() => { const c = document.querySelector('#nestPreview'); const g = c.getContext('2d'); const N = %s; const k = c.width / (N.x1 - N.x0 + 12);
           const lum = (x, y) => { const d = g.getImageData(Math.round((x - N.x0 + 6) * k), Math.round((y - N.y0 + 6) * k), 1, 1).data; return 0.3 * d[0] + 0.59 * d[1] + 0.11 * d[2]; };
           return { rooms: N.rooms.map(r => Math.round(lum((r.r[0] + r.r[2]) / 2, (r.r[1] + r.r[3]) / 2))), wall: Math.round(lum(520, 33)) }; }''' % NEST_JSON)
@@ -232,7 +240,7 @@ def day5(browser, base):
 
         # P46 關掉房間名稱仍分得出房間與牆
         pg.click('#btnFit'); pg.clock.run_for(400); pg.screenshot(path=str(OUT / 'nest_labels.png'))
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(200); pg.click('#btnLabels'); pg.clock.run_for(300); pg.click('#panelClose'); pg.clock.run_for(300)
+        go(pg, 'settings'); pg.clock.run_for(200); pg.click('#btnLabels'); pg.clock.run_for(300); pg.click('#panelClose'); pg.clock.run_for(300)
         pg.screenshot(path=str(OUT / 'nest_nolabels.png'))
         lum = pg.evaluate('''() => { const A = window.__antarium; const cv = document.querySelector('#stage'); const g = cv.getContext('2d'); const N = %s; const k = cv.width / cv.clientWidth;
           const lum = (x, y) => { const [sx, sy] = A.camera.worldToScreen(x, y); const d = g.getImageData(Math.round(sx * k) - 3, Math.round(sy * k) - 3, 7, 7).data; const v = []; for (let i = 0; i < d.length; i += 4) v.push(0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]); return v.sort((a, b) => a - b)[Math.floor(v.length * 0.7)]; };
@@ -260,7 +268,7 @@ def day5(browser, base):
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
         pg = ctx.new_page(); attach(pg, 'rotate'); pg.clock.install(time=1798000000)
         pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.clock.run_for(500)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(200); pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.click('#modal .btn.primary'); pg.clock.run_for(45000)
+        go(pg, 'shop'); pg.clock.run_for(200); pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.click('#modal .btn.primary'); pg.clock.run_for(45000)
         P = "JSON.stringify(window.__antarium.state.save.colony.ants.map(a => [a.x, a.y]))"
         pg.set_viewport_size({'width': 414, 'height': 736}); time.sleep(0.4); pg.clock.run_for(500); p1 = pg.evaluate(P); pg.clock.run_for(8000); p2 = pg.evaluate(P)
         shown = pg.is_visible('#rotate')
@@ -273,13 +281,13 @@ def day5(browser, base):
         for w, hh in [(568, 320), (667, 375), (736, 414)]:
             pg.set_viewport_size({'width': w, 'height': hh}); pg.clock.run_for(2500)
             tb = pg.evaluate("(() => { const r = document.querySelector('#toolbar').getBoundingClientRect(); return [r.left, r.right, innerWidth, Math.min(...[...document.querySelectorAll('#toolbar .tool')].filter(b => !b.hidden).map(b => Math.min(b.getBoundingClientRect().width, b.getBoundingClientRect().height)))]; })()")
-            if pg.is_hidden('#panel'): pg.click('#toolbar .tool[data-panel=shop]')
+            go(pg, 'shop')
             pg.clock.run_for(200)
             bt = pg.evaluate("(() => { const b = [...document.querySelectorAll('#panelBody button')]; const p = document.querySelector('#panelBody'); return [Math.min(...b.map(x => x.getBoundingClientRect().height)), p.scrollWidth <= p.clientWidth]; })()")
             pg.screenshot(path=str(OUT / f'shop_{w}.png')); pg.click('#panelClose')
             g = tb[0] >= 0 and tb[1] <= tb[2] and tb[3] >= 44 and bt[0] >= 44 and bt[1]; good = good and g
             out.append(f'{w}×{hh}：工具列 {tb[0]:.0f}～{tb[1]:.0f}、最小鍵 {tb[3]:.0f}、商店鈕 {bt[0]:.0f}')
-        record('P50', '七個工具鈕與商店面板在三種橫向尺寸都放得下，觸控熱區至少 44 點', good, '不超出畫面、熱區 ≥ 44', '；'.join(out), '改變視窗大小')
+        record('P50', '下方五個按鈕與商店在三種橫向尺寸都放得下，觸控熱區至少 44 點', good, '不超出畫面、熱區 ≥ 44', '；'.join(out), '改變視窗大小')
         ctx.close()
     except Exception as e:
         record('P49', '搬家時旋轉', False, '暫停', repr(e)[:300] + traceback.format_exc(limit=2), '旋轉')
@@ -299,7 +307,7 @@ def put_prey(pg, x, y, twice=False):
         pg.click('#panelClose')
     if pg.is_hidden('#toolbar'):
         pg.click('#huntMenu')
-    pg.click('#toolbar .tool[data-panel=feed]'); pg.clock.run_for(150); pg.click('#btnPrey'); pg.clock.run_for(150)
+    go(pg, 'feed'); pg.clock.run_for(150); pg.click('#btnPrey'); pg.clock.run_for(150)
     sx, sy = pg.evaluate(f'window.__antarium.camera.worldToScreen({x}, {y})')
     pg.mouse.click(sx, sy)
     if twice:
@@ -420,14 +428,14 @@ def day7(browser, origin, a_builds):
             deploy(pathlib.Path(first), 'day1'); deploy(cur, 'now')
             ctx = browser.new_context(viewport={'width': 736, 'height': 414}, accept_downloads=True); pg = ctx.new_page(); attach(pg, 'day1')
             pg.goto(origin + '/day1/'); pg.wait_for_selector('#btnCreate', timeout=15000); pg.click('#btnCreate'); pg.fill('#nameInput', '試管一號'); pg.click('#modal .btn.primary'); wait_play(pg); time.sleep(0.5)
-            pg.click('#toolbar .tool[data-panel=backup]')
+            go(pg, 'backup')
             with pg.expect_download() as dl: pg.click('#btnExportDl')
             f = OUT / 'day1_backup.json'; dl.value.save_as(str(f)); old = json.loads(f.read_text(encoding='utf-8'))
             pg2 = ctx.new_page(); attach(pg2, 'day1-now'); pg2.goto(origin + '/now/'); pg2.wait_for_selector('#btnImportWelcome')
             pg2.click('#btnImportWelcome'); pg2.set_input_files('#fileInput', str(f)); pg2.wait_for_selector('#importConfirm'); pg2.click('#modal .btn.primary'); wait_play(pg2); time.sleep(1.5)
             n = pg2.evaluate("(() => { const s = window.__antarium.state.save; return { id: s.colonyId, name: s.colony.name, ids: s.colony.ants.map(a => a.id).sort().join(), v: s.formatVersion, rep: window.__antarium.state.sim.stats.repairs }; })()")
             bad = OUT / 'day1_broken.json'; bad.write_text(f.read_text(encoding='utf-8')[:900], encoding='utf-8')
-            pg2.click('#toolbar .tool[data-panel=backup]'); pg2.click('#btnImport'); pg2.set_input_files('#fileInput', str(bad)); pg2.wait_for_selector('#importError'); pg2.click('#modal .btn.primary')
+            go(pg2, 'backup'); pg2.click('#btnImport'); pg2.set_input_files('#fileInput', str(bad)); pg2.wait_for_selector('#importError'); pg2.click('#modal .btn.primary')
             still = pg2.evaluate("window.__antarium.state.save.colonyId") == n['id']
             ids = ','.join(sorted(x['id'] for x in old['save']['colony']['ants']))
             record('P57', f"第一天（0.1.1）的備份匯入 {cur_v}：同一窩；截斷的檔案被拒絕，目前進度不變", n['id'] == old['colonyId'] and n['name'] == '試管一號' and n['ids'] == ids and n['rep'] == 0 and still,
@@ -445,7 +453,7 @@ def day7(browser, origin, a_builds):
         deploy(pathlib.Path(mid), 'mid')
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}); pg = ctx.new_page(); attach(pg, 'mid')
         url = origin + '/mid/?sandbox=w20'; pg.goto(url); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.click('#btnMoveNest'); pg.click('#modal .btn.primary'); time.sleep(48 if '0.4.0' in str(mid) else 82)
+        go(pg, 'shop'); pg.click('#btnMoveNest'); pg.click('#modal .btn.primary'); time.sleep(48 if '0.4.0' in str(mid) else 82)
         b = pg.evaluate(CENSUS); time.sleep(1.2); deploy(cur, 'mid'); pg.evaluate("window.__antarium.pwa.checkForUpdate()")
         pg.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
         with pg.expect_navigation(timeout=20000): pg.click('#banners [data-key=update] .btn.primary')
@@ -485,7 +493,7 @@ def fix044(browser, base):
         ctx.close()
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
         pg = ctx.new_page(); attach(pg, 'scout'); pg.clock.install(time=1798000000); pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.clock.run_for(800)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(200); pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.click('#modal .btn.primary'); pg.clock.run_for(20000)
+        go(pg, 'shop'); pg.clock.run_for(200); pg.click('#btnMoveNest'); pg.clock.run_for(100); pg.click('#modal .btn.primary'); pg.clock.run_for(20000)
         chip = pg.text_content('#needsChip'); texts = set(); early = 0; t_start = 0; pg.screenshot(path=str(OUT / 'scout_20s.png'))
         for i in range(200):
             pg.clock.run_for(1000)
@@ -516,7 +524,7 @@ def day8(browser, origin, base, prev):
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
         pg = ctx.new_page(); attach(pg, 'annex'); pg.clock.install(time=1798000000)
         pg.goto(base + '?sandbox=x60'); wait_play(pg); pg.clock.run_for(800); a = pg.evaluate(NEST8)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300)
+        go(pg, 'shop'); pg.clock.run_for(300)
         prev_ok = pg.evaluate("(() => { const c = document.querySelector('#annexPreview'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const set = new Set(); for (let i = 0; i < d.length; i += 4001) set.add(d[i] >> 4); return c.width > 200 && set.size > 4; })()")
         pg.screenshot(path=str(OUT / 'annex_shop.png'))
         pg.evaluate("document.querySelector('#btnAnnex').click(); document.querySelector('#btnAnnex').click()"); pg.clock.run_for(200)
@@ -549,10 +557,10 @@ def day8(browser, origin, base, prev):
         for _ in range(420):
             pg.clock.run_for(2000); on = pg.evaluate("!!window.__antarium.state.save.hunt")
             if not on: break
-        pg.click('#toolbar .tool[data-panel=feed]'); pg.clock.run_for(300); panel = pg.text_content('#panelBody'); w = pg.evaluate(NEST8); pg.click('#panelClose')
+        go(pg, 'status'); pg.clock.run_for(300); panel = pg.text_content('#panelBody'); w = pg.evaluate(NEST8); pg.click('#panelClose')
         pg.evaluate("window.__antarium.camera.setState({ cx: 520, cy: 26, z: 1.7 })"); pg.clock.run_for(1200); pg.screenshot(path=str(OUT / 'larder.png'))
         m = re.search(r'儲藏室 (\d+) 份・北室 (\d+) 份', panel)
-        record('P64', '有兩座巢時照常狩獵：獵物搬回來堆在儲藏室，放滿 24 份後改放北室，「餵食」面板寫出放在哪裡', not on and bool(m) and int(m.group(1)) == 24 and int(m.group(2)) >= 1 and w['pen'] == 0,
+        record('P64', '有兩座巢時照常狩獵：獵物搬回來堆在儲藏室，放滿 24 份後改放北室', not on and bool(m) and int(m.group(1)) == 24 and int(m.group(2)) >= 1 and w['pen'] == 0,
                '儲藏室 24 份，其餘在北室', f"{m.group(0) if m else '面板沒有寫'}；蛋白質 {w['protein']:.1f}；穿牆 {w['pen']}", '餵食 → 放入麵包蟲 → 等搬完 → 餵食')
         ctx.close()
     except Exception as e:
@@ -580,7 +588,7 @@ def day8(browser, origin, base, prev):
         shutil.copytree(SRC, cur, ignore=IGNORE); deploy(pathlib.Path(prev), 'p54')
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}); pg = ctx.new_page(); attach(pg, 'p54'); url = origin + '/p54/?sandbox=h24'
         pg.goto(url); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); time.sleep(1)
-        put = pg.evaluate("window.__antarium.camera.worldToScreen(392, 60)"); pg.click('#toolbar .tool[data-panel=feed]'); time.sleep(0.3); pg.click('#btnPrey'); time.sleep(0.3); pg.mouse.click(*put); time.sleep(12)
+        put = pg.evaluate("window.__antarium.camera.worldToScreen(392, 60)"); go(pg, 'feed'); time.sleep(0.3); pg.click('#btnPrey'); time.sleep(0.3); pg.mouse.click(*put); time.sleep(12)
         q = "(() => { const s = window.__antarium.state.save; return { ids: s.colony.ants.map(a => a.id).sort().join(), brood: s.colony.brood.map(b => b.id).sort().join(), coins: s.economy.coins, hunt: !!s.hunt, id: s.colonyId, v: s.formatVersion, hp: s.hunt ? s.hunt.hp : null }; })()"
         a = pg.evaluate(q); time.sleep(1.2); deploy(cur, 'p54'); pg.evaluate("window.__antarium.pwa.checkForUpdate()")
         pg.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
@@ -620,7 +628,7 @@ def day9(browser, origin, base, prev):
             for aid, role, x, y, near in pg.evaluate("(() => { const s = window.__antarium.state.save; if (!s.hunt) return []; return Object.entries(s.hunt.roles).map(([id, q]) => { const a = s.colony.ants.find(v => v.id === id); return a ? [id, q.r, a.x, a.y, Math.min(...s.hunt.seg.map(p => Math.hypot(p[0] - a.x, p[1] - a.y)))] : null; }).filter(Boolean); })()"):
                 o = still.get(aid)
                 if role in ('attack', 'guard', 'cut', 'inspect', 'recruit') and near > 16 and o and (x - o[0]) ** 2 + (y - o[1]) ** 2 < .36:
-                    if secs - o[2] >= 2.5: halted.add(aid)
+                    if secs - o[2] >= 4: halted.add(aid)      # 窄處讓路偶爾要等 2～4 秒；以前的毛病會停到 18 秒
                 else: still[aid] = (x, y, secs)
             r = c['r']; first = pg.evaluate("(window.__antarium.state.save.hunt || { firstGrip: 1 }).firstGrip")
             if r.get('recruit') and not first: early = True
@@ -631,18 +639,18 @@ def day9(browser, origin, base, prev):
             if not shot and r.get('grip', 0) >= 8: shot = True; pg.evaluate("window.__antarium.camera.setState({ cx: 389, cy: 58, z: 1.7 })"); pg.clock.run_for(60); pg.screenshot(path=str(OUT / 'hunt9.png'))
         e = pg.evaluate(HUNT); pg.evaluate("window.__antarium.camera.setState({ cx: 484, cy: 26, z: 2.4 })"); pg.clock.run_for(1200); pg.screenshot(path=str(OUT / 'pile9.png'))
         record('P67', '60 隻工蟻狩獵：先咬住並在原地放出費洛蒙，咬住之前沒有工蟻回巢叫人；圍攻 15～30 隻；趕過去的不停在半路；12 份搬回後看得到', not early and puffs >= 1 and 15 <= most <= 30 and grips >= 8 and not e['on'] and e['stats']['meat'] == 12 and e['protein'] > 11 and e['pen'] == 0 and e['tele'] == 0 and not halted,
-               '順序正確；同時圍攻 15～30 隻；沒有停在半路；搬回 12 份', f"停在半路 {len(halted)} 隻；咬住前{'有' if early else '沒有'}工蟻回巢；費洛蒙最多 {puffs} 團；最多 {most} 隻圍攻、{grips} 隻同時咬住；{secs:.0f} 秒結束；搬回 {e['stats']['meat']} 份、存糧 {e['protein']:.1f}；穿牆 {e['pen']}、瞬移 {e['tele']}", '狀態 → 擴建：60 隻工蟻 → 餵食 → 放入麵包蟲')
+               '順序正確；同時圍攻 15～30 隻；沒有停在半路；搬回 12 份', f"停在半路 4 秒以上 {len(halted)} 隻；咬住前{'有' if early else '沒有'}工蟻回巢；費洛蒙最多 {puffs} 團；最多 {most} 隻圍攻、{grips} 隻同時咬住；{secs:.0f} 秒結束；搬回 {e['stats']['meat']} 份、存糧 {e['protein']:.1f}；穿牆 {e['pen']}、瞬移 {e['tele']}", '狀態 → 擴建：60 隻工蟻 → 餵食 → 放入麵包蟲')
         # P68 蛋白質
-        q = "(() => { const s = window.__antarium.state.save; return { hud: document.querySelector('#hudFood').textContent, warn: !!document.querySelector('#hudFood .warn-text:last-child') && document.querySelector('#hudFood .warn-text:last-child').textContent !== '', chip: document.querySelector('#needsChip').hidden ? '' : document.querySelector('#needsChip').textContent, p: s.colony.store.protein, ev: s.events.filter(e => e.type === 'protein').length }; })()"
-        a = pg.evaluate(q); pg.click('#toolbar .tool[data-panel=feed]'); pg.clock.run_for(300); text = pg.text_content('#panelBody'); line = pg.text_content('#proteinLine')
+        q = "(() => { const s = window.__antarium.state.save; const m = document.querySelector('#mProtein'); return { hud: m.getAttribute('aria-label'), wide: parseFloat(m.querySelector('i').style.width), warn: m.classList.contains('low'), chip: document.querySelector('#needsChip').hidden ? '' : document.querySelector('#needsChip').textContent, p: s.colony.store.protein, ev: s.events.filter(e => e.type === 'protein').length }; })()"
+        a = pg.evaluate(q); go(pg, 'feed'); pg.clock.run_for(300); text = pg.text_content('#panelBody'); line = pg.text_content('#num-pro') + '・' + pg.text_content('#proteinLine')
         top = pg.evaluate("(() => { const p = document.querySelector('#proteinLine').getBoundingClientRect(); const b = document.querySelector('#btnPrey').getBoundingClientRect(); return [p.top, b.bottom, innerHeight]; })()"); pg.screenshot(path=str(OUT / 'protein9.png')); pg.click('#panelClose')
         pg.evaluate("window.__antarium.state.save.colony.store.protein = 0.004"); pg.clock.run_for(25000); b = pg.evaluate(q); pg.screenshot(path=str(OUT / 'protein9_out.png'))
         lay = []; good = True
         for w, hh in [(568, 320), (667, 375), (736, 414)]:
             pg.set_viewport_size({'width': w, 'height': hh}); time.sleep(0.2); pg.clock.run_for(2300)
-            r = pg.evaluate("(() => { const h = document.querySelector('#colonyChip').getBoundingClientRect(); const s = [...document.querySelectorAll('.status-bar .chip')].filter(x => !x.hidden).map(x => x.getBoundingClientRect()); const t = document.querySelector('#toolbar').getBoundingClientRect(); return [h.right, h.bottom, Math.min(...s.map(x => x.left)), Math.max(...s.map(x => x.right)), t.top, innerWidth]; })()"); pg.screenshot(path=str(OUT / f'hud9_{w}.png'))
+            r = pg.evaluate("(() => { const h = document.querySelector('#colonyChip').getBoundingClientRect(); const s = [...document.querySelectorAll('.status-bar .chip')].filter(x => x.getClientRects().length).map(x => x.getBoundingClientRect()); const t = document.querySelector('#toolbar').getBoundingClientRect(); return [h.right, h.bottom, Math.min(...s.map(x => x.left)), Math.max(...s.map(x => x.right)), t.top, innerWidth]; })()"); pg.screenshot(path=str(OUT / f'hud9_{w}.png'))
             g = r[0] <= r[2] and r[1] <= r[4] and r[3] <= r[5]; good = good and g; lay.append(f'{w}×{hh} 左上到 {r[0]:.0f}、右上從 {r[2]:.0f}、工具列 {r[4]:.0f}')
-        record('P68', '蛋白質：左上角和「餵食」最上面都看得到剩幾份、還能撐多久；吃完時變色並提醒；三種橫向尺寸都不重疊', '蛋白質 12' in a['hud'] and '剩 12 份' in line and '大約還能撐' in line and 'null' not in text and top[0] > 0 and top[1] <= top[2] and '蛋白質 0' in b['hud'] and b['warn'] and '蛋白質吃完了' in b['chip'] and b['ev'] == a['ev'] + 1 and good,
+        record('P68', '蛋白質：左上角有量表，「餵食」最上面寫出剩幾份、還能撐多久；吃完時量表變色並提醒；三種橫向尺寸都不重疊', '蛋白質 12' in a['hud'] and '12 份' in line and '還能撐' in line and a['wide'] == 25 and not a['warn'] and 'null' not in text and 'undefined' not in text and top[0] > 0 and top[1] <= top[2] and '蛋白質 0' in b['hud'] and b['warn'] and '蛋白質吃完了' in b['chip'] and b['ev'] == a['ev'] + 1 and good,
                '面板不用往下滑就看得到；吃完記一次事件', f"左上「{a['hud']}」；面板「{line}」；吃完後「{b['chip']}」、事件 +{b['ev'] - a['ev']}；{'；'.join(lay)}", '餵食面板 → 等蛋白質吃完')
         ctx.close()
     except Exception as e:
@@ -652,7 +660,7 @@ def day9(browser, origin, base, prev):
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2)
         pg = ctx.new_page(); attach(pg, 'tube9'); pg.clock.install(time=1798000000)
         pg.goto(base + '?sandbox=w20'); wait_play(pg); pg.clock.run_for(800); a = pg.evaluate(TUBE9)
-        pg.click('#toolbar .tool[data-panel=shop]'); pg.clock.run_for(300); pg.click('#btnMoveNest'); pg.clock.run_for(300); pg.click('#modal .btn.primary'); pg.wait_for_function("window.__antarium.state.save.move", timeout=5000); pg.clock.run_for(500)
+        go(pg, 'shop'); pg.clock.run_for(300); pg.click('#btnMoveNest'); pg.clock.run_for(300); pg.click('#modal .btn.primary'); pg.wait_for_function("window.__antarium.state.save.move", timeout=5000); pg.clock.run_for(500)
         early = False; m = None
         for _ in range(500):
             pg.clock.run_for(1000); m = pg.evaluate(TUBE9)
@@ -679,7 +687,7 @@ def day9(browser, origin, base, prev):
         pg.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
         with pg.expect_navigation(timeout=20000): pg.click('#banners [data-key=update] .btn.primary')
         pg.wait_for_function(f"window.__antarium && window.__antarium.version === '{cur_v}' && !document.querySelector('#hud').hidden", timeout=20000); time.sleep(2.5)
-        b = pg.evaluate(TUBE9); hud = pg.text_content('#hudFood')
+        b = pg.evaluate(TUBE9); hud = pg.get_attribute('#mProtein', 'aria-label')
         for _ in range(60):
             time.sleep(1); c = pg.evaluate(TUBE9)
             if c['stored']: break
@@ -696,7 +704,7 @@ def day9(browser, origin, base, prev):
 # ---------- 0.7：房間與桌子 ----------
 ROOM10 = """(() => { const A = window.__antarium; const s = A.state.save; const seen = (q) => { const e = document.querySelector(q); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'; };
   return { view: A.state.view, room: seen('#room'), stage: seen('#stage'), hud: seen('#colonyChip'), bar: seen('#toolbar'), hunt: seen('#huntBar'), card: document.querySelector('#tableCard').innerText, coins: document.querySelector('#roomCoins').textContent,
-    id: s.colonyId, ids: s.colony.ants.map(a => a.id).sort().join(), workers: s.colony.ants.length - 1, v: s.formatVersion, rev: s.revision, pen: A.state.navCheck.frames, tele: A.state.sim.stats.teleports, rep: A.state.sim.stats.repairs, img: document.querySelector('#roomImg').naturalWidth, draws: A.state.draws, ticks: A.state.sim.stats.ticks }; })()"""
+    id: s.colonyId, ids: s.colony.ants.map(a => a.id).sort().join(), workers: s.colony.ants.length - 1, v: s.formatVersion, rev: s.revision, pen: A.state.navCheck.frames, tele: A.state.sim.stats.teleports, rep: A.state.sim.stats.repairs, img: A.room.g3.gl ? A.room.g3.head.index : 0, cam: { ...A.room.cam }, draws: A.state.draws, ticks: A.state.sim.stats.ticks }; })()"""
 
 
 def wait_room(pg, timeout=15000):
@@ -711,13 +719,13 @@ def day10(browser, origin, base, last):
         ctx = browser.raw_context(**size, has_touch=True); pg = ctx.new_page(); attach(pg, 'room')
         pg.goto(base); pg.click('#btnCreate'); pg.fill('#nameInput', '房間測試'); pg.click('#modal .btn.primary'); wait_room(pg); time.sleep(1.2)
         a = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_new.png'))
-        box = pg.evaluate("(() => { const r = document.querySelector('#tableBtn').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height * .7]; })()")
+        box = pg.evaluate("window.__antarium.room.toScreen(0.2, -0.38, 0.74).slice(0, 2)")
         pg.touchscreen.tap(*box); time.sleep(.2); mid = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_mid.png')); time.sleep(.7); b = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_table.png'))
         pg.tap('#btnRoom'); time.sleep(1); c = pg.evaluate(ROOM10)
         pg.tap('#tableCard'); time.sleep(.9); d = pg.evaluate(ROOM10)
         for _ in range(6): pg.evaluate("window.__antarium.goRoom()"); time.sleep(.08); pg.evaluate("window.__antarium.goTable()"); time.sleep(.08)
         time.sleep(1); e = pg.evaluate(ROOM10); pg.evaluate("window.__antarium.saveNow('t')"); time.sleep(.4); pg.reload(); wait_room(pg); time.sleep(1); f = pg.evaluate(ROOM10); ctx.close()
-        ok_room = lambda q: q['view'] == 'room' and q['room'] and not q['stage'] and not q['hud'] and not q['bar'] and q['img'] == 2112
+        ok_room = lambda q: q['view'] == 'room' and q['room'] and not q['stage'] and not q['hud'] and not q['bar'] and q['img'] > 9000
         ok_table = lambda q: q['view'] == 'table' and not q['room'] and q['stage'] and q['hud'] and q['bar']
         record('P71', '打開後先進房間；點桌子或名牌拉近到螞蟻畫面，按「房間」回來；連續快按不會卡住；重新整理後又從房間開始', ok_room(a) and ok_table(b) and ok_room(c) and ok_table(d) and ok_table(e) and ok_room(f) and a['ids'] == f['ids'] and a['id'] == f['id'] and '房間測試' in a['card'] and '黑棘蟻・工蟻 5' in a['card'],
                '房間 → 桌子 → 房間 → 桌子；族群相同', f"{a['view']} → {b['view']} → {c['view']} → {d['view']}；連按 6 次後 {e['view']}；重新整理 {f['view']}；名牌「{a['card'].replace(chr(10), '｜')}」；個體{'相同' if a['ids'] == f['ids'] else '不同'}", '建立族群 → 點桌子 → 房間 → 點名牌 → 連按 → 重新整理')
@@ -762,8 +770,8 @@ def day10(browser, origin, base, last):
         card = pg.evaluate("document.querySelector('#tableCard').innerText"); rows = []; good = True
         for w, hh in [(568, 320), (667, 375), (736, 414), (844, 390), (932, 430), (1024, 768)]:
             pg.set_viewport_size({'width': w, 'height': hh}); time.sleep(.5)
-            r = pg.evaluate("""(() => { const R = (q) => document.querySelector(q).getBoundingClientRect(); const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; const c = R('#tableCard'), t = R('.room-title'), b = R('.room-bar'), h = R('#roomHint'), k = R('#tableBtn'), im = R('#roomImg'); const chips = [...document.querySelectorAll('.status-bar .chip')].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect());
-              return { over: hit(c, t) || hit(c, b) || hit(c, h) || chips.some(q => hit(q, c) || hit(q, b)), table: k.left >= 0 && k.right <= innerWidth && k.top >= 0 && k.bottom <= innerHeight, cover: im.left <= .5 && im.top <= .5 && im.right >= innerWidth - .5 && im.bottom >= innerHeight - .5, card: [c.left, c.top, c.right, c.bottom].map(Math.round) }; })()"""); pg.screenshot(path=str(OUT / f'room10_{w}.png'))
+            r = pg.evaluate("""(() => { const R = (q) => document.querySelector(q).getBoundingClientRect(); const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; const c = R('#tableCard'), t = R('.room-title'), b = R('.room-bar'), h = R('#roomHint'), k = (() => { const q = [[-.85, -.5], [.85, -.5], [-.85, .5], [.85, .5]].map(([x, y]) => window.__antarium.room.toScreen(x, y, .74)); return { left: Math.min(...q.map(v => v[0])), right: Math.max(...q.map(v => v[0])), top: Math.min(...q.map(v => v[1])), bottom: Math.max(...q.map(v => v[1])) }; })(), im = R('#room canvas'); const v = R('#btnRoomView'); const chips = [...document.querySelectorAll('.status-bar .chip')].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect());
+              return { over: hit(c, t) || hit(c, b) || hit(c, h) || hit(h, v) || hit(c, v) || chips.some(q => hit(q, c) || hit(q, b)), table: k.left >= 0 && k.right <= innerWidth && k.top >= 0 && k.bottom <= innerHeight, cover: im.left <= .5 && im.top <= .5 && im.right >= innerWidth - .5 && im.bottom >= innerHeight - .5, card: [c.left, c.top, c.right, c.bottom].map(Math.round) }; })()"""); pg.screenshot(path=str(OUT / f'room10_{w}.png'))
             pg.evaluate("window.__antarium.goTable(true)"); time.sleep(.2); tb = pg.evaluate("(() => { const t = document.querySelector('#toolbar').getBoundingClientRect(); return [t.left, innerWidth - t.right]; })()"); pg.evaluate("window.__antarium.goRoom(true)"); time.sleep(.1)
             g = not r['over'] and r['table'] and r['cover'] and min(tb) >= 0; good = good and g; rows.append(f"{w}×{hh} {'正常' if g else '有問題 ' + json.dumps(r)}")
         ctx.close()
@@ -780,24 +788,90 @@ def day10(browser, origin, base, last):
         record('P75', '從房間買巢', False, '自動進桌子', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P76 從上一版更新、離線重開
     if not last or not pathlib.Path(last, 'index.html').exists():
-        record('P76', '從 0.6.6 更新', '未測', '同一窩', '未提供 0.6.6（設定 ANTARIUM_LAST_BUILD）', '—'); return
+        record('P76', '從 0.7.6 更新', '未測', '同一窩', '未提供 0.7.6（設定 ANTARIUM_LAST_BUILD）', '—'); return
     try:
         cur = BUILDS / 'cur10'
         if cur.exists(): shutil.rmtree(cur)
-        shutil.copytree(SRC, cur, ignore=IGNORE); deploy(pathlib.Path(last), 'p66')
-        ctx = browser.raw_context(**size); pg = ctx.new_page(); attach(pg, 'p66'); url = origin + '/p66/'
-        pg.goto(url); pg.click('#btnCreate'); pg.fill('#nameInput', '試管一號'); pg.click('#modal .btn.primary'); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); time.sleep(1)
+        shutil.copytree(SRC, cur, ignore=IGNORE); deploy(pathlib.Path(last), 'p76')
+        ctx = browser.raw_context(**size); pg = ctx.new_page(); attach(pg, 'p76'); url = origin + '/p76/'
+        pg.goto(url); pg.click('#btnCreate'); pg.fill('#nameInput', '試管一號'); pg.click('#modal .btn.primary'); wait_room(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); time.sleep(1)
         q = "(() => { const s = window.__antarium.state.save; return { id: s.colonyId, ids: s.colony.ants.map(a => a.id).sort().join(), name: s.colony.name, coins: s.economy.coins, v: s.formatVersion, laid: s.life.stats.laid }; })()"
-        a = pg.evaluate(q); deploy(cur, 'p66'); pg.evaluate("window.__antarium.pwa.checkForUpdate()")
+        a = pg.evaluate(q); deploy(cur, 'p76'); pg.evaluate("window.__antarium.pwa.checkForUpdate()")
         pg.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
         with pg.expect_navigation(timeout=20000): pg.click('#banners [data-key=update] .btn.primary')
         pg.wait_for_function(f"window.__antarium && window.__antarium.version === '{cur_v}'", timeout=20000); wait_room(pg); time.sleep(1.5); b = pg.evaluate(q); r1 = pg.evaluate(ROOM10)
         pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); keys = pg.evaluate("caches.keys()")
-        ctx.set_offline(True); pg.close(); pg = ctx.new_page(); attach(pg, 'p66-offline'); pg.goto(url); wait_room(pg); time.sleep(1.2); c = pg.evaluate(q); r2 = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_offline.png')); ctx.set_offline(False); ctx.close()
-        mine = [k for k in keys if '/p66/' in k]
-        record('P76', f'0.6.6 更新到 {cur_v}：同一窩、同樣的螞蟻；更新後先看到房間；斷網重開房間的圖也在', a['id'] == b['id'] == c['id'] and a['ids'] == b['ids'] == c['ids'] and a['v'] == b['v'] == 5 and b['coins'] >= a['coins'] and r1['view'] == 'room' and r2['view'] == 'room' and r2['img'] == 2112 and len(mine) == 1, '存檔格式不變；舊快取清掉', f"{b['name']}，v{a['v']} → v{b['v']}；更新後 {r1['view']}；離線重開 {r2['view']}、房間圖寬 {r2['img']}；快取 {len(mine)} 份", '0.6.6 建立族群 → 更新 → 斷網重開')
+        ctx.set_offline(True); pg.close(); pg = ctx.new_page(); attach(pg, 'p76-offline'); pg.goto(url); wait_room(pg); time.sleep(1.2); c = pg.evaluate(q); r2 = pg.evaluate(ROOM10); pg.screenshot(path=str(OUT / 'room10_offline.png')); ctx.set_offline(False); ctx.close()
+        mine = [k for k in keys if '/p76/' in k]
+        record('P76', f'0.7.6 更新到 {cur_v}：同一窩、同樣的螞蟻；更新後先看到房間；斷網重開 3D 房間也在', a['id'] == b['id'] == c['id'] and a['ids'] == b['ids'] == c['ids'] and a['v'] == b['v'] == 5 and b['coins'] >= a['coins'] and r1['view'] == 'room' and r2['view'] == 'room' and r2['img'] > 9000 and len(mine) == 1, '存檔格式不變；舊快取清掉', f"{b['name']}，v{a['v']} → v{b['v']}；更新後 {r1['view']}；離線重開 {r2['view']}、模型 {r2['img'] // 3} 個三角形；快取 {len(mine)} 份", '0.7.6 建立族群 → 更新 → 斷網重開')
     except Exception as e:
-        record('P76', '從 0.6.6 更新', False, '同一窩', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
+        record('P76', '從 0.7.6 更新', False, '同一窩', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
+
+
+# ---------- 0.8：遊戲介面、可以轉的 3D 房間、成長分關 ----------
+def drag(pg, x0, y0, x1, y1, steps=8, hold=0):
+    pg.mouse.move(x0, y0); pg.mouse.down(); pg.mouse.move(x1, y1, steps=steps)
+    if hold: time.sleep(hold)
+    pg.mouse.up()
+
+
+def day11(browser, origin, base):
+    size = {'viewport': {'width': 736, 'height': 414}, 'device_scale_factor': 2}
+    # P77 轉動房間
+    try:
+        ctx = browser.raw_context(**size); pg = ctx.new_page(); attach(pg, 'turn'); pg.goto(base); pg.click('#btnCreate'); pg.fill('#nameInput', '轉房間'); pg.click('#modal .btn.primary'); wait_room(pg); time.sleep(1.5)
+        C = "({ ...window.__antarium.room.cam, view: window.__antarium.state.view, hid: [...window.__antarium.room.hidden()].sort().join(), hint: document.querySelector('#roomHint').textContent, frames: window.__antarium.room.g3.frames })"
+        a = pg.evaluate(C); drag(pg, 500, 330, 300, 330, hold=.15); time.sleep(.3); b = pg.evaluate(C); time.sleep(1.2); b2 = pg.evaluate(C); pg.screenshot(path=str(OUT / 'turn_1.png'))
+        seen = {a['hid']}
+        for _ in range(9): drag(pg, 560, 330, 420, 330, steps=4, hold=.12); time.sleep(.35); seen.add(pg.evaluate(C)['hid'])
+        drag(pg, 400, 120, 400, 380, hold=.15); time.sleep(.2); up = pg.evaluate(C); drag(pg, 400, 380, 400, 20, hold=.15); drag(pg, 400, 380, 400, 20, hold=.15); time.sleep(.2); low = pg.evaluate(C)
+        # 這台電腦沒有顯示晶片，每畫一次要 0.1 秒，手速會算不準；量滑行時先不畫
+        FLICK = "(async () => { const G = window.__antarium.room.g3; G.render = () => false; const cv = document.querySelector('#room canvas'); const e = (t, x) => cv.dispatchEvent(new PointerEvent(t, { pointerId: 21, clientX: x, clientY: 330, bubbles: true })); e('pointerdown', 560); for (let i = 1; i <= 8; i++) { await new Promise((r) => setTimeout(r, 12)); e('pointermove', 560 - i * 25); } e('pointerup', 360); const az = window.__antarium.room.cam.az; setTimeout(() => { delete G.render; }, 2000); return az; })()"   # 回傳放開那一刻的方位
+        f0 = {'az': pg.evaluate(FLICK)}; time.sleep(.5); f1 = pg.evaluate(C); time.sleep(2); f2 = pg.evaluate(C); time.sleep(1); f3 = pg.evaluate(C)
+        pg.evaluate("(() => { const cv = document.querySelector('#room canvas'); const e = (t, id, x, y) => cv.dispatchEvent(new PointerEvent(t, { pointerId: id, clientX: x, clientY: y, bubbles: true })); e('pointerdown', 11, 300, 200); e('pointerdown', 12, 400, 200); for (let i = 1; i <= 10; i++) { e('pointermove', 11, 300 - i * 6, 200); e('pointermove', 12, 400 + i * 6, 200); } e('pointerup', 11, 240, 200); e('pointerup', 12, 460, 200); })()"); time.sleep(.3); z = pg.evaluate(C)
+        pg.click('#btnRoomView'); time.sleep(.9); home = pg.evaluate(C)
+        pg.evaluate("(() => { const q = window.__antarium.room; Object.assign(q.cam, { az: 200, el: 34 }); q.redraw(); })()"); time.sleep(.5); pg.screenshot(path=str(OUT / 'turn_back.png'))
+        t = pg.evaluate("window.__antarium.room.toScreen(-0.3, -0.3, .74).slice(0, 2)"); floor = pg.evaluate("window.__antarium.room.toScreen(1.6, 0.2, 0).slice(0, 2)")
+        pg.mouse.click(*floor); time.sleep(.4); miss = pg.evaluate(C); pg.mouse.click(*t); time.sleep(.9); enter = pg.evaluate(C); pg.click('#btnRoom'); time.sleep(1); back = pg.evaluate(C); ctx.close()
+        four = {'front', 'right', 'left', 'back'} <= set(','.join(seen).split(','))
+        ok = a['hid'] == 'front' and 40 < b['az'] < 90 and abs(b2['az'] - b['az']) < 1 and four and up['el'] == 72 and low['el'] == 14 and 25 < f2['az'] - f0['az'] < 70 and abs(f3['az'] - f2['az']) < .5 and z['d'] < f3['d'] * .6 + .1 and abs(home['d'] - a['d']) < .01 and abs((home['az'] + 180) % 360 - 180) < .1 and miss['view'] == 'room' and enter['view'] == 'table' and back['view'] == 'room' and abs(back['az'] - 200) < 1 and '滑動' in a['hint'] and '滑動' not in b['hint']
+        record('P77', '手指滑動繞著桌子轉一圈，四面牆都看得到，擋在前面的牆會收起來；放開會滑一小段再停；上下、遠近都有範圍；從後面點桌子也進得去，回來時角度不變', ok, '仰角 14～72 度；停住後不再移動；點地板不會進去',
+               f"滑一次轉 {b['az'] - a['az']:.0f} 度，停住後差 {abs(b2['az'] - b['az']):.1f}；收起過的牆 {sorted(set(','.join(seen).split(',')) - {''})}；仰角 {low['el']:.0f}～{up['el']:.0f}；滑行 {f2['az'] - f0['az']:.0f} 度後停止；拉近 {f3['d']:.1f} → {z['d']:.1f}；回正 {home['az'] % 360:.0f} 度；點地板 {miss['view']}、點桌子 {enter['view']}、回房間後方位 {back['az']:.0f}", '建立族群 → 在房間滑動 → 雙指拉近 → 回正 → 從後面點桌子')
+    except Exception as e:
+        record('P77', '轉動房間', False, '可以轉', repr(e)[:300] + traceback.format_exc(limit=2), '房間')
+    # P78 內頁
+    try:
+        ctx = browser.new_context(**size); pg = ctx.new_page(); attach(pg, 'pages'); pg.goto(base + '?sandbox=x60'); wait_play(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); time.sleep(.5)
+        rows = []; good = True; most = {}
+        for w, hh in [(568, 320), (667, 375), (736, 414), (844, 390)]:
+            pg.set_viewport_size({'width': w, 'height': hh}); time.sleep(.35)
+            for name in ['feed', 'colony', 'shop', 'settings', 'backup']:
+                go(pg, name); time.sleep(.15)
+                m = pg.evaluate("""() => { const P = document.querySelector('#panel').getBoundingClientRect(); const B = document.querySelector('#panelBody'); const tap = (b) => { const q = b.getBoundingClientRect(); const x = b.classList.contains('soft') ? 8 : 0; return Math.min(q.width, q.height) + x; }; const cut = [...B.querySelectorAll('b, .btn, .num, .feed-name span')].filter(e => e.scrollWidth > e.clientWidth + 1 && e.getClientRects().length && getComputedStyle(e).display !== 'inline').map(e => e.textContent);
+                  return { in: P.left >= 0 && P.top >= 0 && P.right <= innerWidth && P.bottom <= innerHeight, side: B.scrollWidth <= B.clientWidth, tap: Math.min(...[...document.querySelectorAll('#panel button')].filter(b => b.getClientRects().length).map(tap)), words: B.innerText.replace(/\\s/g, '').length, cut, bad: /undefined|null|NaN/.test(B.innerText) }; }""")
+                g = m['in'] and m['side'] and m['tap'] >= 44 and not m['bad'] and not m['cut']; good = good and g; most[name] = max(most.get(name, 0), m['words'])
+                if not g: rows.append(f'{w} {name} {json.dumps(m, ensure_ascii=False)}')
+                if w in (568, 736): pg.screenshot(path=str(OUT / f'page_{name}_{w}.png'))
+            pg.click('#panelClose')
+        pg.set_viewport_size({'width': 736, 'height': 414}); time.sleep(.3); go(pg, 'shop'); plain = pg.query_selector('#helpBox') is None; pg.click('#panelHelp'); help1 = pg.text_content('#helpBox'); pg.click('#panelHelp'); help2 = pg.query_selector('#helpBox') is None
+        pg.mouse.click(12, 400); time.sleep(.2); closed = pg.is_hidden('#panel'); go(pg, 'status'); pg.click('#panelBack'); up = pg.text_content('#panelTitle'); pg.click('#panelClose'); pg.click('#colonyChip'); pg.click('#goLog'); logt = pg.text_content('#panelTitle'); pg.click('#panelBack'); back = pg.text_content('#panelTitle'); pg.click('#panelClose')
+        chips = pg.evaluate("[...document.querySelectorAll('.status-bar .chip')].filter(e => e.getClientRects().length).map(e => e.textContent)"); ctx.close()
+        ok = good and max(most[k] for k in ('feed', 'colony', 'shop', 'settings')) <= 130 and plain and '金幣來自螞蟻' in help1 and help2 and closed and up == '設定' and logt == '全部紀錄' and back == '擴建：60 隻' and not any('離線' in c for c in chips)
+        record('P78', '內頁改成圖示、量表和卡片：餵食、族群、商店、設定每頁不超過 130 個字；說明收在「？」；點旁邊可以關掉；四種尺寸都放得下、按得到', ok, '不左右捲動、文字不被切掉、熱區 ≥ 44',
+               f"每頁字數 {most}；說明平常{'收起' if plain else '打開'}；點旁邊{'關掉' if closed else '沒關'}；右上角 {chips}" + ('；' + '；'.join(rows[:3]) if rows else ''), '逐一打開每一頁')
+    except Exception as e:
+        record('P78', '內頁', False, '放得下', repr(e)[:300] + traceback.format_exc(limit=2), '內頁')
+    # P79 成長分關（畫面與開發者資料）、量表
+    try:
+        ctx = browser.new_context(**size); pg = ctx.new_page(); attach(pg, 'pace'); pg.goto(base + '?sandbox=x280'); wait_play(pg); time.sleep(.5)
+        go(pg, 'colony'); note = pg.text_content('#paceNote') if pg.query_selector('#paceNote') else ''; nxt = pg.text_content('#nextWorker'); go(pg, 'status'); dev = pg.text_content('#panelBody'); pg.click('#panelClose')
+        pg.goto(base + '?sandbox=x60'); wait_play(pg); time.sleep(.5); go(pg, 'colony'); none = pg.query_selector('#paceNote') is None; pg.click('#panelClose')
+        q = "(() => { const g = (i) => [parseFloat(document.querySelector(i + ' i').style.width), document.querySelector(i).classList.contains('low')]; return { s: g('#mSugar'), w: g('#mWater'), p: g('#mProtein'), n: document.querySelector('#hudCounts').textContent }; })()"
+        pg.evaluate("(() => { const A = window.__antarium; A.freeze(true); const s = A.state.save; s.colony.store = { sugar: 0, water: 34, protein: 24 }; s.life.hunger.sugar = 60; A.saveNow('t'); })()"); time.sleep(.6); m = pg.evaluate(q); ctx.close()
+        ok = '滿 100 隻' in note and '約' in nxt and '0.5 倍' in dev and none and m['s'] == [0, True] and 45 <= m['w'][0] <= 55 and not m['w'][1] and m['p'] == [50, False] and m['n'] == '60 隻'
+        record('P79', '滿 100 隻時「族群」會說明成長慢下來了，不到 100 隻不顯示；左上角三條量表和存糧一致，沒有了會變色', ok, '280 隻 0.5 倍；60 隻不顯示', f"280 隻：「{note}」「{nxt}」；60 隻{'沒有' if none else '有'}說明；量表 糖 {m['s']}、水 {m['w']}、蛋白質 {m['p']}", '測試：280 隻、60 隻 → 族群')
+    except Exception as e:
+        record('P79', '成長分關', False, '顯示', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
 
 
 def run():
@@ -819,7 +893,7 @@ def run():
            '檢查通過', chk.stdout.strip().splitlines()[-1] if chk.stdout else chk.stderr, '執行 python3 dev/check_build.py')
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='chrome')
+        browser = p.chromium.launch(channel='chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'])   # 沒有顯示晶片也能測 3D 房間
         # 0.7 起打開後先進房間。舊的測試項目都在檢查桌上的畫面，所以預設直接進桌子；第 10 組（房間）用 raw_context
         browser.raw_context = browser.new_context
         def table_context(**kw):
@@ -838,7 +912,9 @@ def run():
             day9(browser, origin, base, os.environ.get('ANTARIUM_PREV_BUILD'))
         if os.environ.get('ANTARIUM_ONLY_DAY10'):
             day10(browser, origin, base, os.environ.get('ANTARIUM_LAST_BUILD'))
-        if any(os.environ.get(f'ANTARIUM_ONLY_DAY{n}') for n in (5, 6, 7, 8, 9, 10)):
+        if os.environ.get('ANTARIUM_ONLY_DAY11'):
+            day11(browser, origin, base)
+        if any(os.environ.get(f'ANTARIUM_ONLY_DAY{n}') for n in (5, 6, 7, 8, 9, 10, 11)):
             browser.close(); httpd.shutdown()
             return
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2, accept_downloads=True)
@@ -880,10 +956,10 @@ def run():
             hd = hud(page)
             d = db_read(page)
             colony_id = hd['colonyId']
-            ok = hd['name'] == '試管一號' and hd['counts'] == '蟻后 1｜工蟻 5' and hd['save'].startswith('上次儲存') \
+            ok = hd['name'] == '試管一號' and hd['counts'] == '5 隻' and hd['save'] == '已儲存' \
                 and d['rec']['save']['colony']['name'] == '試管一號' and d['rec']['save']['revision'] >= 1
             record('P03', '建立第一窩並命名「試管一號」，顯示個體數與儲存時間', ok,
-                   '名稱、蟻后 1｜工蟻 5、上次儲存時間；資料庫已寫入',
+                   '名稱、5 隻、沒有存檔錯誤；資料庫已寫入',
                    f"畫面：{hd['name']}／{hd['counts']}／{hd['save']}；資料庫名稱 {d['rec']['save']['colony']['name']}、序號 {d['rec']['save']['revision']}",
                    '按「建立新族群」→ 輸入「試管一號」→ 確定')
             page.screenshot(path=str(OUT / 'play_736x414.png'))
@@ -896,7 +972,7 @@ def run():
             page.reload()
             wait_play(page)
             hd = hud(page)
-            ok = hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5'
+            ok = hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '5 隻'
             record('P04', '重新整理後保留名稱、族群編號、一后五工', ok, '與建立時相同',
                    f"{hd['name']}／{hd['id']}／{hd['counts']}（編號{'相同' if hd['colonyId'] == colony_id else '不同'}）", '重新整理頁面')
         except Exception as e:
@@ -973,7 +1049,7 @@ def run():
                 raise RuntimeError('離線狀態未就緒：' + str(page.evaluate("[document.querySelector('#offlineChip').dataset.state, window.__antarium.pwa.status.reason || '']")))
             hd = hud(page)
             online = page.evaluate('navigator.onLine')
-            ok = (not online) and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5'
+            ok = (not online) and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '5 隻'
             record('P06', '關閉頁面、停止背景程式、斷網後重新開啟', ok, '離線載入成功，名稱、族群編號、一后五工相同',
                    f"navigator.onLine={online}；{hd['name']}／{hd['id']}／{hd['counts']}", '關閉頁面 → 停止 Service Worker → 斷網 → 開啟 /antarium/')
         except Exception as e:
@@ -982,7 +1058,7 @@ def run():
         # P07 匯出（仍離線）
         backup1 = OUT / 'backup_test1.json'
         try:
-            page.click('#toolbar .tool[data-panel="backup"]')
+            go(page, 'settings')
             with page.expect_download() as dl:
                 page.click('#btnExport')
             dl.value.save_as(str(backup1))
@@ -1002,7 +1078,7 @@ def run():
             time.sleep(0.3)
             mid = db_read(page)['rec']['save']['colony']['name']
             page.click('#panelClose')
-            page.click('#toolbar .tool[data-panel="backup"]')
+            go(page, 'backup')
             with page.expect_file_chooser() as fc:
                 page.click('#btnImport')
             fc.value.set_files(str(backup1))
@@ -1045,7 +1121,7 @@ def run():
                 f = OUT / f'bad_{k}.json'
                 f.write_text(txt, encoding='utf-8')
                 if page.is_hidden('#panel'):
-                    page.click('#toolbar .tool[data-panel="backup"]')
+                    go(page, 'backup')
                 with page.expect_file_chooser() as fc:
                     page.click('#btnImport')
                 fc.value.set_files(str(f))
@@ -1111,8 +1187,7 @@ def run():
         # P12 存檔內容損毀 → 復原畫面，不覆蓋
         try:
             # 先手動建立一份本機備份（最新的一份），等一下用它還原
-            if page.is_hidden('#panel'):
-                page.click('#toolbar .tool[data-panel="backup"]')
+            go(page, 'backup')
             page.click('#btnManualBackup')
             time.sleep(0.5)
             page.click('#panelClose')
@@ -1198,8 +1273,8 @@ def run():
         # P15 更新成功
         try:
             deploy(b)
-            page.click('#toolbar .tool[data-panel="status"]')
-            page.click('#btnCheckUpdate')
+            go(page, 'settings')
+            page.evaluate("(document.querySelector('#btnCheckUpdate') || { click() {} }).click()")   # 遊戲自己也會檢查，可能剛好先找到新版
             page.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=20000)
             page.screenshot(path=str(OUT / 'update_banner.png'))
             with page.expect_navigation(timeout=20000):
@@ -1213,7 +1288,7 @@ def run():
             other = root.evaluate("""async () => ({ cache: await caches.has('resume-cache'), ls: localStorage.getItem('resume-key'),
               db: await new Promise((res) => { const r = indexedDB.open('resume-db'); r.onsuccess = () => { const q = r.result.transaction('s').objectStore('s').get('k'); q.onsuccess = () => { r.result.close(); res(q.result); }; }; }) })""")
             reasons = [x['reason'] for x in d['backups']]
-            ok = hd['version'] == '0.1.1' and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '蟻后 1｜工蟻 5' \
+            ok = hd['version'] == '0.1.1' and hd['name'] == '試管一號' and hd['colonyId'] == colony_id and hd['counts'] == '5 隻' \
                 and 'update' in ev and 'before-update' in reasons and d['rec']['save']['gameVersion'] == '0.1.1' \
                 and 'antarium-shell::/antarium/::0.1.0' not in caches_now and 'antarium-shell::/antarium/::0.1.1' in caches_now \
                 and 'antarium-shell::/antarium-test/::0.1.0' in caches_now and other == {'cache': True, 'ls': 'keep', 'db': 'cv'}
@@ -1251,8 +1326,8 @@ def run():
         try:
             deploy(c)
             print('  P17 已部署 0.1.2（缺檔）', flush=True)
-            page.click('#toolbar .tool[data-panel="status"]')
-            page.click('#btnCheckUpdate')
+            go(page, 'settings')
+            page.evaluate("(document.querySelector('#btnCheckUpdate') || { click() {} }).click()")
             page.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('下載失敗')", timeout=20000)
             print('  P17 出現下載失敗提示', flush=True)
             caches_now = page.evaluate('caches.keys()')
@@ -1291,7 +1366,7 @@ def run():
                   return { minTap: Math.min(...tools.map(t => Math.min(t[0], t[1]))), overlap, tbBottom: tb.bottom, vh: innerHeight, vw: innerWidth,
                     tubeIn: tube[0][0] >= 0 && tube[1][0] <= innerWidth, tubeY: tube[0][1] }; }""")
                 page.screenshot(path=str(OUT / f'layout_{w}x{h}.png'))
-                page.click('#toolbar .tool[data-panel="backup"]')
+                go(page, 'backup')
                 time.sleep(0.2)
                 pm = page.evaluate("""() => { const p = document.querySelector('#panelBody'); return { scroll: p.scrollHeight > p.clientHeight ? 'scroll' : 'fit', w: Math.round(document.querySelector('#panel').getBoundingClientRect().width) }; }""")
                 page.screenshot(path=str(OUT / f'panel_{w}x{h}.png'))
@@ -1495,7 +1570,7 @@ def run():
 
         # P33 移動食物盤：拖曳不會誤放，輕點才放；路線跟著改變
         try:
-            fp.click('#toolbar .tool[data-panel="feed"]'); fp.click('#btnMove-sugar')
+            go(fp, 'feed'); fp.click('#btnMove-sugar')
             f0 = fp.evaluate("JSON.parse(JSON.stringify(window.__antarium.state.save.feeders.sugar))")
             sx, sy = fp.evaluate("window.__antarium.camera.worldToScreen(420, 84)")
             fp.mouse.move(sx - 60, sy - 20); fp.mouse.down(); fp.mouse.move(sx, sy, steps=6); fp.mouse.up()
@@ -1522,7 +1597,7 @@ def run():
             filled0 = fp.evaluate("window.__antarium.state.save.life.stats.filled.sugar")
             if not fp.is_hidden('#panel'):
                 fp.click('#panelClose')
-            fp.click('#toolbar .tool[data-panel="feed"]')
+            go(fp, 'feed')
             fp.locator('#btnFill-sugar').click(click_count=3)
             time.sleep(0.8)
             m = fp.evaluate("({ dish: window.__antarium.state.save.food.sugarWater, filled: window.__antarium.state.save.life.stats.filled.sugar, coins: window.__antarium.state.save.economy.coins })")
@@ -1548,17 +1623,17 @@ def run():
             rows = []
             for label, ms in [('5 分鐘', 5 * 60e3), ('30 分鐘', 25 * 60e3), ('60 分鐘', 30 * 60e3), ('2 小時', 60 * 60e3), ('5 小時', 3 * 3600e3)]:
                 adv(int(ms)); cc = cnt(); rows.append((label, cc))
-            hud_txt = cp.text_content('#hudCounts') + ' ' + cp.text_content('#hudBrood')
+            hud_txt = cp.text_content('#hudCounts')
             cp.screenshot(path=str(OUT / 'clock_5h.png'))
             c5, c30, c60, c2h, c5h = [r[1] for r in rows]
             okg = c5['eggs'] >= 1 and c30['larvae'] >= 1 and c60['pupae'] >= 1 and c2h['workers'] >= 6 and c5h['workers'] >= 20
             # 休假：開始 → 經過 10 小時 → 不變 → 結束
-            cp.click('#toolbar .tool[data-panel="colony"]'); cp.click('#btnVacationStart'); cp.click('#modal .btn.primary'); time.sleep(0.3)
+            go(cp, 'settings'); cp.click('#btnVacationStart'); cp.click('#modal .btn.primary'); time.sleep(0.3)
             snap = cp.evaluate("JSON.stringify((s => ({ b: s.colony.brood, st: s.colony.store, ids: s.colony.ants.map(a => a.id), f: s.food, ev: s.events.length, tick: s.life.tick }))(window.__antarium.state.save))")
             adv(10 * 3600 * 1000)
             same_vac = snap == cp.evaluate("JSON.stringify((s => ({ b: s.colony.brood, st: s.colony.store, ids: s.colony.ants.map(a => a.id), f: s.food, ev: s.events.length, tick: s.life.tick }))(window.__antarium.state.save))")
             if cp.is_hidden('#btnVacationEnd'):
-                cp.click('#toolbar .tool[data-panel="colony"]')
+                go(cp, 'settings')
             cp.click('#btnVacationEnd'); time.sleep(0.3)
             adv(30 * 60e3)
             grew = snap != cp.evaluate("JSON.stringify((s => ({ b: s.colony.brood, st: s.colony.store, ids: s.colony.ants.map(a => a.id), f: s.food, ev: s.events.length, tick: s.life.tick }))(window.__antarium.state.save))")
@@ -1625,7 +1700,7 @@ def run():
             # P39 盤子不能放在出入口或螞蟻身上
             dp.evaluate("window.__antarium.camera.reset()")
             f0 = dp.evaluate("JSON.stringify(window.__antarium.state.save.feeders)")
-            dp.click('#toolbar .tool[data-panel="feed"]'); dp.click('#btnMove-water')
+            go(dp, 'feed'); dp.click('#btnMove-water')
             sx, sy = dp.evaluate("window.__antarium.camera.worldToScreen(353, 60)")
             dp.mouse.click(sx, sy); time.sleep(0.3)
             msg = dp.text_content('#toast'); same = f0 == dp.evaluate("JSON.stringify(window.__antarium.state.save.feeders)")
@@ -1835,6 +1910,7 @@ def run():
         day8(browser, origin, base, os.environ.get('ANTARIUM_PREV_BUILD'))
         day9(browser, origin, base, os.environ.get('ANTARIUM_PREV_BUILD'))
         day10(browser, origin, base, os.environ.get('ANTARIUM_LAST_BUILD'))
+        day11(browser, origin, base)
         browser.close()
     httpd.shutdown()
 
