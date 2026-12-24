@@ -1,7 +1,7 @@
 // 測試頁啟動檢查（修正 D02）：
 // Safari 若還保留舊版遊戲的離線快取，測試頁會拿到新舊混用的程式而卡住。
 // 這裡先確認遊戲程式的版本，不一致就說明怎麼更新，並提供「立即更新」按鈕。
-export const EXPECTED = '0.5.4';   // 發布前由 dev/check_build.py 檢查與 APP_VERSION 一致
+export const EXPECTED = '0.6.6';   // 發布前由 dev/check_build.py 檢查與 APP_VERSION 一致
 
 function show(html) {
   let box = document.getElementById('bootMsg');

@@ -10,8 +10,11 @@ const FITS = {
   tube: { x0: T.x0 - 18, x1: O.x1 + 14, h: 78, y: 55 },
   move: { x0: T.wetCottonEnd - 12, x1: WORLD.acrylic.x1 + 8, h: 110, y: 58 },
   nest: { x0: O.x0 - 8, x1: WORLD.acrylic.x1 + 8, h: 110, y: 58 },
+  // 接上石膏巢後，「視角」輪流看：壓克力巢 → 石膏巢 → 全部
+  annex: { x0: WORLD.plaster.x0 - 12, x1: WORLD.plaster.x1 + 12, h: 122, y: 184 },
+  all: { x0: O.x0 - 8, x1: WORLD.plaster.x1 + 8, h: 244, y: 122 },
 };
-const Z_MIN = 0.45;
+const Z_MIN = 0.35;
 const Z_MAX = 9;
 
 export class Camera {
@@ -69,6 +72,15 @@ export class Camera {
     this.cx = (this.fit.x0 + this.fit.x1) / 2;
     this.cy = this.fit.y;
     this.z = 1;
+  }
+
+  // 只移動鏡頭、不換基準：用來在幾個固定視角之間切換
+  show(name) {
+    const F = FITS[name]; if (!F) return;
+    const usableH = Math.max(80, this.vh - this.insetTop - this.insetBottom);
+    this.z = Math.min(this.vw / (F.x1 - F.x0), usableH / F.h) / this.base;
+    this.cx = (F.x0 + F.x1) / 2; this.cy = F.y;
+    this.clamp();
   }
 
   // 換場景的基準範圍；keep = true 時畫面上的大小與位置不變，只換之後「視角」回到哪裡

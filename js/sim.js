@@ -2,17 +2,18 @@
 // 每一步都先檢查新姿勢（腰的淨空、頭胸的淨空、腹部的淨空）才移動；不合法就換別的動作，
 // 都不行就停在原地。卡住時重新尋路，連續失敗就換目的地。位置只會連續移動，不會跳。
 // 模擬只依時間（秒）與世界座標（公釐）計算，不讀鏡頭縮放。
-import { ANT_MOTION, DISH } from './config.js';
+import { ANT_MOTION, DISH, CALM_FROM, NURSES } from './config.js';
 import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt, inCorridor, isHeadPart } from './geometry.js';
 import { NavField, portalPath } from './nav.js';
 import { seededRandom } from './util.js';
 
 const TAU = Math.PI * 2;
+const hyp = (a, b) => Math.sqrt(a * a + b * b);
 export const wrapAngle = (a) => (((a + Math.PI) % TAU) + TAU) % TAU - Math.PI;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const pathLength = (from, pts) => {
   let len = 0; let x = from.x; let y = from.y;
-  for (const [px, py] of pts) { len += Math.hypot(px - x, py - y); x = px; y = py; }
+  for (const [px, py] of pts) { len += hyp(px - x, py - y); x = px; y = py; }
   return len;
 };
 
@@ -32,6 +33,7 @@ export class AntSim {
 
   setAnts(ants) {
     this.ants = ants;
+    this.calm = Math.max(1, (ants.length - 1) / CALM_FROM);   // 族群越大，每一隻休息得越久
     const keep = new Set(ants.map((a) => a.id));
     for (const id of [...this.agents.keys()]) if (!keep.has(id)) this.agents.delete(id);
     for (const ant of ants) if (!this.agents.has(ant.id)) this.agents.set(ant.id, this.createAgent(ant));
@@ -45,7 +47,7 @@ export class AntSim {
       need: plan.pathRadius + ANT_MOTION.margin,
       stride: 0.2 * plan.L,
       mode: 'idle',
-      idleLeft: 0.3 + this.rnd() * 2.5,
+      idleLeft: 0.3 + this.rnd() * 2.5 * this.calm,
       path: null, wp: 0, target: null,
       g: ant.a,               // 腹部的方向（與頭的方向 ant.a 夾角不超過 maxBend）
       gait: this.rnd(), antPhase: this.rnd() * TAU,
@@ -77,6 +79,9 @@ export class AntSim {
 
   // 沒有任務時待在哪個住處（搬家時還沒出發的留在舊巢 old，其餘為 nest）
   setHome(id, home) { const ag = this.agents.get(id); if (ag) ag.home = home; }
+
+  // 沒有任務的休息中螞蟻馬上起身（例如剛決定要換到另一座巢住）
+  wake(id) { const ag = this.agents.get(id); if (ag && !ag.task && !ag.hold && ag.mode === 'idle') ag.idleLeft = this.rnd() * 1.5; }
 
   // 腰後方 d 處（沿腹部方向）
   backFn(ag) { return straightBack(ag.ant, ag.g); }
@@ -157,7 +162,7 @@ export class AntSim {
         // 有任務（例如外出覓食）：不在任務地點就出發，到了就停在那裡等
         const tk = ag.task;
         if (tk.dish) return this.dock(ag, tk, h) || settled;
-        if (Math.hypot(tk.x - ag.ant.x, tk.y - ag.ant.y) > tk.r) {
+        if (hyp(tk.x - ag.ant.x, tk.y - ag.ant.y) > tk.r) {
           ag.idleLeft -= h;
           if (ag.idleLeft <= 0 && !this.goTo(ag.ant.id, tk.x, tk.y)) ag.idleLeft = 1;
         }
@@ -204,7 +209,7 @@ export class AntSim {
   dishSpot(ag, tk) {
     const base = Math.atan2(tk.from[1] - tk.dish.y, tk.from[0] - tk.dish.x);
     const used = [];
-    for (const o of this.agents.values()) if (o !== ag && o.task && o.task.dish && o.task.spot !== undefined && Math.hypot(o.task.dish.x - tk.dish.x, o.task.dish.y - tk.dish.y) < 0.5) used.push(o.task.spot);
+    for (const o of this.agents.values()) if (o !== ag && o.task && o.task.dish && o.task.spot !== undefined && hyp(o.task.dish.x - tk.dish.x, o.task.dish.y - tk.dish.y) < 0.5) used.push(o.task.spot);
     const want = base + (this.rnd() - 0.5) * (tk.narrow ? 0.8 : 2.2);
     const cand = [];
     for (let k = 0; k < 24; k++) {
@@ -232,7 +237,7 @@ export class AntSim {
 
   dock(ag, tk, h) {
     const { ant, motion } = ag;
-    const dx = tk.dish.x - ant.x; const dy = tk.dish.y - ant.y; const d = Math.hypot(dx, dy);
+    const dx = tk.dish.x - ant.x; const dy = tk.dish.y - ant.y; const d = hyp(dx, dy);
     if (tk.spot === undefined || d > tk.stand + 7) {
       ag.idleLeft -= h;
       if (ag.idleLeft <= 0) { ag.idleLeft = 1; this.goToDish(ag); }
@@ -322,6 +327,28 @@ export class AntSim {
     return ag.avoid;
   }
 
+  // 這個位置離最近的另一隻螞蟻（或牠正要去的地方）多遠，回傳距離平方
+  roomAt(ag, [x, y]) {
+    let best = Infinity;
+    for (const o of this.agents.values()) {
+      if (o === ag) continue;
+      const w = o.mode === 'walk' && o.target; const dx = (w ? o.target[0] : o.ant.x) - x; const dy = (w ? o.target[1] : o.ant.y) - y;
+      const d = dx * dx + dy * dy; if (d < best) best = d;
+    }
+    return best;
+  }
+
+  // 一個住處的外框（每個場景只算一次）
+  siteBox(site) {
+    if (this.boxFor !== this.geom) { this.boxFor = this.geom; this.boxes = {}; }
+    if (!this.boxes[site]) {
+      const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const r of this.geom.regions) if (r.zone === site) for (const [x, y] of r.poly) { b.x0 = Math.min(b.x0, x); b.y0 = Math.min(b.y0, y); b.x1 = Math.max(b.x1, x); b.y1 = Math.max(b.y1, y); }
+      this.boxes[site] = b;
+    }
+    return this.boxes[site];
+  }
+
   chooseTarget(ag) {
     const { ant } = ag;
     const site = ag.home || 'nest';
@@ -330,8 +357,11 @@ export class AntSim {
     // 沒有任務的螞蟻待在巢內；約四成工蟻會去卵堆旁照顧
     const hasZones = this.geom.regions.some((r) => r.zone);
     const inNest = hasZones ? (x, y) => zoneAt(this.geom, x, y) === site && !inCorridor(this.geom, x, y) : () => true;
-    const pile = H.broodPile;
-    const nurse = !zone && pile && this.rnd() < 0.4;
+    // 去照顧的地方：有幼蟲、蛹的房間輪流選（由 annex.js 更新）；沒有分房的場景就是卵堆
+    const piles = this.nursePiles && this.geom.homes && this.nursePiles[site];
+    const pile = piles ? piles[Math.floor(this.rnd() * piles.length)] : H.broodPile;
+    const share = Math.min(0.4, NURSES / (this.ants.length / (this.geom.homes && this.geom.homes.annex ? 2 : 1)));
+    const nurse = !zone && pile && this.rnd() < share;
     const inY = (q, y) => q.y0 === undefined || !this.geom.homes || (y >= q.y0 - 6 && y <= q.y1 + 3);
     const filter = zone ? (x, y) => x >= zone.x0 && x <= zone.x1 && inY(zone, y) && inNest(x, y)
       : nurse ? (x, y) => x >= pile.x0 && x <= pile.x1 + 12 && inY(pile, y) && inNest(x, y)
@@ -339,15 +369,18 @@ export class AntSim {
     // 目的地要容得下整個身體（任何方向），避免把頭頂在牆上
     let box = null;
     if (hasZones) {
-      box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
-      for (const r of this.geom.regions) if (r.zone === site) for (const [x, y] of r.poly) {
-        box.x0 = Math.min(box.x0, x); box.y0 = Math.min(box.y0, y); box.x1 = Math.max(box.x1, x); box.y1 = Math.max(box.y1, y);
-      }
+      box = { ...this.siteBox(site) };
       if (zone) { box.x0 = Math.max(box.x0, zone.x0); box.x1 = Math.min(box.x1, zone.x1); }
       if (nurse) { box.x0 = Math.max(box.x0, pile.x0); box.x1 = Math.min(box.x1, pile.x1 + 12); }
     }
-    const t = this.field.randomOpen(Math.max(ag.need + 0.3, 0.45 * ag.plan.L), this.rnd, filter, 200, box)
+    const pick = () => this.field.randomOpen(Math.max(ag.need + 0.3, 0.45 * ag.plan.L), this.rnd, filter, 200, box)
       || this.field.randomOpen(ag.need + 0.3, this.rnd, filter, 200, box);
+    let t = pick();
+    // 挑幾個位置，選離其他螞蟻最遠的，休息時才不會都疊在一起
+    if (t && !zone && this.ants.length > 12) {
+      let room = this.roomAt(ag, t);
+      for (let k = 0; k < 3; k++) { const q = pick(); const r = q ? this.roomAt(ag, q) : -1; if (r > room) { room = r; t = q; } }
+    }
     const path = t && this.plan(ag, t[0], t[1]);
     if (!path || !path.length) { ag.mode = 'idle'; ag.idleLeft = 0.5 + this.rnd(); return; }
     ag.target = t; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0;
@@ -379,7 +412,7 @@ export class AntSim {
     const { ant } = ag;
     // 同一個地方卡住第二次：記下來，之後找路避開（起點本身不算，避免把自己圍住）
     const prev = ag.lastStuck;
-    if (prev && Math.hypot(prev.x - ant.x, prev.y - ant.y) < 1.5) {
+    if (prev && hyp(prev.x - ant.x, prev.y - ant.y) < 1.5) {
       const r = 0.3 * ag.plan.L;
       const ahead = { x: ant.x + Math.cos(ant.a) * r * 1.2, y: ant.y + Math.sin(ant.a) * r * 1.2 };
       (ag.avoid = ag.avoid || []).push({ x: ahead.x, y: ahead.y, r, t: this.time });
@@ -410,11 +443,11 @@ export class AntSim {
       const [ax, ay] = P[i]; const [bx, by] = P[i + 1];
       const vx = bx - ax; const vy = by - ay; const L2 = vx * vx + vy * vy || 1e-9;
       const t = clamp(((ant.x - ax) * vx + (ant.y - ay) * vy) / L2, 0, 1);
-      const d = Math.hypot(ax + vx * t - ant.x, ay + vy * t - ant.y);
+      const d = hyp(ax + vx * t - ant.x, ay + vy * t - ant.y);
       if (!best || d < best.d - 1e-9) best = { seg: i, t, d };
     }
-    let rem = Math.hypot(P[best.seg + 1][0] - P[best.seg][0], P[best.seg + 1][1] - P[best.seg][1]) * (1 - best.t);
-    for (let i = best.seg + 1; i < P.length - 1; i++) rem += Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]);
+    let rem = hyp(P[best.seg + 1][0] - P[best.seg][0], P[best.seg + 1][1] - P[best.seg][1]) * (1 - best.t);
+    for (let i = best.seg + 1; i < P.length - 1; i++) rem += hyp(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]);
     return { seg: best.seg, t: best.t, rem };
   }
 
@@ -427,7 +460,7 @@ export class AntSim {
     let left = dist;
     while (i < P.length - 1) {
       const nx = P[i + 1][0]; const ny = P[i + 1][1];
-      const seg = Math.hypot(nx - x, ny - y);
+      const seg = hyp(nx - x, ny - y);
       if (seg >= left) return [x + ((nx - x) / (seg || 1)) * left, y + ((ny - y) / (seg || 1)) * left];
       left -= seg; x = nx; y = ny; i++;
     }
@@ -442,7 +475,7 @@ export class AntSim {
     ag.wp = pr.seg;
     if (pr.rem < 0.35 * ag.plan.L) {
       ag.mode = 'idle'; ag.moving = false; ag.reversing = false;
-      ag.idleLeft = motion.idleMin + this.rnd() * (motion.idleMax - motion.idleMin);
+      ag.idleLeft = (motion.idleMin + this.rnd() * (motion.idleMax - motion.idleMin)) * (ant.caste === 'queen' ? 1 : this.calm);
       ag.stuckFor = 0;
       return false;
     }
@@ -467,7 +500,7 @@ export class AntSim {
       const e = 0.2;
       let gx = (f.clearance(ant.x + e, ant.y) - f.clearance(ant.x - e, ant.y)) / (2 * e);
       let gy = (f.clearance(ant.x, ant.y + e) - f.clearance(ant.x, ant.y - e)) / (2 * e);
-      const gl = Math.hypot(gx, gy);
+      const gl = hyp(gx, gy);
       if (gl <= 0.05) return null;
       gx /= gl; gy /= gl;
       const dx = Math.cos(desired); const dy = Math.sin(desired);
@@ -559,8 +592,8 @@ export class AntSim {
     // 倒退時腹部主動回正，避免像拖車倒車一樣折起來
     const g = this.nextBack(ag, nx, ny, na, adv, adv < 0 ? ANT_MOTION.relaxRate * 2 * ANT_MOTION.simStep : 0);
     if (!this.poseValid(ag, nx, ny, na, g)) return false;
-    const moved = Math.hypot(nx - ant.x, ny - ant.y);
-    if (moved > Math.hypot(adv, lat) + 1e-6 || moved > ag.motion.speed * ANT_MOTION.simStep * 1.001) this.stats.teleports++;
+    const moved = hyp(nx - ant.x, ny - ant.y);
+    if (moved > hyp(adv, lat) + 1e-6 || moved > ag.motion.speed * ANT_MOTION.simStep * 1.001) this.stats.teleports++;
     ant.x = nx; ant.y = ny; ant.a = wrapAngle(na); ag.g = g;
     if (adv > 0 || lat !== 0) ag.reversing = false;
     else if (adv < 0) ag.reversing = true;
@@ -574,6 +607,14 @@ export class AntSim {
     const ag = this.agents.get(id);
     if (!ag) return [];
     return bodyOutside(this.geom, bodyCircles(ag.ant, ag.ant.a, this.backFn(ag), ag.plan), this.field.obstacles);
+  }
+
+  // 遊戲中持續監看用：淨空明顯足夠的部位不必逐點檢查，其餘才用上面的精確檢查
+  outsideQuick(id) {
+    const ag = this.agents.get(id);
+    if (!ag) return [];
+    const list = bodyCircles(ag.ant, ag.ant.a, this.backFn(ag), ag.plan).filter((c) => this.field.clearance(c.x, c.y) < c.r);
+    return list.length ? bodyOutside(this.geom, list, this.field.obstacles) : [];
   }
 
   // 繪圖用姿勢：腹部中心與方向、步態、觸角相位

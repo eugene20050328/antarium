@@ -4,8 +4,8 @@
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, NESTS, ECON, HUNT } from './config.js';
-import { SITES, siteOf } from './geometry.js';
+import { LIFE, NESTS, ECON, HUNT, ANNEX } from './config.js';
+import { SITES, siteOf, nestAt, tubeClear } from './geometry.js';
 import { fnv1a, newAntId } from './util.js';
 
 const TICK_MS = LIFE.tick * 1000;
@@ -90,7 +90,12 @@ function inTransit(L, kind) {
 
 // 目前住處可容納的工蟻數（搬家中以新巢計算）
 export const nestType = (save) => (save.move ? save.move.type : save.colony.nest.type);
-export const nestCapacity = (save) => NESTS[nestType(save)].capacity;
+// 有石膏巢時，要等探路的工蟻回來通知（annex.open）才算進可用空間
+export const annexOpen = (save) => !!(save.annex && save.annex.open);
+export const nestCapacity = (save) => NESTS[nestType(save)].capacity + (annexOpen(save) ? NESTS[save.annex.type].capacity : 0);
+export const nestName = (save) => (annexOpen(save) ? '兩座巢' : NESTS[nestType(save)].name);
+// 食物盤容量：基本 60 滴；工蟻多了就能多放一些，否則大族群很快就吃光
+export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.colony.ants.length - 1) / 10) * 10);
 
 export function spaceFactor(c, cap) {
   return Math.max(0, Math.min(1, (cap - c.workers - 0.5 * c.brood) / (cap * 0.5)));
@@ -180,10 +185,10 @@ function step(save, k) {
       // 缺糖時產卵變慢，缺糖超過 1 小時停止產卵（避免幼蟲越堆越多）
       const fed = L.hunger.sugar > 3600 ? 0 : L.hunger.sugar > 0 ? 0.3 : 1;
       const sf = spaceFactor(c, nestCapacity(save));
-      const mark = nestType(save) === 'test-tube' ? 'space' : 'space-' + nestType(save);
+      const mark = nestType(save) === 'test-tube' ? 'space' : annexOpen(save) ? 'space-duo' : 'space-' + nestType(save);
       if (sf < 1 && !L.milestones[mark]) {
         L.milestones[mark] = t;
-        event(save, 'space', `${NESTS[nestType(save)].name}空間快滿了，蟻后產卵變慢${mark === 'space' ? '（可以搬進較大的巢）' : ''}`, t, away);
+        event(save, 'space', `${nestName(save)}空間快滿了，蟻后產卵變慢${mark === 'space' ? '（可以搬進較大的巢）' : mark === 'space-acrylic' ? '（可以再接一座石膏巢）' : ''}`, t, away);
       }
       L.layAcc = round3(L.layAcc + LIFE.layPerHour * fed * sf * dt / 3600);
       while (L.layAcc >= 1) { L.layAcc = round3(L.layAcc - 1); layEgg(save, t, away); }
@@ -192,7 +197,7 @@ function step(save, k) {
 
   // 3. 卵、幼蟲、蛹發育。幼蟲要吃糖才會長，挨餓太久可能死亡
   if (C.brood.length) {
-    const next = [];
+    const next = []; let hadMeat = store.protein > 0;
     for (const b of C.brood) {
       if (b.stage === 'larva') {
         const need = round3(LIFE.eat.larva.sugar * dt / 3600 * eatF);
@@ -206,7 +211,8 @@ function step(save, k) {
           b.age += dt;
           // 有獵物的蛋白質可吃時長得快一點
           const meat = LIFE.eat.larva.protein * dt / 3600 * eatF;
-          if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; }
+          if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; } else if (store.protein > 0) store.protein = 0;   // 剩下的渣不夠一口
+          if (hadMeat && store.protein <= 0) { hadMeat = false; event(save, 'protein', '蛋白質吃完了，幼蟲會長得比較慢', t, away); }
         } else {
           b.hungry += dt;
           if (b.hungry > LIFE.larvaStarveDie && rand(seed, 'larva-die', b.id, k) < LIFE.dieChancePerHour * riskF * dt / 3600) {
@@ -271,6 +277,7 @@ export const queenOf = (save) => save.colony.ants.find((a) => a.caste === 'queen
 
 // 卵、幼蟲或蛹不存在了（羽化或死亡）：從搬家紀錄移除
 function forgetBrood(save, id) {
+  for (const [ant, q] of Object.entries(save.tend.carry)) if (q.b === id) delete save.tend.carry[ant];
   const mv = save.move;
   if (!mv) return;
   mv.placed = mv.placed.filter((x) => x !== id);
@@ -279,8 +286,15 @@ function forgetBrood(save, id) {
 }
 
 // 新工蟻羽化的位置：跟著牠的繭在哪裡
-function spawnPoint(save, broodId) {
-  const mv = save.move;
+function spawnPoint(save, b) {
+  const mv = save.move; const broodId = b.id;
+  if (!mv) {
+    const by = Object.keys(save.tend.carry).find((k) => save.tend.carry[k].b === broodId);
+    const c = by && save.colony.ants.find((q) => q.id === by);
+    if (c) return [c.x, c.y];
+    if (b.drop) return b.drop;
+    if (b.at) return SITES[b.at].spawn;
+  }
   if (!mv) return save.colony.nest.type === 'acrylic' ? SITES.nest.spawn : SITES.old.spawn;
   if (mv.placed.includes(broodId)) return SITES.nest.spawn;
   const carrier = Object.keys(mv.carry).find((k) => mv.carry[k] === broodId);
@@ -304,7 +318,7 @@ function eclose(save, b, t, away) {
   const ids = new Set(C.ants.map((a) => a.id));
   let id = 'ant-' + fnv1a(seed + '|ant|' + b.id).slice(0, 8) + b.id.slice(1);
   while (ids.has(id)) id += 'x';
-  const sp = spawnPoint(save, b.id);
+  const sp = spawnPoint(save, b);
   C.ants.push({
     id, caste: 'worker',
     size: Math.round(between(LIFE.workerSize, rand(seed, 'size', b.id)) * 10) / 10,
@@ -312,6 +326,7 @@ function eclose(save, b, t, away) {
     y: Math.round((sp[1] + (rand(seed, 'sy', b.id) - 0.5) * 3) * 100) / 100,
     a: Math.round((rand(seed, 'sa', b.id) * 2 - 1) * Math.PI * 100) / 100,
     born: t,
+    ...(b.at === 'annex' ? { base: 'annex' } : {}),      // 在石膏巢羽化的就住在石膏巢
   });
   L.stats.eclosed++;
   const w = counts(save).workers;
@@ -327,6 +342,12 @@ export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時
   const mv = save.move; const dead = save.colony.ants.find((a) => a.id === id);
   if (mv && mv.carry[id]) { mv.loose[mv.carry[id]] = [round3(dead.x), round3(dead.y)]; delete mv.carry[id]; }   // 搬運中的卵留在原地，等別隻來搬
   if (mv && mv.scouts) { delete mv.scouts[id]; mv.told = mv.told.filter((x) => x !== id); if (mv.escort) mv.escort = mv.escort.filter((x) => x !== id); }
+  const nx = save.annex;
+  if (nx) {
+    delete nx.scouts[id];
+  }
+  const load = save.tend.carry[id];
+  if (load) { const b = save.colony.brood.find((q) => q.id === load.b); if (b) b.drop = [round3(dead.x), round3(dead.y)]; delete save.tend.carry[id]; }   // 幼蟲或蛹留在原地，等別隻來搬
   save.colony.ants = save.colony.ants.filter((a) => a.id !== id);
   L.stats.diedWorkers++;
   if (save.hunt) { const q = save.hunt.roles[id]; if (q && q.r === 'carry') save.hunt.dropped++; delete save.hunt.roles[id]; }
@@ -336,16 +357,20 @@ export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時
 function startTrips(save, k, t) {
   const L = save.life; const C = save.colony;
   const workers = C.ants.filter((a) => a.caste === 'worker');
-  const max = Math.max(1, Math.floor(workers.length * LIFE.forageShare));
+  const max = Math.min(LIFE.forageMax, Math.max(1, Math.floor(workers.length * LIFE.forageShare)));
   if (L.trips.length >= max) return;
   const busy = new Set(L.trips.map((tr) => tr.antId));
   if (save.move) for (const id of Object.keys(save.move.carry)) busy.add(id);   // 正在搬卵的不派去覓食
   if (save.move) for (const id of [...Object.keys(save.move.scouts || {}).filter((k) => save.move.scouts[k].s !== 'home'), ...(save.move.escort || [])]) busy.add(id);   // 探路與陪蟻后的也不派
   if (save.hunt) for (const id of Object.keys(save.hunt.roles)) busy.add(id);        // 參與狩獵的也不派
-  const ready = workers.filter((a) => !busy.has(a.id) && !a.adaptTick && (!a.born || t - a.born >= LIFE.matureAfter * 1000));
+  for (const id of nestBusy(save)) busy.add(id);                                    // 探路與搬幼蟲、蛹的也不派
+  let ready = workers.filter((a) => !busy.has(a.id) && !a.adaptTick && (!a.born || t - a.born >= LIFE.matureAfter * 1000));
+  // 覓食由住在壓克力巢（離出口近）的工蟻負責，真的沒有人手才派石膏巢的
+  if (save.annex) { const near = ready.filter((a) => a.base !== 'annex'); if (near.length) ready = near; }
   if (!ready.length) return;
   const cap = storeCap(save);
-  while (L.trips.length < max && ready.length) {
+  let started = 0;
+  while (L.trips.length < max && ready.length && started < LIFE.startPerTick) {
     // 優先補比較缺的那一種
     let pick = null; let best = Infinity;
     for (const kind of KINDS) {
@@ -360,6 +385,7 @@ function startTrips(save, k, t) {
     L.rot++;
     const dist = (save.feeders[pick] && save.feeders[pick].dist) || 150;
     const out = Math.max(1, Math.ceil(dist / LIFE.tripSpeed / LIFE.tick));
+    started++;
     L.trips.push({ antId: ant.id, kind: pick, startTick: k, dishTick: k + out, endTick: k + out + LIFE.drinkTicks + out, taken: null });
   }
 }
@@ -369,7 +395,7 @@ function startTrips(save, k, t) {
 export function fillQuote(save, kind) {
   const price = ECON.price[kind]; const E = save.economy;
   const have = save.food[DISH_KEY[kind]];
-  const room = round3(Math.max(0, LIFE.dishCapacity - have));
+  const room = round3(Math.max(0, dishCap(save) - have));
   if (room <= 0) return { add: 0, cost: 0, full: true, aid: false };
   const last = E.aidTick[kind];
   if (have < ECON.aid.whenBelow && E.coins < price * 10 && (last === null || save.life.tick - last >= ECON.aid.cooldown / LIFE.tick)) {
@@ -386,7 +412,7 @@ export function fillDish(save, kind) {
   const key = DISH_KEY[kind];
   const q = fillQuote(save, kind);
   if (q.add <= 0) return q;
-  save.food[key] = q.full ? LIFE.dishCapacity : round3(save.food[key] + q.add);
+  save.food[key] = q.full ? dishCap(save) : round3(save.food[key] + q.add);
   save.life.stats.filled[kind] = round3(save.life.stats.filled[kind] + q.add);
   if (q.aid) save.economy.aidTick[kind] = save.life.tick; else spend(save, kind, q.cost);
   return q;
@@ -413,7 +439,7 @@ export function buyBlock(save, n) {
   if (!Number.isInteger(n) || n < 1) return '數量不正確';
   if (save.life.vacation) return '休假中不能購買';
   if (save.move) return '搬家中不能購買';
-  if (counts(save).workers + n > nestCapacity(save)) return `${NESTS[nestType(save)].name}住不下（上限 ${nestCapacity(save)} 隻）`;
+  if (counts(save).workers + n > nestCapacity(save)) return `${nestName(save)}住不下（上限 ${nestCapacity(save)} 隻）`;
   const cost = n * ECON.price.worker;
   if (save.economy.coins < cost) return `金幣不足，還差 ${cost - save.economy.coins}`;
   return null;
@@ -495,6 +521,59 @@ export function finishHunt(save, now) {
   save.hunt = null;
 }
 
+// ---------- 第二座巢（石膏巢） ----------
+// 正在探路，或正在搬幼蟲、蛹的工蟻
+export function nestBusy(save) {
+  const sc = save.annex ? save.annex.scouts : {};
+  return [...Object.keys(sc).filter((k) => sc[k].s !== 'home'), ...Object.keys(save.tend.carry)];
+}
+
+// 回傳不能接第二座巢的原因清單；空陣列代表可以
+export function annexBlocks(save, type = 'plaster') {
+  if (save.annex) return ['已經接上石膏巢了'];
+  if (save.move) return ['搬家還沒完成'];
+  if (save.colony.nest.type !== 'acrylic') return ['要先搬進透明壓克力巢'];
+  const out = [];
+  if (save.life.vacation) out.push('休假中不能施工');
+  if (save.hunt) out.push('狩獵還沒結束');
+  const short = NESTS[type].price - save.economy.coins;
+  if (short > 0) out.push(`金幣還差 ${short}`);
+  return out;
+}
+
+// 付款並接上。扣款與設備紀錄在同一次變更裡完成，之後只看 save.annex，不會再扣款
+export function buyAnnex(save, now, type = 'plaster') {
+  if (annexBlocks(save, type).length) return false;
+  spend(save, 'nest', NESTS[type].price);
+  save.annex = {
+    type, id: `${type}-1`, boughtAt: now,
+    found: null,        // 第一隻探路的工蟻走進石膏巢的時間
+    scouts: {},         // 探路的工蟻：編號 → { route, at, s: go｜back｜home }
+    open: null,         // 探路的回來通知、開始有工蟻搬過去住的時間
+  };
+  save.colony.equipment.push({ id: save.annex.id, type, boughtAt: now, price: NESTS[type].price });
+  event(save, 'annex', `購買${NESTS[type].name}（${NESTS[type].price} 金幣），接在壓克力巢下方`, now, false);
+  return true;
+}
+
+// 兩座巢各有多少：依實際位置計算，合計必等於全群
+export function annexCensus(save) {
+  const mk = () => ({ queens: 0, workers: 0, brood: 0 });
+  const out = { nest: mk(), annex: mk(), between: mk() };
+  const at = {};
+  for (const a of save.colony.ants) { const s = nestAt(a.x, a.y); at[a.id] = s; out[s][a.caste === 'queen' ? 'queens' : 'workers']++; }
+  const held = {}; for (const [ant, q] of Object.entries(save.tend.carry)) held[q.b] = at[ant];
+  for (const b of save.colony.brood) out[held[b.id] || (b.drop ? nestAt(...b.drop) : b.at === 'annex' ? 'annex' : 'nest')].brood++;
+  return out;
+}
+
+// 住在石膏巢的工蟻目標數：族群小時少一點，人多了各半
+export function annexTarget(save) {
+  const n = counts(save).workers;
+  const u = Math.max(0, Math.min(1, (n - ANNEX.shareFrom) / (ANNEX.shareTo - ANNEX.shareFrom)));
+  return Math.floor(n * (ANNEX.shareMin + (ANNEX.shareMax - ANNEX.shareMin) * u));
+}
+
 // 回傳不能搬家的原因清單；空陣列代表可以搬
 export function moveBlocks(save, type = 'acrylic') {
   const out = [];
@@ -536,6 +615,15 @@ export function finishMove(save, now) {
   save.move = null;
   const c = counts(save);
   event(save, 'move', `搬家完成，全群住進${NESTS[mv.type].name}：蟻后 ${c.queens}、工蟻 ${c.workers}、卵 ${c.eggs}、幼蟲 ${c.larvae}、蛹 ${c.pupae}`, now, false);
+}
+
+// 收走舊試管：試管和棉塞離開桌面，左牆的開孔用透明塞子封住。只記一次時間，之後都看這一筆
+export function storeTube(save, now) {
+  const q = save.colony.equipment.find((x) => x.type === 'test-tube');
+  if (!q || q.stored || !tubeClear(save)) return false;
+  q.stored = now;
+  event(save, 'move', '全群都搬走了，舊試管收起來，開孔用塞子封住', now, false);
+  return true;
 }
 
 // 搬家進度：每一隻個體、每一顆卵只算在一個地方，三處合計必等於全群
@@ -593,12 +681,15 @@ export function needs(save) {
   const out = [];
   const L = save.life; const c = counts(save);
   if (save.food.sugarWater <= 0) out.push({ key: 'sugar-dish', level: 'bad', text: '糖水盤空了', where: 'feed' });
-  else if (save.food.sugarWater < LIFE.dishCapacity * 0.2) out.push({ key: 'sugar-dish', level: 'warn', text: '糖水盤快空了', where: 'feed' });
+  else if (save.food.sugarWater < dishCap(save) * 0.2) out.push({ key: 'sugar-dish', level: 'warn', text: '糖水盤快空了', where: 'feed' });
   if (save.food.water <= 0) out.push({ key: 'water-dish', level: 'bad', text: '飲水盤空了', where: 'feed' });
-  else if (save.food.water < LIFE.dishCapacity * 0.2) out.push({ key: 'water-dish', level: 'warn', text: '飲水盤快空了', where: 'feed' });
+  else if (save.food.water < dishCap(save) * 0.2) out.push({ key: 'water-dish', level: 'warn', text: '飲水盤快空了', where: 'feed' });
   if (L.hunger.sugar > 0) out.push({ key: 'hungry', level: 'bad', text: '巢內沒有糖了，幼蟲停止發育', where: 'feed' });
   if (L.hunger.water > 0) out.push({ key: 'thirsty', level: 'bad', text: '巢內沒有水了', where: 'feed' });
-  if (spaceFactor(c, nestCapacity(save)) < 1) out.push({ key: 'space', level: 'warn', text: `${NESTS[nestType(save)].name}空間快滿了`, where: 'shop' });
+  // 蛋白質：工蟻多到能自己狩獵之後才提醒，正在狩獵時不提醒
+  const meat = proteinInfo(save);
+  if (!save.hunt && c.larvae && c.workers >= HUNT.remindFrom && meat.hours < 1) out.push({ key: 'protein', level: 'warn', text: meat.left > 0 ? '蛋白質快吃完了' : '蛋白質吃完了，幼蟲長得慢', where: 'feed' });
+  if (spaceFactor(c, nestCapacity(save)) < 1) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}空間快滿了`, where: 'shop' });
   if (save.colony.nest.type === 'test-tube' && !moveBlocks(save).length) out.push({ key: 'move', level: 'good', text: '可以搬家了', where: 'shop' });
   return out;
 }
@@ -609,6 +700,12 @@ export function hourlyUse(save) {
     sugar: round3(c.workers * LIFE.eat.worker.sugar + c.queens * LIFE.eat.queen.sugar + c.larvae * LIFE.eat.larva.sugar),
     water: round3(c.workers * LIFE.eat.worker.water + c.queens * LIFE.eat.queen.water + c.larvae * LIFE.eat.larva.water),
   };
+}
+
+// 蛋白質還剩幾份、每小時吃多少、大約還能撐幾小時（沒有幼蟲時不會消耗，hours 為 Infinity）
+export function proteinInfo(save) {
+  const use = round3(counts(save).larvae * LIFE.eat.larva.protein); const left = save.colony.store.protein;
+  return { left, use, hours: use > 0 ? left / use : Infinity };
 }
 
 // 下一隻工蟻大約多久後羽化（秒）；沒有蛹時回傳 null
@@ -622,6 +719,6 @@ export function fmtDur(sec) {
   sec = Math.max(0, Math.round(sec));
   if (sec < 60) return `${sec} 秒`;
   if (sec < 3600) return `${Math.round(sec / 60)} 分鐘`;
-  const h = Math.floor(sec / 3600); const m = Math.round((sec % 3600) / 60);
+  const min = Math.round(sec / 60); const h = Math.floor(min / 60); const m = min % 60;
   return m ? `${h} 小時 ${m} 分` : `${h} 小時`;
 }

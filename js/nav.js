@@ -3,6 +3,7 @@
 import { geomBounds, pointInPoly, regionAt } from './geometry.js';
 
 const INF = 1e20;
+const hyp = (a, b) => Math.sqrt(a * a + b * b);
 
 // 一維平方距離轉換
 function edt1d(f, n, d, v, z) {
@@ -70,7 +71,7 @@ export class NavField {
     let c = this.clear[j * this.w + i];
     if (c > 0 && this.obstacles.length) {
       const x = this.x0 + (i + 0.5) * this.cell; const y = this.y0 + (j + 0.5) * this.cell;
-      for (const o of this.obstacles) c = Math.min(c, Math.hypot(x - o.x, y - o.y) - o.r);
+      for (const o of this.obstacles) c = Math.min(c, hyp(x - o.x, y - o.y) - o.r);
     }
     return c > 0 ? c : 0;
   }
@@ -84,7 +85,7 @@ export class NavField {
   // head = true：頭與大顎可以伸過食物盤的盤緣
   clearance(x, y, head = false) {
     let c = this.wallClearance(x, y);
-    for (const o of this.obstacles) c = Math.min(c, Math.hypot(x - o.x, y - o.y) - (head ? o.headR : o.r));
+    for (const o of this.obstacles) c = Math.min(c, hyp(x - o.x, y - o.y) - (head ? o.headR : o.r));
     return c > 0 ? c : 0;
   }
 
@@ -96,10 +97,10 @@ export class NavField {
     const ux = (fx - i) * cell; const uy = (fy - j) * cell;
     const vx = cell - ux; const vy = cell - uy;
     return Math.max(0,
-      c[j * w + i] - Math.hypot(ux, uy),
-      c[j * w + i + 1] - Math.hypot(vx, uy),
-      c[(j + 1) * w + i] - Math.hypot(ux, vy),
-      c[(j + 1) * w + i + 1] - Math.hypot(vx, vy));
+      c[j * w + i] - hyp(ux, uy),
+      c[j * w + i + 1] - hyp(vx, uy),
+      c[(j + 1) * w + i] - hyp(ux, vy),
+      c[(j + 1) * w + i + 1] - hyp(vx, vy));
   }
 
   // 個別螞蟻暫時避開的位置（卡住過的地方），只在 findPath 執行期間有效
@@ -112,7 +113,17 @@ export class NavField {
 
   // 線段上每 1/4 格取樣，全部淨空都夠才算可直走
   segmentClear(ax, ay, bx, by, need) {
-    const len = Math.hypot(bx - ax, by - ay);
+    const len = hyp(bx - ax, by - ay);
+    if (!this._avoid) {
+      // 淨空很大的地方可以一次跨遠一點：距離每移動 1 mm 最多變化 1 mm，再扣掉格網估計的誤差（0.45）
+      const min = this.cell * 0.25; const ux = (bx - ax) / (len || 1); const uy = (by - ay) / (len || 1);
+      for (let d = 0; ; ) {
+        const c = this.clearance(ax + ux * d, ay + uy * d);
+        if (c < need) return false;
+        if (d >= len) return true;
+        d = Math.min(len, d + Math.max(min, c - need - 0.45));
+      }
+    }
     const steps = Math.max(1, Math.ceil(len / (this.cell * 0.25)));
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
@@ -161,7 +172,22 @@ export class NavField {
   // A*：8 方向，靠牆的格子加一點成本，讓路線走在通道中間。回傳平滑後的路徑點。
   findPath(sx, sy, tx, ty, need, avoid = null) {
     this._avoid = avoid && avoid.length ? avoid : null;
+    if (this.segmentClear(sx, sy, tx, ty, need)) { this._avoid = null; return [[tx, ty]]; }   // 能直走就不必搜尋
+    if (!this._avoid) { const p = this.around(sx, sy, tx, ty, need); if (p) return p; }        // 只是被盤子擋住：從旁邊繞過去
     try { return this.findPathInner(sx, sy, tx, ty, need); } finally { this._avoid = null; }
+  }
+
+  // 中間只隔著食物盤時，挑盤子旁邊的一點繞過去，不必搜尋整片格網（結果一樣逐段檢查淨空）
+  around(sx, sy, tx, ty, need) {
+    if (!this.obstacles.length || this.clearance(sx, sy) < need || this.clearance(tx, ty) < need) return null;
+    let best = null; let bl = Infinity;
+    for (const o of this.obstacles) for (const gap of [1, 3.5]) for (let k = 0; k < 12; k++) {
+      const t = (k / 12) * Math.PI * 2; const r = o.r + need + gap; const x = o.x + Math.cos(t) * r; const y = o.y + Math.sin(t) * r;
+      const len = hyp(x - sx, y - sy) + hyp(tx - x, ty - y);
+      if (len >= bl || this.clearance(x, y) < need || !this.segmentClear(sx, sy, x, y, need) || !this.segmentClear(x, y, tx, ty, need)) continue;
+      best = [[x, y], [tx, ty]]; bl = len;
+    }
+    return best;
   }
 
   findPathInner(sx, sy, tx, ty, need) {
@@ -279,7 +305,7 @@ export function portalPath(field, geom, sx, sy, tx, ty, need, lane = 0, avoid = 
     const sh = ([x, y]) => (q.axis === 'h' ? [x, y + off] : [x + off, y]);
     nodes.push({ q: i, room: q.a, at: sh(q.pa) }, { q: i, room: q.b, at: sh(q.pb) });
   });
-  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const dist = (a, b) => hyp(a[0] - b[0], a[1] - b[1]);
   // 起點、終點在房內時可接該房的走道口；在走道內時可接該走道兩端
   const touch = (id, n) => n.room === id || P[n.q].id === id;
   // 在走道裡時優先從面朝的那一端出去，到房內再轉身，不在走道裡硬轉
@@ -327,6 +353,6 @@ export function routeLength(field, ax, ay, bx, by, need) {
   const pts = portalPath(field, field.geom, ax, ay, bx, by, need) || field.findPath(ax, ay, bx, by, need);
   if (!pts || !pts.length) return null;
   let len = 0; let x = ax; let y = ay;
-  for (const [px, py] of pts) { len += Math.hypot(px - x, py - y); x = px; y = py; }
+  for (const [px, py] of pts) { len += hyp(px - x, py - y); x = px; y = py; }
   return len;
 }

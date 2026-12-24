@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.5.4';
-export const FORMAT_VERSION = 4;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質）
+export const APP_VERSION = '0.6.6';
+export const FORMAT_VERSION = 5;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,9 +10,9 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19、w20、h5 或 h24）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60 或 x280）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -55,10 +55,10 @@ export const WORLD = {
       { id: 'hall', name: '前廳', r: [460, 43, 490, 73] },
       { id: 'store', name: '儲藏室', r: [460, 12, 494, 33] },
       { id: 'rest', name: '休息室', r: [460, 83, 494, 104] },
-      { id: 'brood', name: '蟻后與育幼室', r: [508, 38, 554, 78] },
-      { id: 'east', name: '東室', r: [566, 41, 596, 75] },
+      { id: 'brood', name: '蟻后與卵室', r: [508, 38, 554, 78] },
+      { id: 'east', name: '幼蟲室', r: [566, 41, 596, 75] },
       { id: 'north', name: '北室', r: [546, 12, 596, 31] },
-      { id: 'south', name: '南室', r: [546, 85, 596, 104] },
+      { id: 'south', name: '蛹室', r: [546, 85, 596, 104] },
     ],
     // 走道至少 9 mm：蟻后可以走、可以轉彎（0.3.1 實測 7 mm 會卡在轉角）
     corridors: [
@@ -70,6 +70,28 @@ export const WORLD = {
       { id: 'c-rest-south', r: [492, 89, 548, 98] },
       { id: 'c-north-east', r: [576, 29, 585, 43] },
       { id: 'c-south-east', r: [576, 73, 585, 87] },
+    ],
+  },
+  // 仿生石膏巢：接在壓克力巢下方。洞室是不規則的橢圓（c 中心、rx／ry 半徑），隧道邊緣略微起伏。
+  // 一樣由繪圖、商品預覽與尋路共用；隧道最窄處至少 9 mm。
+  plaster: {
+    x0: 446, y0: 128, x1: 612, y1: 240,
+    link: [556, 102, 566, 142],      // 蛹室（south）下緣 → 石膏巢前室的透明管（寬 10）
+    rooms: [
+      { id: 'p-hall', name: '石膏前室', c: [561, 151], rx: 20, ry: 13 },
+      { id: 'p-brood', name: '大蛹室', c: [494, 157], rx: 30, ry: 19 },
+      { id: 'p-east', name: '東穴', c: [582, 197], rx: 18, ry: 21 },
+      { id: 'p-mid', name: '中央大室', c: [530, 205], rx: 26, ry: 20 },
+      { id: 'p-west', name: '西穴', c: [474, 211], rx: 20, ry: 19 },
+    ],
+    // axis：h 橫、v 直；a、b 為左（上）右（下）兩端的洞室
+    corridors: [
+      { id: 'pc-brood-hall', axis: 'h', a: 'p-brood', b: 'p-hall', r: [519, 146, 546, 156] },
+      { id: 'pc-hall-east', axis: 'v', a: 'p-hall', b: 'p-east', r: [568, 158, 577, 183] },
+      { id: 'pc-mid-east', axis: 'h', a: 'p-mid', b: 'p-east', r: [551, 196, 569, 206] },
+      { id: 'pc-west-mid', axis: 'h', a: 'p-west', b: 'p-mid', r: [489, 204, 509, 214] },
+      { id: 'pc-brood-west', axis: 'v', a: 'p-brood', b: 'p-west', r: [473, 169, 482, 196] },
+      { id: 'pc-brood-mid', axis: 'v', a: 'p-brood', b: 'p-mid', r: [508, 168, 517, 194] },
     ],
   },
 };
@@ -113,9 +135,11 @@ export const LIFE = {
   eat: { worker: { sugar: 0.2, water: 0.2 }, queen: { sugar: 0.6, water: 0.3 }, larva: { sugar: 0.5, water: 0.1, protein: 0.25 } },
   proteinBoost: 0.25,          // 有蛋白質可吃時，幼蟲發育快 25%
   storeBase: 8,                // 巢內存糧上限 = storeBase + 每隻成蟲 1 滴
-  dishCapacity: 60,            // 糖水盤、飲水盤的容量
+  dishCapacity: 60,            // 糖水盤、飲水盤的基本容量；工蟻超過 60 隻時，每多 10 隻多 10 滴（見 life.js 的 dishCap）
   load: 1,                     // 每趟搬運的量
   forageShare: 0.25,           // 最多幾成工蟻同時外出覓食（至少 1 隻）
+  forageMax: 16,               // 同時外出覓食的上限：再多也只會擠在盤子旁邊
+  startPerTick: 2,             // 每 10 秒最多幾隻出門：陸續出發，不會擠成一團
   tripSpeed: 6.75,             // 結算用的往返速度（mm/秒），比畫面上的步行稍慢
   drinkTicks: 1,               // 在食物旁停留的步數
   // 長時間沒打開：超過 2 小時後消耗與死亡風險降低
@@ -130,6 +154,7 @@ export const LIFE = {
 export const NESTS = {
   'test-tube': { name: '試管', capacity: 40, price: 0 },
   acrylic: { name: '透明壓克力巢', capacity: 150, price: 240 },   // capacity：可容納的工蟻數，接近時產卵變慢
+  plaster: { name: '仿生石膏巢', capacity: 150, price: 480 },     // 第二座巢：接在壓克力巢下方，兩座一起住
 };
 export const ECON = {
   income: { delivery: 4, egg: 8, meat: 2 }, // 每搬回 1 滴食物或水、每產下 1 顆卵、每搬回 1 份獵物的收入
@@ -146,7 +171,7 @@ export const HUNT = {
     segs: 9, gap: 2, r: 1.55,       // 身體 9 節、每節間隔 2 mm、半徑 1.55 mm（全長約 19 mm）
     crawl: 3, flee: 6.5, turn: 2.4, // 平常與受驚時的爬行速度（mm/秒）、轉向速度（弧度/秒）
     radius: 5, bend: 0.5,           // 轉彎半徑（mm）、每一節最多彎多少（弧度，約 29 度）
-    hp: 100, heal: 0.25,            // 體力；沒有被咬時每秒恢復
+    hp: 100, heal: 0.6,             // 體力；沒有被咬時每秒恢復
     bite: 0.5,                      // 每隻咬住的工蟻每秒造成的損耗
     holdPerGrip: 0.14,              // 每隻咬住的工蟻減少多少速度（約 7 隻就能按住）
     wriggle: 15,                    // 掙扎時身體左右擺動的速度（mm/秒）
@@ -155,15 +180,53 @@ export const HUNT = {
     meat: [1, 1, 2, 2, 2, 1, 1, 1, 1],  // 每一節可以分成幾份（共 12 份）
   },
   detect: 11,          // 頭部離獵物多近才會發現（mm）
-  callRange: 13,       // 召集時，離多近的同伴會被叫來（mm）
-  perRecruiter: 5,     // 一次回巢最多召集幾隻
-  share: 0.6, maxHunters: 14,   // 最多幾成工蟻參與、最多幾隻
+  // 召集：先咬住，並在原地放出費洛蒙；附近的同伴聞到就直接圍過來。
+  // 現場人手不夠時，才由一隻跑回巢裡叫人，沿路留下氣味；其他隻留在現場
+  scent: { every: 1.1, life: 8, r0: 4, spread: 9, max: 70, drift: 6, reach: 85, room: 0.4 },
+  // ↑ 每幾秒放一次、維持幾秒、起始半徑、每秒擴散多少、最大半徑（mm）。
+  //   drift／reach：從巢口慢慢飄進巢裡，每秒幾 mm、最遠到哪裡；room：聞得到時每秒過來的機會，離巢口越遠越小
+  callAfter: 12,      // 第一次咬住後，過幾秒人手還不夠就派一隻回巢
+  callAgain: 14,       // 上一隻回去叫人之後，至少隔幾秒才再派一隻
+  callRange: 17,       // 回巢叫人時，離多近的同伴會被叫來（mm）
+  relay: 7,            // 被叫到的工蟻出門途中，會再帶上離這麼近的同伴（mm）
+  // 最多幾隻一起參與：工蟻少時約六成，23 隻以上每多 4 隻多 1 隻，最多 30 隻
+  share: 0.6, shareTo: 23, moreEvery: 4, maxHunters: 30,
+  remindFrom: 12,      // 工蟻至少幾隻，才提醒缺蛋白質（太少時抓不到獵物）
   minAllies: 3,        // 被甩開後，身邊至少有幾隻同伴才會再上
-  maxTries: 1,         // 退回巢內後再召集幾次
+  close: 17,           // 離獵物這麼近才開始挑咬的位置，之前先一路走過去（mm）
+  plans: 6,            // 每 0.2 秒最多替幾隻找路
+  patience: 20,        // 小群體連續幾秒都咬不到，就一起撤退
+  giveUp: 3,           // 同伴不夠時，被甩開幾次就撤退
+  maxTries: 2,         // 人手不夠時最多回巢召集幾次，再不夠就放棄
+  ring: [9, 13],       // 沒有空位可咬的工蟻，在離獵物這麼遠的地方圍著等（mm）
+  gate: 6,             // 獵物不會停在出入口這麼近的地方（mm）
   wary: 90,            // 放棄後幾秒內不再靠近
   elbow: 2.3,          // 兩隻工蟻咬住的位置至少隔多遠（mm）
   cutSeconds: 2.5,     // 停在旁邊咬多久才能帶走一份
+  pile: 24,            // 儲藏室最多堆幾份獵物；放滿後改放其他有空的房間
   safeWorkers: 8,      // 工蟻不多於這個數字時，狩獵不會造成死亡
   clampSeconds: 5, clampCooldown: 12,   // 鑷子夾住的時間與再次使用的間隔（狩獵時間）
   speeds: [1, 0.5, 0.25],
 };
+
+// ---------- 0.6.4：第二座巢。遊戲參數，全部集中在這裡 ----------
+export const ANNEX = {
+  scouts: 3, reports: 2,         // 先由 3 隻探路，至少 2 隻回來通知後才有工蟻搬過去住
+  shareMin: 0.25, shareMax: 0.5, // 住在石膏巢的工蟻比例：40 隻時 25%，150 隻以上 50%
+  shareFrom: 40, shareTo: 150,
+};
+
+// 卵、幼蟲、蛹分房照顧：卵留在蟻后旁邊，孵化後搬到幼蟲室，結繭後搬到蛹室（有石膏巢時搬到大蛹室）。
+// 每一種依序考慮這些房間，前一間放滿就改放下一間有空的。
+export const TEND = {
+  larva: ['east', 'south'],
+  pupa: ['annex', 'south', 'east'],
+  pile: 18,                      // 一間最多放幾顆
+  carriers: 4,                   // 同時最多幾隻在搬
+  minLeft: 180,                  // 3 分鐘內就要進入下一階段的先不搬
+};
+
+// 族群變大時，大部分工蟻多半在休息：工蟻超過這個數字後，休息時間依比例拉長，
+// 同時走動的數量不會跟著無限增加（畫面看起來合理，手機負擔也不會等比例變重）
+export const CALM_FROM = 45;
+export const NURSES = 14;        // 每座巢大約最多幾隻待在卵堆旁（小族群為四成）
