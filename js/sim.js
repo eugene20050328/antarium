@@ -17,13 +17,21 @@ const pathLength = (from, pts) => {
   return len;
 };
 
+// 點到線段、線段到線段的最短距離
+const pointSeg = (px, py, ax, ay, bx, by) => { const vx = bx - ax; const vy = by - ay; const t = clamp(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy || 1e-9), 0, 1); return hyp(ax + vx * t - px, ay + vy * t - py); };
+const side = (ax, ay, bx, by, px, py) => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+export const segSeg = (ax, ay, bx, by, cx, cy, dx, dy) => (side(ax, ay, bx, by, cx, cy) * side(ax, ay, bx, by, dx, dy) < 0 && side(cx, cy, dx, dy, ax, ay) * side(cx, cy, dx, dy, bx, by) < 0 ? 0
+  : Math.min(pointSeg(ax, ay, cx, cy, dx, dy), pointSeg(bx, by, cx, cy, dx, dy), pointSeg(cx, cy, ax, ay, bx, by), pointSeg(dx, dy, ax, ay, bx, by)));
+
 export class AntSim {
   constructor(geom, ants, { seed = 'antarium', field = null } = {}) {
     this.geom = geom;
     this.field = field || new NavField(geom);
     this.rnd = seededRandom(String(seed));
     this.agents = new Map();
-    this.stats = { replans: 0, stuckEvents: 0, newTargets: 0, maxStuck: 0, repairs: 0, teleports: 0, blockedTicks: 0, ticks: 0, avoidMarks: 0, maxBend: 0 };
+    this.onStep = null;      // 每一步之前先移動的東西（一起拖葉子的工蟻，見 weave.js）
+    this.turn = 0; this.fresh = [];
+    this.stats = { sidesteps: 0, replans: 0, stuckEvents: 0, newTargets: 0, maxStuck: 0, repairs: 0, teleports: 0, blockedTicks: 0, ticks: 0, avoidMarks: 0, maxBend: 0 };
     this.acc = 0;
     this.time = 0;
     this.paused = false;
@@ -146,7 +154,9 @@ export class AntSim {
       this.acc -= h;
       this.time += h;
       this.stats.ticks++;
+      if (this.onStep && this.onStep(h)) moved = true;
       for (const ag of this.agents.values()) if (this.update(ag, h)) moved = true;
+      this.spread();
     }
     return moved;
   }
@@ -154,7 +164,7 @@ export class AntSim {
   update(ag, h) {
     // 正在咬住獵物或被甩開：由 hunt.js 決定位置
     if (ag.hold) { ag.antPhase += h * 6; return true; }
-    ag.antPhase += h * (ag.moving ? 7 : 2.2);
+    ag.antPhase += h * (ag.moving ? 7 : ag.eager ? 9 : 2.2);     // eager：正在互相餵食、清潔或照顧，觸角動得快
     if (ag.mode === 'idle') {
       ag.moving = false;
       const settled = this.relaxBack(ag, h);
@@ -183,6 +193,56 @@ export class AntSim {
     ag.task = { x, y, key, r: 0.5 * ag.plan.L };
     ag.idleLeft = 0;
     if (!this.goTo(id, x, y)) { ag.mode = 'idle'; ag.idleLeft = 1; }
+  }
+
+  // 留在原地等（例如同伴正在幫牠清潔）
+  stay(id, key) {
+    const ag = this.agents.get(id); if (!ag) return;
+    if (ag.task && ag.task.key === key) return;
+    ag.task = { x: ag.ant.x, y: ag.ant.y, key, r: 0.5 * ag.plan.L }; ag.mode = 'idle'; ag.moving = false; ag.idleLeft = 1;
+  }
+
+  // ---------- 休息時不疊在別隻身上 ----------
+  // 身體當成一條線段（頭到腹部末端）。回傳與最近一隻停著的螞蟻之間的空隙（mm）；負的就是疊到了
+  gapAt(ag, x, y, a, g = a, skip = null) {
+    const L = ag.plan.L; const S = ag.plan.shape; const w = 0.12 * L; let best = Infinity;
+    const hx = x + Math.cos(a) * S.head.c * L; const hy = y + Math.sin(a) * S.head.c * L; const tx = x - Math.cos(g) * 0.36 * L; const ty = y - Math.sin(g) * 0.36 * L;
+    for (const o of this.agents.values()) {
+      if (o === ag || (skip && skip(o.ant.id))) continue;
+      const going = o.mode === 'walk' && !o.hold; const M = o.plan.L; const T = going && o.target;
+      const tk = o.task; const sp = tk && tk.dish && tk.spot !== undefined && !tk.docked ? tk.spot : null;       // 正要去某個定點工作：用牠到了以後的姿勢
+      if (going && sp === null && (!T || tk)) continue;                      // 路過的不算；要去那裡休息的才算
+      const ox = sp !== null ? tk.dish.x + Math.cos(sp) * tk.stand : T ? T[0] : o.ant.x; const oy = sp !== null ? tk.dish.y + Math.sin(sp) * tk.stand : T ? T[1] : o.ant.y; const R = 0.62 * (L + M);
+      if ((ox - x) ** 2 + (oy - y) ** 2 > R * R) continue;
+      const q = o.plan.shape; const oa = sp !== null ? sp + Math.PI : o.ant.a; const og = sp !== null || T ? oa : o.g;
+      const d = T && sp === null ? pointSeg(ox, oy, hx, hy, tx, ty) - 0.2 * M : segSeg(hx, hy, tx, ty, ox + Math.cos(oa) * q.head.c * M, oy + Math.sin(oa) * q.head.c * M, ox - Math.cos(og) * 0.36 * M, oy - Math.sin(og) * 0.36 * M) - 0.12 * M;
+      if (d - w < best) best = d - w;
+    }
+    return best;
+  }
+
+  // 每一步輪流看一隻：停下來休息卻疊在別隻身上，就往旁邊挪一點。一次休息最多挪幾次，不會一直動來動去
+  spread() {
+    const n = this.ants.length; if (n < 2) return;
+    const ag = this.fresh.length ? this.fresh.shift() : this.agents.get(this.ants[this.turn++ % n].id); const ant = ag && ag.ant;      // 剛停下來的先看
+    if (!ag || ag.task || ag.hold || ag.mode !== 'idle' || ant.caste === 'queen' || (ag.shuffles || 0) >= 5) return;
+    if (this.gapAt(ag, ant.x, ant.y, ant.a, ag.g) < 0) this.sidestep(ag);
+  }
+
+  sidestep(ag) {
+    const { ant } = ag; const L = ag.plan.L; ag.shuffles = (ag.shuffles || 0) + 1;
+    const zoned = this.geom.regions.some((r) => r.zone); const zone = zoned && zoneAt(this.geom, ant.x, ant.y); if (zoned && zone !== (ag.home || 'nest')) return;
+    let best = null; const now = this.gapAt(ag, ant.x, ant.y, ant.a, ag.g);
+    for (let k = 0; k < 16; k++) {
+      const t = this.rnd() * TAU; const d = (0.5 + this.rnd() * (0.7 + ag.shuffles * 0.5)) * L; const x = ant.x + Math.cos(t) * d; const y = ant.y + Math.sin(t) * d;
+      if (this.field.clearance(x, y) < Math.max(ag.need + 0.3, 0.4 * L) || (zoned && (zoneAt(this.geom, x, y) !== zone || inCorridor(this.geom, x, y)))) continue;
+      const gap = Math.min(1.2, this.gapAt(ag, x, y, t)); const score = gap - d * 0.03;
+      if (gap > now + 0.2 && (!best || score > best.score)) best = { x, y, score };
+      if (best && best.score > 1) break;
+    }
+    if (!best) return;
+    const path = this.plan(ag, best.x, best.y); if (!path || !path.length) return;
+    this.stats.sidesteps++; ag.target = [best.x, best.y]; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0; this.setPath(ag, path);
   }
 
   // 停著時腹部慢慢回正
@@ -379,11 +439,12 @@ export class AntSim {
     // 挑幾個位置，選離其他螞蟻最遠的，休息時才不會都疊在一起
     if (t && !zone && this.ants.length > 12) {
       let room = this.roomAt(ag, t);
-      for (let k = 0; k < 3; k++) { const q = pick(); const r = q ? this.roomAt(ag, q) : -1; if (r > room) { room = r; t = q; } }
+      const want = (0.95 * ag.plan.L) ** 2;
+      for (let k = 0; k < 14 && (k < 3 || room < want); k++) { const q = pick(); const r = q ? this.roomAt(ag, q) : -1; if (r > room) { room = r; t = q; } }
     }
     const path = t && this.plan(ag, t[0], t[1]);
     if (!path || !path.length) { ag.mode = 'idle'; ag.idleLeft = 0.5 + this.rnd(); return; }
-    ag.target = t; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0;
+    ag.target = t; ag.mode = 'walk'; ag.retries = 0; ag.stuckFor = 0; ag.shuffles = 0;
     this.setPath(ag, path);
   }
 
@@ -476,7 +537,7 @@ export class AntSim {
     if (pr.rem < 0.35 * ag.plan.L) {
       ag.mode = 'idle'; ag.moving = false; ag.reversing = false;
       ag.idleLeft = (motion.idleMin + this.rnd() * (motion.idleMax - motion.idleMin)) * (ant.caste === 'queen' ? 1 : this.calm);
-      ag.stuckFor = 0;
+      ag.stuckFor = 0; if (!ag.task) this.fresh.push(ag);
       return false;
     }
     // 追前方約半個身長的點：轉角前就開始轉

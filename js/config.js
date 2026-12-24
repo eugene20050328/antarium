@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.9.7';
+export const APP_VERSION = '0.9.8';
 export const FORMAT_VERSION = 6;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -256,7 +256,9 @@ export const LEAF = {
   // 縫一間要多少「工蟻分鐘」：第一間、之後每一間（以 base 這麼大的房間為準，越大越久）
   first: 100, each: 220, base: 763,
   crew: [4, 0.16, 24],                    // 多少工蟻輪流縫：4 ＋ 工蟻數 × 0.16，最多 24（決定快慢，不是畫面上站著的隻數）
-  show: [2, 6], weavers: [1, 2],          // 畫面上同時站在葉子旁邊的、咬著幼蟲吐絲的各幾隻（少～多）
+  weavers: [1, 2],                        // 畫面上同時咬著幼蟲吐絲的幾隻（少～多）
+  haul: [36, 7],                          // 縫第一間時：每幾隻工蟻多拖一片葉子、最多同時拖幾片（一片由 1～3 隻合力）
+  tug: [24, 8],                           // 之後的房間：每幾隻工蟻多一隻從裡面拉葉子、最多幾隻
   roomsMin: 4,                            // 至少會縫幾間
   carriers: 10,                           // 搬家時同時最多幾隻在搬卵、幼蟲、蛹
   pile: 26,                               // 一間最多放幾顆幼蟲或蛹
@@ -266,3 +268,11 @@ export const LEAF = {
 // 同時走動的數量不會跟著無限增加（畫面看起來合理，手機負擔也不會等比例變重）
 export const CALM_FROM = 45;
 export const NURSES = 14;        // 每座巢大約最多幾隻待在卵堆旁（小族群為四成）
+
+// ---------- 0.9.8：閒著的工蟻找事做（只影響畫面，不影響成長與存糧） ----------
+export const CHORES = {
+  share: 0.5,                    // 大約幾成的工蟻有事做，其餘休息
+  queen: 5, brood: 14,           // 最多幾隻圍著蟻后、幾隻照顧卵和幼蟲
+  guardFrom: 20, patrol: 5,      // 工蟻幾隻以上才有守門和巡邏；最多幾隻在外面巡邏
+  feed: 0.55,                    // 兩隻一組時，幾成是互相餵食，其餘是清潔
+};

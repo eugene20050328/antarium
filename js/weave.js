@@ -7,6 +7,7 @@ import { SITES, siteInfo, leafHome, sceneGeometry, sceneOf, outsideLeaf, straigh
 import { LEAF_BOX, bestRoom, leafCap, pipeLine, reach, roomFor } from './leafnest.js';
 import { finishLeaf, queenOf, sewInfo, counts } from './life.js';
 import { NavField } from './nav.js';
+import { LeafHaul } from './leafhaul.js';
 
 const TAU = Math.PI * 2;
 const near = (a, p, r) => (a.x - p[0]) ** 2 + (a.y - p[1]) ** 2 <= r * r;
@@ -25,15 +26,17 @@ export class LeafDirector {
     this.save = save; this.sim = sim;
     this.claims = new Map();     // 工蟻 → 打算去搬的卵、幼蟲或蛹（還沒拿到手，不存檔）
     this.weave = new Map();      // 咬著幼蟲吐絲的工蟻 → { b, s: fetch｜sew｜back, t }（只影響畫面，不存檔）
-    this.pull = new Map();       // 拉葉子的工蟻 → 第幾個位置
+    this.leaves = new LeafHaul(this);   // 拉葉子的工蟻（見 leafhaul.js）
     this.look = new Map();       // 第一次進來到處看看的工蟻 → 看了幾個地方
     this.haul = new Map();       // 搬舊巢獵物的工蟻 → { s: go｜back }
     this.beat = 0; this.wait = 0; this.floorWait = 0; this.key = '';
+    sim.onStep = (h) => this.leaves.step(h);
     this.refresh(true);
   }
 
   // 目前主要住在哪裡改變時，更新「沒事時待在哪裡、食物搬到哪裡」
   refresh(force = false) {
+    if (force) this.leaves.reset();      // 換場景：放下手上的葉子重新開始
     const { save, sim } = this; const leaf = save.leaf; const key = [leaf.queen, leaf.next, leaf.go, leaf.built].join();
     if (force || key !== this.key) {
       this.key = key; const g = sim.geom; const h = leafHome(save); g.homes.leaf = h;
@@ -73,21 +76,21 @@ export class LeafDirector {
   sewers(free, ok) {
     const { save, sim } = this; const leaf = save.leaf; const info = sewInfo(save);
     const on = info && !info.stopped && !save.hunt;
-    for (const m of [this.pull, this.look]) for (const id of [...m.keys()]) if (!on || !ok.has(id) || this.busy(id)) { m.delete(id); this.drop(id); }
+    for (const id of [...this.look.keys()]) if (!on || !ok.has(id) || this.busy(id)) { this.look.delete(id); this.drop(id); }
     for (const [id, w] of this.weave) {
       const b = save.colony.brood.find((q) => q.id === w.b);
       if (!ok.has(id) || !b || b.stage !== 'larva' || this.busy(id) || this.held(b.id) || (!on && w.s !== 'back')) { this.weave.delete(id); this.drop(id); }
     }
-    if (!on) return;
+    if (!on) { this.leaves.tick(info, false, ok); return; }
     const n = free.length; const q = leaf.rooms[info.i]; const S = seams(leaf, info.i, 0.04 + info.share * 0.93); const outside = leaf.floor && info.i === 0;
     // 人手：離得近的先去，住在葉巢裡的優先
-    const pick = (p) => {
+    const pick = (p, stray = 25) => {
+      const held = new Set(this.leaves.ids());
       let best = null; let bd = Infinity;
-      for (const a of free) { if (this.busy(a.id) || this.weave.has(a.id) || this.pull.has(a.id) || this.look.has(a.id)) continue; const d = Math.hypot(a.x - p[0], a.y - p[1]) + (zoneAt(sim.geom, a.x, a.y) === 'leaf' ? 0 : 40) + sim.rnd() * 25; if (d < bd) { bd = d; best = a; } }
+      for (const a of free) { if (this.busy(a.id) || this.weave.has(a.id) || held.has(a.id) || this.look.has(a.id)) continue; const d = Math.hypot(a.x - p[0], a.y - p[1]) + (zoneAt(sim.geom, a.x, a.y) === 'leaf' ? 0 : 40) + sim.rnd() * stray; if (d < bd) { bd = d; best = a; } }
       return best;
     };
-    const wantW = n >= 70 ? LEAF.weavers[1] : LEAF.weavers[0]; const wantP = Math.max(LEAF.show[0], Math.min(LEAF.show[1], 3 + Math.floor(n / 30)));
-    if (this.beat % 4 === 0 && this.pull.size < wantP) { const a = pick(q.c); if (a) { const used = new Set(this.pull.values()); let k = 0; while (used.has(k)) k++; this.pull.set(a.id, k); } }
+    const wantW = n >= 70 ? LEAF.weavers[1] : LEAF.weavers[0];
     if (this.beat % 8 === 0 && this.weave.size < wantW) {
       const list = save.colony.brood.filter((b) => b.stage === 'larva' && !this.held(b.id) && ![...this.weave.values()].some((w) => w.b === b.id) && b.dur - b.age > 100);
       list.sort((p, r) => r.age - p.age);                         // 大的幼蟲絲比較多
@@ -103,16 +106,9 @@ export class LeafDirector {
         if (p) { this.look.set(id, c + 1); sim.setTask(id, p[0], p[1], `leaf:look:${c}`); }
       }
     }
-    // 拉葉子：嘴巴咬著牆邊，一排站在接縫前面一點。縫過去一段就跟著移動
+    // 拉葉子：真的咬著葉子拖過來；接縫旁邊留給吐絲的
     const bucket = Math.floor(info.share * 26);
-    const face = (id, w, t, key) => {
-      const o = outside ? 1 : -1; const ag = sim.agents.get(id); const stand = ag.plan.shape.mandible * ag.plan.L + 0.4;
-      sim.setDishTask(id, { x: w[0], y: w[1] }, key, [w[0] + Math.cos(t) * 9 * o, w[1] + Math.sin(t) * 9 * o], { stand, narrow: true, free: () => true });
-    };
-    for (const [id, k] of this.pull) {
-      const side = k % 2; const step = (Math.floor(k / 2) + 0.75) * 5.6 / Math.min(q.rx, q.ry); const t = S[side] + (side ? -1 : 1) * step;
-      face(id, wallPoint(q, t, outside ? 8.5 : -1.2), t, `leaf:pull:${info.i}:${k}:${bucket}`);
-    }
+    this.leaves.tick(info, true, ok, (p) => pick(p, 5), n, S.map((t) => wallPoint(q, t)));
     let k = 0;
     for (const [id, w] of this.weave) {
       const a = free.find((x) => x.id === id); const b = save.colony.brood.find((x) => x.id === w.b); const m = k++; w.t++;
@@ -129,6 +125,8 @@ export class LeafDirector {
       }
     }
   }
+  // 正在拉葉子的工蟻 → 第幾片
+  get pull() { const m = new Map(); for (const q of this.leaves.jobs.values()) for (const id of q.team) m.set(id, q.j); return m; }
   // 咬在嘴上的幼蟲（畫面用）：正在吐絲或帶回去的
   larvaAt(id) { const w = this.weave.get(id); return w && w.s !== 'fetch' ? w : null; }
   drop(id) { const tk = this.sim.taskOf(id); if (tk && tk.key.startsWith('leaf:')) this.sim.clearTask(id); }
@@ -144,7 +142,7 @@ export class LeafDirector {
     for (const a of save.colony.ants) {
       if (a.x < B.x0 - 6 || a.x > B.x1 + 6 || a.y < B.y0 - 6 || a.y > B.y1 + 6) continue;
       if (fits(sim.agents.get(a.id))) continue;
-      left++; this.pull.delete(a.id); this.look.delete(a.id); this.weave.delete(a.id);
+      left++; this.leaves.leave(a.id); this.look.delete(a.id); this.weave.delete(a.id);
       const c = leaf.rooms[0].c; const k = parseInt(a.id.slice(-2), 36) % 7; sim.setTask(a.id, c[0] + (k - 3) * 2.4, c[1] + ((k * 3) % 5 - 2) * 1.8, 'leaf:in');
     }
     if (!left || this.floorWait > 240) { leaf.floor = false; this.next = null; this.floorWait = 0; for (const a of save.colony.ants) { const tk = sim.taskOf(a.id); if (tk && tk.key === 'leaf:in') sim.clearTask(a.id); } out.scene = true; out.changed = true; }
@@ -226,7 +224,7 @@ export class LeafDirector {
       const p = this.spot(job.b); let best = null; let bd = Infinity;
       for (const a of free) { if (this.busy(a.id)) continue; const d = (a.x - p[0]) ** 2 + (a.y - p[1]) ** 2; if (d < bd) { bd = d; best = a; } }
       if (!best) break;
-      claims.set(best.id, { b: job.b.id, to: job.to }); for (const m of [this.weave, this.pull, this.look]) m.delete(best.id);
+      this.leaves.leave(best.id); claims.set(best.id, { b: job.b.id, to: job.to }); for (const m of [this.weave, this.look]) m.delete(best.id);
       for (const [id, w] of this.weave) if (w.b === job.b.id) { this.weave.delete(id); this.drop(id); }
     }
     for (const a of free) {

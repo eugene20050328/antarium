@@ -116,7 +116,7 @@ export class Renderer {
       const ants = state.save.colony.ants;
       // 食物盤、卵堆在螞蟻底下
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s, dishCap(state.save));
-      if (sewn) drawSewing(ctx, save.leaf, share, performance.now() / 1000);
+      if (sewn) drawSewing(ctx, save.leaf, share, weaver && weaver.leaves, s * this.dpr);
       drawLarder(ctx, state.save, weaver);
       this.drawBrood(ctx, state.save, false, weaver);
       const H = state.save.hunt;
@@ -135,6 +135,8 @@ export class Renderer {
         if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
       }
       if (state.save.move || Object.keys(state.save.tend.carry).length || (weaver && weaver.weave.size)) this.drawBrood(ctx, state.save, true, weaver);   // 正在搬運、吐絲的畫在工蟻嘴邊
+      // 互相餵食：嘴邊一小滴糖水
+      if (state.chores) for (const j of state.chores.jobs) if (j.on && j.kind === 'feed') { const a = ants.find((q) => q.id === j.ids[1]); if (a && seen(a)) drawDroplet(ctx, a, 'sugar', 0.055); }
       if (weaver) for (const a of ants) {
         const w = weaver.weave.get(a.id); const tk = w && w.s === 'sew' && sim && sim.taskOf(a.id);
         if (tk && tk.docked) drawSilk(ctx, a.x + Math.cos(a.a) * a.size * 0.62, a.y + Math.sin(a.a) * a.size * 0.62, a.a, performance.now() / 1000, a.size * 9);
@@ -975,13 +977,13 @@ function drawDish(ctx, kind, f, food, placing, s, cap) {
   }
 }
 
-function drawDroplet(ctx, a, kind) {
+function drawDroplet(ctx, a, kind, r = 0.1) {
   const L = a.size; const d = 0.5 * L;
   const x = a.x + Math.cos(a.a) * d; const y = a.y + Math.sin(a.a) * d;
   ctx.fillStyle = kind === 'sugar' ? 'rgba(235,170,60,0.92)' : 'rgba(120,190,235,0.92)';
-  ctx.beginPath(); ctx.arc(x, y, 0.1 * L, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, r * L, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.7)';
-  ctx.beginPath(); ctx.arc(x - 0.03 * L, y - 0.03 * L, 0.03 * L, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x - 0.3 * r * L, y - 0.3 * r * L, 0.3 * r * L, 0, Math.PI * 2); ctx.fill();
 }
 
 // 卵、幼蟲、蛹各自成堆。每一顆占一個位置（slot），羽化或孵化後空出來給下一顆，所以不會整堆跳動。

@@ -143,7 +143,7 @@ export class RoomView {
     const up = (e) => {
       const p = this.pts.get(e.pointerId); if (!p) return; this.pts.delete(e.pointerId); this.pinch = mid();
       if (e.timeStamp - p.t > 110) this.vel = [0, 0];             // 停住才放開，不滑行
-      if (e.type === 'pointerup' && !start.moved && e.timeStamp - start.t < 600 && (start.onCard || this.hitsTable(e.clientX, e.clientY)) && this.onTable) this.onTable();
+      if (e.type === 'pointerup' && !start.moved && e.timeStamp - start.t < 600 && (start.onCard || this.hitsTable(e.clientX, e.clientY - this.cv.getBoundingClientRect().top)) && this.onTable) this.onTable();
       this.tick();
     };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);

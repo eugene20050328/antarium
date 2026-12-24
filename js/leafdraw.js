@@ -12,12 +12,12 @@ const rng = (seed) => { let t = seed >>> 0; return () => { t += 0x6D2B79F5; let 
 const seedOf = (text) => parseInt(fnv1a(text), 16);
 
 // 一片葉子：葉脈、亮面與影子。stem 有沒有葉柄
-function drawLeaf(ctx, p, stem = false) {
+function drawLeaf(ctx, p, stem = false, shadow = true) {
   const { L, W } = p; const c = TONES[p.tone]; const bend = p.bend * W;
   ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a);
   const path = (dx, dy) => { ctx.beginPath(); ctx.moveTo(-L / 2 + dx, dy); ctx.bezierCurveTo(-L * 0.28 + dx, -W * 0.72 + bend + dy, L * 0.2 + dx, -W * 0.6 + bend + dy, L / 2 + dx, dy); ctx.bezierCurveTo(L * 0.2 + dx, W * 0.6 + bend + dy, -L * 0.28 + dx, W * 0.72 + bend + dy, -L / 2 + dx, dy); };
   const sx = cos(-p.a) * 0.5 - sin(-p.a) * 0.9; const sy = sin(-p.a) * 0.5 + cos(-p.a) * 0.9;
-  ctx.fillStyle = 'rgba(50,34,10,0.28)'; path(sx, sy); ctx.fill();
+  if (shadow) { ctx.fillStyle = 'rgba(50,34,10,0.28)'; path(sx, sy); ctx.fill(); }
   const g = ctx.createLinearGradient(0, -W / 2, 0, W / 2); g.addColorStop(0, c[0]); g.addColorStop(0.5, c[0]); g.addColorStop(1, c[1]); ctx.fillStyle = g; path(0, 0); ctx.fill();
   ctx.strokeStyle = 'rgba(48,62,22,0.55)'; ctx.lineWidth = 0.2; ctx.stroke();
   ctx.strokeStyle = 'rgba(245,240,190,0.55)'; ctx.lineWidth = 0.32; ctx.beginPath(); ctx.moveTo(-L * 0.47, 0); ctx.quadraticCurveTo(0, bend * 0.9, L * 0.47, 0); ctx.stroke();
@@ -76,9 +76,35 @@ export function detailOf(leaf) {
     for (let u = 0; u <= len; u += 3) web.push(...cloud(r, A[0] + c * u, A[1] + s * u, 4.6, 4.6, 8, 6));
     D.pipes.push({ leaves: list, web });
   });
+  plan(leaf, D);
   if (cache.size > 6) cache.clear();
   cache.set(leaf.sig, D); return D;
 }
+
+// 葉緣離中線多遠（mm）：u 是沿葉長的位置，side 是哪一側
+export function leafEdge(p, u, side) { const s = max(0.06, min(0.94, u / p.L + 0.5)); return 3 * s * (1 - s) * (0.66 * p.W + side * p.bend * p.W); }
+
+// 縫第一間時，牆上每一片葉子從哪一片散落的葉子拖過來。由代號決定，重開後也一樣。
+// 靠近入口的那幾片外面站不下工蟻，也一開工就會縫到，所以不從外面拖（D.plan 沒有這一片），改由裡面的工蟻拉
+function plan(leaf, D) {
+  const q = leaf.rooms[0]; const B = LEAF_BOX[leaf.side]; const wall = D.rooms[0].wall; const HP = Math.PI / 2;
+  D.from0 = pipeLine(leaf, leaf.pipes.find((p) => p.b === 0)).t + Math.PI; D.plan = {}; D.used = new Set();
+  const wrap = (a) => (((a + Math.PI) % TAU) + TAU) % TAU - Math.PI; const rel = (x, y) => wrap(Math.atan2(y - q.c[1], x - q.c[0]) - D.from0);
+  // 三隻工蟻站在葉子這一側時，身體都在盒子裡面
+  const fits = (p, h) => [-5.2, 0, 5.2].every((u) => [5, 9.6].every((d) => { const x = p.x + cos(h + HP) * u - cos(h) * d; const y = p.y + sin(h + HP) * u - sin(h) * d; return x > B.x0 + 4.2 && x < B.x1 - 4.2 && y > B.y0 + 4.2 && y < B.y1 - 4.2; }));
+  const free = D.loose.map((p, i) => ({ p, i, d: rel(p.x, p.y), r: sqrt((p.x - q.c[0]) ** 2 + (p.y - q.c[1]) ** 2) })).filter(({ p }) => ((p.x - q.c[0]) / (q.rx + 13)) ** 2 + ((p.y - q.c[1]) / (q.ry + 13)) ** 2 > 1);
+  wall.map((p, j) => ({ p, j })).sort((a, b) => a.p.at - b.p.at).forEach(({ p, j }) => {
+    const inward = Math.atan2(-p.oy, -p.ox); const side = abs(wrap(p.a - HP - inward)) < HP ? 1 : -1; if (p.at < 0.28 || !fits(p, p.a - side * HP)) return;
+    const d = rel(p.x, p.y); let best = null;
+    for (const f of free) { if (D.used.has(f.i) || !fits(f.p, f.p.a - side * HP)) continue; const cost = abs(f.d - d) * 26 + f.r * 0.5 + (f.d * d < 0 && abs(f.d) + abs(d) < 5 ? 60 : 0); if (!best || cost < best.cost) best = { f, cost }; }
+    if (!best) return;
+    D.used.add(best.f.i); Object.assign(D.loose[best.f.i], { L: p.L, W: p.W, tone: p.tone, bend: p.bend });      // 地上那一片和縫到牆上的是同一片
+    D.plan[j] = { x: best.f.p.x, y: best.f.p.y, a: best.f.p.a, L: best.f.p.L, W: best.f.p.W, i: best.f.i, side };
+  });
+  // 被通道蓋住的葉子不必拉
+  leaf.rooms.forEach((r, i) => { const near = leaf.pipes.filter((p) => p.b === i || p.a === i); D.rooms[i].wall.forEach((p) => { p.covered = near.some((k) => k.b <= i && inBand(leaf, k, p.x, p.y, PIPE_HALF + 1.5)); }); });
+}
+function inBand(leaf, p, x, y, w) { const L = pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const A = p.a < 0 ? LEAF_BOX[leaf.side].gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1; const u = (x - A[0]) * c + (y - A[1]) * s; const v = -(x - A[0]) * s + (y - A[1]) * c; return u > -4 && u < sqrt((Z[0] - A[0]) ** 2 + (Z[1] - A[1]) ** 2) + 4 && abs(v) < w; }
 
 const trace = (ctx, P) => { P.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
 
@@ -94,11 +120,26 @@ function drawGround(ctx, leaf, D, s, dpr) {
   ctx.save(); ctx.beginPath(); ctx.rect(B.x0, B.y0, W, H); ctx.clip();
   for (const [p, w] of D.twigs) twig(ctx, p, w);
   const n = leaf.built + (leaf.site ? 1 : 0); const away = (q, k) => leaf.rooms.slice(0, n).every((o) => ((q.x - o.c[0]) / (o.rx + k)) ** 2 + ((q.y - o.c[1]) / (o.ry + k)) ** 2 > 1);
-  for (const q of D.loose) if (away(q, 13)) drawLeaf(ctx, q, true);
+  D.loose.forEach((q, i) => { if (!D.used.has(i) && away(q, 13)) drawLeaf(ctx, q, true); });   // 要拖去縫第一間的另外畫（它們會被搬走）
   ctx.restore();
 }
 
 // 房間的牆：share 之前的葉子才畫（1 = 整圈）
+// 工蟻走的地面不蓋葉子：畫葉子以前先把房間和通道的範圍挖掉
+// rim：正在縫的那一間要離地面多遠才開始蓋（咬在嘴邊的葉子可以搭在白色的邊上）
+function offFloor(ctx, leaf, D, i, rim = 1.1) {
+  const B = LEAF_BOX[leaf.side]; const key = `${leaf.built}|${i}`; const M = rim === 1.1 ? 'mask' : 'maskIn';
+  if (!D[M] || D[M].key !== key) {
+    const out = []; const q = leaf.rooms[i]; const around = (P) => { const m = new Path2D(); m.rect(B.x0 - 20, B.y0 - 20, B.x1 - B.x0 + 40, B.y1 - B.y0 + 40); P.forEach(([x, y], k) => (k ? m.lineTo(x, y) : m.moveTo(x, y))); m.closePath(); out.push(m); };
+    for (let k = 0; k <= max(i, leaf.built - 1); k++) if (sqrt((leaf.rooms[k].c[0] - q.c[0]) ** 2 + (leaf.rooms[k].c[1] - q.c[1]) ** 2) < 78) around(roomPoly(leaf.rooms[k], k === i ? rim : 1.1));
+    for (const p of leaf.pipes) if (p.b <= i && (p.b === i || p.a === i)) {
+      const L = pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const h = PIPE_HALF + 1.1; const A = p.a < 0 ? LEAF_BOX[leaf.side].gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1;
+      around([[A[0] - c * 3 + s * h, A[1] - s * 3 - c * h], [Z[0] + c * 3 + s * h, Z[1] + s * 3 - c * h], [Z[0] + c * 3 - s * h, Z[1] + s * 3 + c * h], [A[0] - c * 3 - s * h, A[1] - s * 3 + c * h]]);
+    }
+    D[M] = { key, out };
+  }
+  for (const m of D[M].out) ctx.clip(m, 'evenodd');
+}
 const drawWall = (ctx, D, i, share) => { for (const p of D.rooms[i].wall) if (p.at <= share) drawLeaf(ctx, p); };
 
 // 絲做的地面：房間與通道連成一片，再疊上絲
@@ -165,7 +206,8 @@ export function drawLeafNest(ctx, leaf, s, dpr, { labels = false, share = 0, fas
     const i = leaf.built; const pipes = leaf.pipes.map((p, k) => (p.b === i ? k : -1)).filter((k) => k >= 0);
     ctx.save(); ctx.beginPath(); ctx.rect(B.x0, B.y0, W, H); ctx.clip();
     if (share > 0.1) for (const k of pipes) for (const p of D.pipes[k].leaves) drawLeaf(ctx, p);
-    drawWall(ctx, D, i, share);
+    share = floor(share * 40) / 40; ctx.save(); offFloor(ctx, leaf, D, i); drawWall(ctx, D, i, share); ctx.restore();
+    if (mini && !leaf.built) for (const j in D.plan) if (D.rooms[0].wall[j].at > share) drawLeaf(ctx, D.loose[D.plan[j].i], true);
     drawFloor(ctx, leaf, D, [i], pipes, min(1, 0.25 + share * 1.4)); drawSeams(ctx, D, i, share); ctx.restore();
   }
   drawRim(ctx, leaf);
@@ -178,10 +220,35 @@ export function drawLeafNest(ctx, leaf, s, dpr, { labels = false, share = 0, fas
 // 名稱、縫了幾片葉子改變時才需要重畫
 export const leafKey = (leaf, share) => (leaf ? `${leaf.sig}|${leaf.built}|${leaf.site ? floor(share * 40) : '-'}|${leaf.queen}|${leaf.next}|${leaf.go}` : '');
 
-// 會動的部分：接下來的幾片葉子慢慢被拉過來，接縫上拉著絲。畫在螞蟻底下
-export function drawSewing(ctx, leaf, share, t) {
-  if (!leaf.site) return; const D = detailOf(leaf); const i = leaf.built; const step = 0.09;
-  for (const p of D.rooms[i].wall) if (p.at > share && p.at <= share + step) { const u = (p.at - share) / step; const k = 0.35 * u + 0.65 * u * u; drawLeaf(ctx, { ...p, x: p.x + p.ox * 11 * k, y: p.y + p.oy * 11 * k, a: p.a + k * 0.9 * (p.ring ? 1 : -1) }); }
+// 會動的葉子每一幀都要畫：先各畫成一張小圖，之後只貼圖；影子另外畫，轉向時方向才對
+function sprite(p, stem, k) {
+  const c = document.createElement('canvas'); const w = p.L + 6; const h = p.W * 1.6 + 2; c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+  const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, (w / 2) * k, (h / 2) * k); drawLeaf(g, { ...p, x: 0, y: 0, a: 0 }, stem, false); return { c, w, h, k };
+}
+function moveLeaf(ctx, p, at, stem, k) {
+  const id = stem ? 'sprS' : 'spr'; if (!p[id] || p[id].k !== k) p[id] = sprite(p, stem, k);
+  const q = p[id]; const { L, W } = p; const b = p.bend * W; const lift = at.held ? 1.5 : 1;
+  ctx.save(); if (at.alpha !== undefined) ctx.globalAlpha *= at.alpha; ctx.translate(at.x + 0.5 * lift, at.y + 0.9 * lift); ctx.rotate(at.a); ctx.fillStyle = 'rgba(50,34,10,0.28)';
+  ctx.beginPath(); ctx.moveTo(-L / 2, 0); ctx.bezierCurveTo(-L * 0.28, -W * 0.72 + b, L * 0.2, -W * 0.6 + b, L / 2, 0); ctx.bezierCurveTo(L * 0.2, W * 0.6 + b, -L * 0.28, W * 0.72 + b, -L / 2, 0); ctx.fill();
+  ctx.rotate(-at.a); ctx.translate(-0.5 * lift, -0.9 * lift); ctx.rotate(at.a); ctx.drawImage(q.c, -q.w / 2, -q.h / 2, q.w, q.h); ctx.restore();
+}
+// 會動的部分：散落的葉子被拖走、拖到牆邊、從裡面拉進來。畫在螞蟻底下，也不會蓋住通道
+// haul：LeafHaul（誰正在拖哪一片）；px：1 mm 幾個實際像素
+export function drawSewing(ctx, leaf, share, haul, px = 8) {
+  if (!leaf.site) return; const D = detailOf(leaf); const i = leaf.built; const step = 0.05; const done = floor(share * 40) / 40; const k = px > 12 ? 16 : px > 6 ? 12 : 6; const wall = D.rooms[i].wall; const top = [];
+  ctx.save(); offFloor(ctx, leaf, D, i);
+  wall.forEach((p, j) => {
+    if (p.at <= done) return;
+    const src = i === 0 && D.plan[j]; const at = haul && haul.where(j);
+    if (p.at <= share || (haul && haul.placed.has(j) && !at)) { moveLeaf(ctx, p, p, false, k); return; }
+    if (at) { top.push([p, at, !!src]); return; }
+    if (src) { moveLeaf(ctx, D.loose[src.i], D.loose[src.i], true, k); return; }
+    if (p.at <= share + step) { const u = (p.at - share) / step; const e = u * u; moveLeaf(ctx, p, { x: p.x + p.ox * 7 * e, y: p.y + p.oy * 7 * e, a: p.a + e * 0.7 * (p.ring ? 1 : -1), alpha: min(1, (1 - u) * 4) }, false, k); }
+  });
+  for (const [p, at, stem] of top) if (!at.inside) moveLeaf(ctx, p, at, stem, k);
+  ctx.restore();
+  if (!top.some(([, at]) => at.inside)) return;
+  ctx.save(); offFloor(ctx, leaf, D, i, -0.9); for (const [p, at] of top) if (at.inside) moveLeaf(ctx, p, at, false, k); ctx.restore();
 }
 // 從幼蟲嘴邊拉到牆上的絲
 export function drawSilk(ctx, x, y, a, t, seed) {

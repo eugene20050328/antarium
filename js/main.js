@@ -17,6 +17,7 @@ import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
 import { MoveDirector, tripHome } from './move.js';
 import { NestDirector } from './annex.js';
+import { ChoreDirector, choreText } from './chores.js';
 import { makeSandboxSave } from './sandbox.js';
 import { HuntDirector, huntStatus, layPrey, setPreyGates } from './hunt.js';
 import { makePages } from './pages.js';
@@ -148,7 +149,7 @@ function syncTasks() {
   }
   if (save.move) return;          // 搬家時其他螞蟻由 stepMove 指揮
   const hunting = save.hunt ? save.hunt.roles : {};   // 參與狩獵的由 hunt.js 指揮
-  for (const a of save.colony.ants) if (!active.has(a.id) && !hunting[a.id]) { const tk = sim.taskOf(a.id); if (tk && !/^(annex|tend|leaf):/.test(tk.key)) sim.clearTask(a.id); }   // annex:、tend: 由 annex.js 指揮，leaf: 由 weave.js 指揮
+  for (const a of save.colony.ants) if (!active.has(a.id) && !hunting[a.id]) { const tk = sim.taskOf(a.id); if (tk && !/^(annex|tend|leaf|chore):/.test(tk.key)) sim.clearTask(a.id); }   // annex:、tend: 由 annex.js 指揮，leaf: 由 weave.js 指揮
 }
 
 // ---------- 狩獵 ----------
@@ -363,7 +364,7 @@ function frame(t) {
   lifeTick += dt;
   if (lifeTick >= 1) { lifeTick = 0; if (!state.frozen) runLife(); }
   moveTick += dt;
-  if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); stepLeaf(); } }
+  if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); stepLeaf(); state.chores.tick(state.scene, !!state.placing); } }
   // 螞蟻每秒移動 30 次，螢幕每秒更新 60 次。畫面沒有變化的那一次不重畫，減少發熱；
   // 拖曳、縮放時 requestRender 會標記需要重畫，仍然每次都畫。
   // 房間裡的巢很小，每秒畫 10 次就夠（沒碰螢幕時 5 次）；內頁蓋住大半畫面時也是 10 次；近看時一陣子沒有碰螢幕，改成每秒 20 次。
@@ -420,7 +421,18 @@ function requestRender() {
 const appEl = $('#app');
 let laidOut = { w: 0, h: 0, dpr: 0 };
 
+// iPhone 橫向時沒有狀態列，但有時仍留著它的高度（約 20 點），畫面最上面就多出一條空白。
+// 從主畫面圖示開啟、又量到少了這一截時，把整個畫面往上補滿；按鈕的位置不變。
+const standalone = navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+let topGap = 0;
+function fillTop() {
+  const w = window.innerWidth; const h = window.innerHeight; const miss = Math.min(window.screen.width, window.screen.height) - h;
+  const g = (standalone || window.__antariumStandalone) && w > h && miss >= 8 && miss <= 44 ? Math.round(miss) : 0;
+  if (g !== topGap) { topGap = g; document.documentElement.style.setProperty('--gap', g + 'px'); }
+}
+
 function viewportSize() {
+  fillTop();
   const r = appEl.getBoundingClientRect();
   let w = Math.round(r.width); let h = Math.round(r.height);
   if (!(w > 0 && h > 0)) { w = window.innerWidth; h = window.innerHeight; }
@@ -440,7 +452,7 @@ function layout() {
   if (state.portrait && !wasPortrait) onEnterPortrait();
   if (state.portrait) return;                     // 直向時不改動鏡頭
   const shortScreen = h <= 360;
-  camera.setViewport(w, h, shortScreen ? 50 : 60, shortScreen ? 54 : 62);
+  camera.setViewport(w, h, (shortScreen ? 50 : 60) + topGap, shortScreen ? 54 : 62);
   renderer.resize(w, h);
   room.layout(w, h);
   laidOut = { w, h, dpr: window.devicePixelRatio || 1 };
@@ -733,6 +745,7 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   if (clock.ticks > 0 || distFixed) touch();
   state.sim = new AntSim(state.geom, save.colony.ants, { seed: save.colonyId + ':' + Date.now(), field: state.field });
   state.mover = save.move ? new MoveDirector(save, state.sim) : null;
+  state.chores = new ChoreDirector(save, state.sim);
   state.keeper = save.colony.nest.type === 'acrylic' && !save.move && !save.leaf ? new NestDirector(save, state.sim) : null;
   state.weaver = save.leaf ? new LeafDirector(save, state.sim) : null; state.leaving = null; renderer.fast = false;
   state.hunter = save.hunt ? new HuntDirector(save, state.sim, state.geom) : null;
@@ -1200,12 +1213,14 @@ function updateSelCard() {
   if (state.weaver && !trip) {
     const key = ((state.sim && state.sim.taskOf(a.id)) || {}).key || ''; const load = state.save.tend.carry[a.id]; const b = load && state.save.colony.brood.find((q) => q.id === load.b); const m = state.weaver.haul.get(a.id);
     if (b) doing = `把${{ egg: '卵', larva: '幼蟲', pupa: '蛹' }[b.stage]}搬到${siteInfo(state.save, load.to).name}`;
-    else if (key.startsWith('leaf:pull')) doing = '把葉子拉過來'; else if (key.startsWith('leaf:sew')) doing = '咬著幼蟲吐絲，把葉子縫起來';
+    else if (key.startsWith('leaf:get')) doing = '去拿葉子'; else if (key.startsWith('leaf:hold')) doing = '咬住葉子，等同伴縫過來';
+    else if (key.startsWith('leaf:pull') || key.startsWith('leaf:drag')) doing = '把葉子拉過來'; else if (key.startsWith('leaf:sew')) doing = '咬著幼蟲吐絲，把葉子縫起來';
     else if (key.startsWith('leaf:larva')) doing = '去帶一隻會吐絲的幼蟲'; else if (key.startsWith('leaf:back')) doing = '把幼蟲帶回去';
     else if (key.startsWith('leaf:look')) doing = '查看新的巢'; else if (key.startsWith('leaf:pick')) doing = '去搬卵、幼蟲或蛹';
     else if (key.startsWith('leaf:escort')) doing = '陪著蟻后'; else if (key.startsWith('leaf:queen')) doing = '搬去新房間';
     else if (m) doing = m.s === 'back' ? '把獵物搬到葉巢' : '回去拿獵物'; else if (p && p.moving && a.base === 'leaf' && zoneAt(state.geom, a.x, a.y) !== 'leaf') doing = '搬進葉巢';
   }
+  const job = !trip && state.chores.of.get(a.id); if (job) doing = choreText(((state.sim && state.sim.taskOf(a.id)) || {}).key || '', job.stage) || doing;
   const mv = state.save.move;
   if (mv && !trip) {
     const task = state.sim && state.sim.taskOf(a.id);
@@ -1326,9 +1341,11 @@ function stopPlacing() {
 async function placePreyAt(wx, wy) {
   const s = state.save;
   if (zoneAt(state.geom, wx, wy) !== 'outworld') { toast('只能放在覓食區（透明盒）裡'); return; }
-  const body = layPrey(s.feeders, wx, wy);
-  if (!body) { toast('這裡放不下，離盒壁和盤子遠一點'); return; }
-  if (s.colony.ants.some((a) => body.seg.some((p) => Math.hypot(a.x - p[0], a.y - p[1]) < 4))) { toast('那裡有螞蟻，換個位置或等牠走開'); return; }
+  if (!layPrey(s.feeders, wx, wy)) { toast('這裡放不下，離盒壁和盤子遠一點'); return; }
+  // 點的地方剛好有螞蟻：換個方向，或往旁邊挪一點
+  const near = s.colony.ants.filter((a) => Math.hypot(a.x - wx, a.y - wy) < 40); const clear = (seg) => near.every((a) => seg.every((p) => Math.hypot(a.x - p[0], a.y - p[1]) >= 4)); let body = null;
+  for (let k = 0; k < 33 && !body; k++) { const r = Math.ceil(k / 8) * 3; const t = k * 0.785; body = layPrey(s.feeders, wx + Math.cos(t) * r, wy + Math.sin(t) * r, clear); }
+  if (!body) { toast('那裡有螞蟻，換個位置或等牠走開'); return; }
   Life.settle(s, Date.now());
   const why = Life.preyBlock(s);
   if (why || !Life.placePrey(s, body, Date.now())) { stopPlacing(); toast(why || '沒有放入'); return; }

@@ -13,7 +13,8 @@
   --tap: 44px;
   --sl: env(safe-area-inset-left, 0px);
   --sr: env(safe-area-inset-right, 0px);
-  --st: env(safe-area-inset-top, 0px);
+  --gap: 0px;                 /* 橫向時手機多留給狀態列的高度（main.js 的 fillTop），畫面往上補滿 */
+  --st: calc(env(safe-area-inset-top, 0px) + var(--gap));
   --sb: env(safe-area-inset-bottom, 0px);
   --font: -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
 }
@@ -37,9 +38,9 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
-body { position: fixed; inset: 0; }
+body { position: fixed; inset: 0; top: calc(0px - var(--gap)); height: calc(100% + var(--gap)); }
 
-#app { position: fixed; inset: 0; overflow: hidden; }
+#app { position: fixed; inset: 0; top: calc(0px - var(--gap)); overflow: hidden; }
 
 #stage {
   position: absolute; left: 0; top: 0;
@@ -214,10 +215,10 @@ body.panel-open .banners {
   background: var(--card);
   border-radius: 24px;
   box-shadow: 0 4px 0 var(--edge), 0 10px 30px rgba(70, 45, 15, 0.35);
-  max-height: calc(100% - 20px - var(--sb));
+  max-height: calc(100% - 20px - var(--sb) - var(--gap));
 }
 .panel.side { right: calc(10px + var(--sr)); top: calc(8px + var(--st)); width: min(360px, 54vw); }
-.panel.sheet { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(680px, calc(100% - 36px - var(--sl) - var(--sr))); }
+.panel.sheet { left: 50%; top: calc(50% + var(--gap) / 2); transform: translate(-50%, -50%); width: min(680px, calc(100% - 36px - var(--sl) - var(--sr))); }
 .panel-head { display: flex; align-items: center; gap: 8px; padding: 11px 12px 5px 20px; }
 .panel-head h2 { margin: 0; font-size: 19px; font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-head .round.soft { width: 36px; height: 36px; position: relative; }

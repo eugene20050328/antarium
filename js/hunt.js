@@ -38,13 +38,13 @@ export function preyFree(feeders, x, y, r = P.r, lax = false) {
   return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > DISH.r + r + 0.2);
 }
 
-// 從 (x, y) 開始找一個放得下整條身體的方向；放不下回傳 null
-export function layPrey(feeders, x, y) {
+// 從 (x, y) 開始找一個放得下整條身體的方向；放不下回傳 null。ok：額外的條件（例如不壓到螞蟻）
+export function layPrey(feeders, x, y, ok = () => true) {
   for (let k = 0; k < 24; k++) {
     const t = (k * 5 % 24) / 24 * TAU;
     const seg = [];
     for (let i = 0; i < P.segs; i++) seg.push([x + Math.cos(t) * P.gap * i, y + Math.sin(t) * P.gap * i]);
-    if (seg.every((p) => preyFree(feeders, p[0], p[1]))) return { seg, heading: wrapAngle(t + Math.PI) };
+    if (seg.every((p) => preyFree(feeders, p[0], p[1])) && ok(seg)) return { seg, heading: wrapAngle(t + Math.PI) };
   }
   return null;
 }
@@ -652,7 +652,7 @@ export function huntStatus(save) {
   const crowd = (n.grip || 0) + (n.attack || 0) + (n.recoil || 0) + (n.guard || 0) + (n.inspect || 0);
   let text;
   if (H.state === 'removed') text = `已移除，剩 ${n.carry || 0} 隻把手上的食物搬回`;
-  else if (H.state === 'dead') text = `搬運中：剩 ${left} 份，已搬回 ${H.delivered} 份`;
+  else if (H.state === 'dead') text = left ? `搬運中：還有 ${left} 份，已搬回 ${H.delivered} 份` : `最後 ${n.carry || 0} 份正在搬回巢裡`;
   else if (n.grip) text = `${crowd} 隻圍攻，${n.grip} 隻咬住\n體力 ${Math.ceil(H.hp / P.hp * 100)}%`;
   else if (n.attack || n.recoil || n.guard) text = `${crowd} 隻圍過去`;
   else if (n.recruit) text = '回巢召集同伴中';
