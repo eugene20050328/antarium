@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.6.6';
+export const APP_VERSION = '0.7.6';
 export const FORMAT_VERSION = 5;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -98,6 +98,14 @@ export const WORLD = {
 
 // 繪圖：裝置像素比上限（降低舊手機負擔，不影響遊戲資料）
 export const MAX_DPR = 2;
+
+// 房間圖（img/room.jpg）的大小、拍攝的鏡頭與桌子位置（公尺）。必須與 dev/make_room.py 相同，桌上的巢才會貼在桌面上
+export const ROOM = {
+  w: 2112, h: 960,
+  cam: { at: [0, -2.75, 2.62], to: [0, 0.3, 0.93], lens: 28.5, sensor: 20.25 },
+  // useW／useD：巢最多占桌面多大；maxK：最多放大到每 mm 幾公尺（只是展示用的比例）
+  table: { z: 0.74, w: 1.7, d: 1.0, cy: 0.02, useW: 1.42, useD: 0.84, maxK: 0.0054 },
+};
 
 // 螞蟻移動（世界單位：公釐、秒）。移動只依時間計算，與鏡頭縮放無關。
 export const ANT_MOTION = {

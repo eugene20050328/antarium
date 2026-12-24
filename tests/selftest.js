@@ -21,6 +21,10 @@ import { duoGeometry, plasterRooms, plasterTunnels, larderSlot, sceneOf, nestAt 
 import { TEND } from '../js/config.js';
 import { huntQuota } from '../js/hunt.js';
 import { sceneGeometry, tubeOut, tubeClear, zoneAt, larders } from '../js/geometry.js';
+import { RoomView, piecesOf, fitOf, project, rowToY } from '../js/room.js';
+import { ROOM } from '../js/config.js';
+import { Renderer } from '../js/render.js';
+import { Camera } from '../js/camera.js';
 
 const results = [];
 function rec(name, ok, detail = '') { results.push({ name, ok: !!ok, detail }); }
@@ -1052,6 +1056,49 @@ async function run() {
     expect(mx <= LIFE.forageMax && mx >= 8 && step <= LIFE.startPerTick && last > 5, `最多 ${mx} 隻、一次 ${step} 隻`);
   });
 
+  // ---------- 房間 ----------
+  const sceneSave = (name) => {
+    const s = makeSandboxSave(name.startsWith('duo') ? 'x280' : name === 'tube' ? 'w19' : 'h24');
+    if (name === 'acrylic' || name === 'duo-tube') delete s.colony.equipment[0].stored;
+    expect(sceneOf(s) === name, `場景是 ${sceneOf(s)}，不是 ${name}`);
+    return s;
+  };
+  const SCENES = ['tube', 'acrylic', 'nest', 'duo-tube', 'duo'];
+  await t('房間：桌面座標與圖片像素互相換算誤差小於 0.1 mm；桌子四角都在圖片裡', () => {
+    const B = ROOM.table; let worst = 0;
+    for (let y = -B.d / 2; y <= B.d / 2; y += 0.05) for (const z of [B.z, B.z + 0.06]) { const [, py] = project(0.3, y, z); worst = Math.max(worst, Math.abs(rowToY(py, z) - y)); }
+    expect(worst < 1e-4, `誤差 ${worst}`);
+    for (const x of [-1, 1]) for (const y of [-1, 1]) { const [px, py] = project(x * B.w / 2, y * B.d / 2, B.z); expect(px > 0 && px < ROOM.w && py > 0 && py < ROOM.h, '桌角在圖片外'); }
+  });
+  await t('房間：五種擺法都完整放在桌面內，也不會壓到桌上的放大鏡和滴管', () => {
+    const B = ROOM.table; const props = [[-0.7, -0.37, 0.07], [-0.62, 0.4, 0.03]]; const out = [];
+    for (const name of SCENES) {
+      const ps = piecesOf(sceneSave(name)); const f = fitOf(ps); let edge = 9;
+      for (const p of ps) {
+        const x0 = (p.r[0] - f.cx) * f.k; const x1 = (p.r[2] - f.cx) * f.k; const y1 = B.cy - (p.r[1] - f.cy) * f.k; const y0 = B.cy - (p.r[3] - f.cy) * f.k;
+        edge = Math.min(edge, x0 + B.w / 2, B.w / 2 - x1, y0 + B.d / 2, B.d / 2 - y1);
+        for (const [x, y, r] of props) expect(Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1)) > r, `${name} 的 ${p.id} 壓到桌上的東西`);
+      }
+      expect(edge > 0.02, `${name} 離桌邊只剩 ${edge.toFixed(3)} 公尺`); out.push(`${name} ${ps.length} 件`);
+    }
+    nests.push('房間擺法：' + out.join('、'));
+  });
+  await t('房間：桌上的縮小模型畫得出五種擺法，螞蟻位置與近看相同（記錄 280 隻時畫一次的時間）', () => {
+    const el = document.createElement('div'); el.innerHTML = '<div class="room-cam"><canvas></canvas><button id="tableBtn"></button></div><button id="tableCard"></button>';
+    const v = new RoomView(el); const r = new Renderer(document.createElement('canvas'), new Camera()); v.layout(736, 414); let ms = 0; let n = 0;
+    const px = v.cv.getContext('2d', { willReadFrequently: true });
+    for (const name of SCENES) {
+      const s = sceneSave(name); const spots = r.broodSpots(s, false); v.draw(s, spots); n += spots.length;
+      expect(v.key.startsWith(name + ','), `畫成 ${v.key}`);
+      // 蟻后的位置：畫布上那一點應該是深色
+      const q = s.colony.ants[0]; const [x, y] = v.at(q.x - Math.cos(q.a) * q.size * 0.24, q.y - Math.sin(q.a) * q.size * 0.24, v.floorAt(q.x, q.y));
+      const c = px.getImageData(Math.round(x) - 1, Math.round(y) - 1, 3, 3).data; let dark = 999; for (let i = 0; i < c.length; i += 4) dark = Math.min(dark, c[i] + c[i + 1] + c[i + 2]);
+      expect(dark < 330, `${name}：蟻后的位置沒有畫到螞蟻（亮度 ${dark}）`);
+      if (name === 'duo') { const t0 = performance.now(); for (let i = 0; i < 20; i++) v.draw(s, spots); ms = (performance.now() - t0) / 20; }
+    }
+    expect(n > 0, '沒有卵、幼蟲或蛹');
+    nests.push(`房間：280 隻每次 ${ms.toFixed(1)} 毫秒，每秒畫 10 次`);
+  });
   await t('280 隻時每步移動計算時間（只記錄，不同裝置會不同）', async () => {
     const s = makeSandboxSave('x280', T0); s.feeders = clone(base.feeders); duoF.setObstacles(dishObstacles(s.feeders)); const sim = new AntSim(duoG, s.colony.ants, { seed: 'speed', field: duoF });
     for (let k = 0; k < 300; k++) sim.step(1 / 30); await yieldUI();

@@ -74,7 +74,22 @@ export class Renderer {
     if (tube) drawTubeFront(f, s, this.fibers, open); else drawCork(f);
     if (open) drawNestGloss(f);
     if (duo) drawPlasterGloss(f);
+    // 三塊互不重疊：試管（或塞子）、壓克力巢與透明管、石膏巢
+    const R = R_OUT + 6;
+    this.frontRects = [tube ? [T.x0 - R, T.cy - R, O.x0 + 8, T.cy + R] : [O.x0 - 8, T.cy - R, O.x0 + 8, T.cy + R]];
+    if (open) this.frontRects.push([O.x1 - 1, N.y0 - 2, N.x1 + 2, N.y1 + 2]);
+    if (duo) this.frontRects.push([PL.x0 - 4, N.y1 + 2, PL.x1 + 4, PL.y1 + 4]);
     this.back.key = key; this.front.key = key;
+  }
+
+  // 前景（玻璃、塞子、反光）只貼有東西又看得到的那幾塊，不必每次都疊一整張透明圖
+  drawFront(ctx) {
+    const W = this.cv.width; const H = this.cv.height; const c = this.cam; const k = this.dpr * c.scale; const [ox, oy] = c.worldToScreen(0, 0);
+    for (const [x0, y0, x1, y1] of this.frontRects) {
+      const l = Math.max(0, Math.floor(this.dpr * ox + x0 * k)); const t = Math.max(0, Math.floor(this.dpr * oy + y0 * k));
+      const r = Math.min(W, Math.ceil(this.dpr * ox + x1 * k)); const b = Math.min(H, Math.ceil(this.dpr * oy + y1 * k));
+      if (r > l && b > t) ctx.drawImage(this.front.c, l, t, r - l, b - t, l, t, r - l, b - t);
+    }
   }
 
   // state：{ save, selectedId, sim, debugNav }
@@ -129,7 +144,7 @@ export class Renderer {
       }
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this.front.c, 0, 0);
+    this.drawFront(ctx);
     if (state && state.putAway) {
       // 收走舊試管：1.4 秒往左滑出去並淡出。只是畫面，資料在開始時就記好了
       const u = (performance.now() - state.putAway) / 1400;
@@ -227,8 +242,8 @@ export class Renderer {
 // ---------- 房間（畫面座標，靜態） ----------
 function drawRoom(ctx, w, h) {
   const g = ctx.createLinearGradient(0, 0, 0, h);
-  g.addColorStop(0, '#2b241d');
-  g.addColorStop(1, '#14110d');
+  g.addColorStop(0, '#f3ead6');
+  g.addColorStop(1, '#d9c39c');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 }
@@ -255,39 +270,39 @@ function drawDesk(ctx, grain, s) {
 
   // 牆面（桌子後方）
   const wall = ctx.createLinearGradient(0, -260, 0, 0);
-  wall.addColorStop(0, '#1e1914');
-  wall.addColorStop(1, '#4a3f33');
+  wall.addColorStop(0, '#f6eedc');
+  wall.addColorStop(1, '#e8dabb');
   ctx.fillStyle = wall;
   ctx.fillRect(-400, -260, W + 800, 260);
-  // 檯燈打在牆上的光
+  // 窗戶照在牆上的光
   const wl = ctx.createRadialGradient((T.x0 + T.x1) / 2 + 20, -8, 4, (T.x0 + T.x1) / 2 + 20, -8, 150);
-  wl.addColorStop(0, 'rgba(255,225,175,0.28)');
-  wl.addColorStop(1, 'rgba(255,225,175,0)');
+  wl.addColorStop(0, 'rgba(255,250,232,0.55)');
+  wl.addColorStop(1, 'rgba(255,250,232,0)');
   ctx.fillStyle = wl;
   ctx.fillRect(-400, -260, W + 800, 260);
   // 牆面細紋（灰泥）
-  ctx.strokeStyle = 'rgba(255,240,220,0.035)';
+  ctx.strokeStyle = 'rgba(150,115,60,0.05)';
   ctx.lineWidth = 0.6;
   for (let y = -250; y < 0; y += 9) { ctx.beginPath(); ctx.moveTo(-400, y); ctx.lineTo(W + 400, y + 3); ctx.stroke(); }
   // 牆角陰影
   const ao = ctx.createLinearGradient(0, -10, 0, 0);
   ao.addColorStop(0, 'rgba(0,0,0,0)');
-  ao.addColorStop(1, 'rgba(0,0,0,0.45)');
+  ao.addColorStop(1, 'rgba(90,55,15,0.28)');
   ctx.fillStyle = ao;
   ctx.fillRect(-400, -10, W + 800, 10);
 
   // 桌子在地面上的陰影
   const fl = ctx.createLinearGradient(0, H, 0, H + 70);
-  fl.addColorStop(0, 'rgba(0,0,0,0.55)');
-  fl.addColorStop(1, 'rgba(0,0,0,0)');
+  fl.addColorStop(0, 'rgba(90,55,15,0.32)');
+  fl.addColorStop(1, 'rgba(90,55,15,0)');
   ctx.fillStyle = fl;
   ctx.fillRect(-10, H + 10, W + 20, 70);
 
   // 桌面
   const top = ctx.createLinearGradient(0, 0, 0, H);
-  top.addColorStop(0, '#7a4d2b');
-  top.addColorStop(0.5, '#8d5c35');
-  top.addColorStop(1, '#7f5230');
+  top.addColorStop(0, '#d7a565');
+  top.addColorStop(0.5, '#e2b577');
+  top.addColorStop(1, '#d9a96a');
   ctx.fillStyle = top;
   ctx.fillRect(0, 0, W, H);
 
@@ -295,7 +310,7 @@ function drawDesk(ctx, grain, s) {
   ctx.save();
   ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
   for (const L of grain.lines) {
-    ctx.strokeStyle = L.dark ? `rgba(40,20,8,${L.alpha})` : `rgba(255,220,170,${L.alpha * 0.6})`;
+    ctx.strokeStyle = L.dark ? `rgba(140,85,30,${L.alpha})` : `rgba(255,240,208,${L.alpha})`;
     ctx.lineWidth = L.w;
     ctx.beginPath();
     for (let x = 0; x <= W; x += 16) {
@@ -306,46 +321,46 @@ function drawDesk(ctx, grain, s) {
   }
   for (const k of grain.knots) {
     for (let i = 0; i < 4; i++) {
-      ctx.strokeStyle = `rgba(45,22,8,${0.12 - i * 0.02})`;
+      ctx.strokeStyle = `rgba(130,78,28,${0.16 - i * 0.03})`;
       ctx.lineWidth = 0.7;
       ctx.beginPath(); ctx.ellipse(k.x, k.y, k.r * 2.4 + i * 3, k.r + i * 1.6, 0, 0, Math.PI * 2); ctx.stroke();
     }
   }
   // 拼板縫
-  ctx.strokeStyle = 'rgba(30,14,5,0.35)';
-  ctx.lineWidth = 0.8;
+  ctx.strokeStyle = 'rgba(120,72,26,0.3)';
+  ctx.lineWidth = 0.7;
   for (const y of [140, 280]) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
 
-  // 檯燈光暈
+  // 窗光
   const lx = (T.x0 + T.x1) / 2 + 20; const ly = T.cy + 15;
   const light = ctx.createRadialGradient(lx, ly, 10, lx, ly, 260);
-  light.addColorStop(0, 'rgba(255,236,200,0.30)');
-  light.addColorStop(0.5, 'rgba(255,220,170,0.10)');
-  light.addColorStop(1, 'rgba(0,0,0,0)');
+  light.addColorStop(0, 'rgba(255,248,226,0.30)');
+  light.addColorStop(0.5, 'rgba(255,240,206,0.12)');
+  light.addColorStop(1, 'rgba(255,240,206,0)');
   ctx.fillStyle = light;
   ctx.fillRect(0, 0, W, H);
   // 桌面靠牆處較暗（牆角的環境光遮蔽）
   const deskAo = ctx.createLinearGradient(0, 0, 0, 16);
-  deskAo.addColorStop(0, 'rgba(20,8,0,0.45)');
-  deskAo.addColorStop(1, 'rgba(20,8,0,0)');
+  deskAo.addColorStop(0, 'rgba(110,65,18,0.3)');
+  deskAo.addColorStop(1, 'rgba(110,65,18,0)');
   ctx.fillStyle = deskAo;
   ctx.fillRect(0, 0, W, 16);
   // 四角變暗
   const vig = ctx.createRadialGradient(W / 2, H / 2, 120, W / 2, H / 2, 420);
-  vig.addColorStop(0, 'rgba(0,0,0,0)');
-  vig.addColorStop(1, 'rgba(0,0,0,0.38)');
+  vig.addColorStop(0, 'rgba(120,75,25,0)');
+  vig.addColorStop(1, 'rgba(120,75,25,0.16)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, W, H);
   ctx.restore();
 
   // 桌緣（正面厚度）
   const edge = ctx.createLinearGradient(0, H, 0, H + 12);
-  edge.addColorStop(0, '#5c3a21');
-  edge.addColorStop(0.25, '#6e4627');
-  edge.addColorStop(1, '#3a2414');
+  edge.addColorStop(0, '#b98848');
+  edge.addColorStop(0.25, '#c69654');
+  edge.addColorStop(1, '#9c6f36');
   ctx.fillStyle = edge;
   ctx.fillRect(0, H, W, 12);
-  ctx.fillStyle = 'rgba(255,210,160,0.18)';
+  ctx.fillStyle = 'rgba(255,240,205,0.6)';
   ctx.fillRect(0, H, W, 0.8);
 }
 
@@ -963,16 +978,17 @@ Renderer.prototype.layoutBrood = function layoutBrood(brood, siteFor) {
   }
 };
 
-Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly) {
-  const brood = save.colony.brood; const mv = save.move;
+// carried：只要正在搬運的（true）或只要放著的（false）。回傳 [個體, 位置]，近看與房間共用
+Renderer.prototype.broodSpots = function broodSpots(save, carried) {
+  const brood = save.colony.brood; const mv = save.move; const out = [];
   const placed = mv && new Set(mv.placed);
   const holder = new Map(); if (mv) for (const [ant, id] of Object.entries(mv.carry)) holder.set(id, ant); else for (const [ant, q] of Object.entries(save.tend.carry)) holder.set(q.b, ant);
   const side = new Map(); if (!mv) for (const b of brood) if (b.drop) side.set(b.id, 'loose'); else if (b.at) side.set(b.id, b.at);
   const siteFor = (id) => (!mv ? (holder.has(id) ? 'hand' : side.get(id) || (save.colony.nest.type === 'acrylic' ? 'nest' : 'old')) : holder.has(id) ? 'hand' : placed.has(id) ? 'nest' : mv.loose[id] ? 'loose' : 'old');
-  if (!carriedOnly) this.layoutBrood(brood, siteFor);
+  if (!carried) this.layoutBrood(brood, siteFor);
   for (const b of brood) {
     let p = this.broodPos.get(b.id);
-    if (carriedOnly !== holder.has(b.id)) continue;
+    if (carried !== holder.has(b.id)) continue;
     if (holder.has(b.id)) {
       const a = save.colony.ants.find((q) => q.id === holder.get(b.id));
       if (!a) continue;
@@ -980,7 +996,13 @@ Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly) {
       p = { x: a.x + Math.cos(a.a) * d, y: a.y + Math.sin(a.a) * d, rot: a.a + Math.PI / 2 };
     } else if (b.drop) p = { x: b.drop[0], y: b.drop[1], rot: 0 };
     else if (mv && mv.loose[b.id]) p = { x: mv.loose[b.id][0], y: mv.loose[b.id][1], rot: 0 };
-    if (!p) continue;
+    if (p) out.push([b, p]);
+  }
+  return out;
+};
+
+Renderer.prototype.drawBrood = function drawBrood(ctx, save, carriedOnly) {
+  for (const [b, p] of this.broodSpots(save, carriedOnly)) {
     const prog = Math.min(1, b.age / (b.dur || 1));
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
     if (b.stage === 'egg') {
@@ -1035,10 +1057,10 @@ export function drawNest(ctx, s, dpr, labels) {
   ctx.fillStyle = '#000';
   roundRect(ctx, N.x0 - OFF, N.y0, W, H, 3); ctx.fill();
   ctx.restore();
-  // 壓克力塊本體：透出桌面、偏冷
+  // 壓克力塊本體：茶色透明，透出桌面的木紋；要比房間的地面暗很多，才分得出牆和走道
   roundRect(ctx, N.x0, N.y0, W, H, 3);
   const body = ctx.createLinearGradient(N.x0, N.y0, N.x1, N.y1);
-  body.addColorStop(0, 'rgba(190,220,232,0.34)'); body.addColorStop(0.5, 'rgba(130,170,188,0.24)'); body.addColorStop(1, 'rgba(165,200,214,0.32)');
+  body.addColorStop(0, 'rgba(112,88,62,0.5)'); body.addColorStop(0.5, 'rgba(98,76,54,0.56)'); body.addColorStop(1, 'rgba(108,84,60,0.52)');
   ctx.fillStyle = body; ctx.fill();
   // 側面厚度與亮邊
   ctx.strokeStyle = 'rgba(235,250,255,0.75)'; ctx.lineWidth = 0.9; roundRect(ctx, N.x0 + 0.45, N.y0 + 0.45, W - 0.9, H - 0.9, 2.6); ctx.stroke();
@@ -1200,7 +1222,7 @@ export function drawNestPreview(canvas, type = 'acrylic', labels = true) {
   const w = canvas.clientWidth || 300; const s = w / (B.x1 - B.x0 + 12); const hgt = Math.round((B.y1 - B.y0 + 16) * s);
   canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); canvas.style.height = hgt + 'px';
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#85572f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#dcac6d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(dpr * s, 0, 0, dpr * s, -(B.x0 - 6) * s * dpr, -(B.y0 - 6) * s * dpr);
   (type === 'plaster' ? drawPlaster : drawNest)(ctx, s, dpr, labels);
 }
@@ -1280,3 +1302,17 @@ function drawTweezers(ctx, p, next) {
     ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(hx + off, hy); ctx.stroke();
   }
 }
+
+// ---------- 房間裡桌上的縮小模型 ----------
+// 用同一套函式畫單一件物品的俯視圖；只畫物品本身，影子由 room.js 依桌面的透視另外畫
+let miniParts = null;
+export function drawPiece(ctx, id, s, open = true) {
+  miniParts = miniParts || { sand: makeSand(), fibers: makeFibers() };
+  const { sand, fibers } = miniParts;
+  ctx.save();
+  if (id === 'tube') { drawTubeBack(ctx, s, fibers, 0); drawTubeFront(ctx, s, fibers, true); } else if (id === 'plug') drawLoosePlug(ctx, fibers);
+  else if (id === 'out') { ctx.beginPath(); ctx.rect(O.x0 - O.wall - 0.5, O.y0 - O.wall - 0.5, O.x1 - O.x0 + 2 * O.wall + 1, O.y1 - O.y0 + 2 * O.wall + 1); ctx.clip(); drawOutworld(ctx, s, 1, sand, open, false); } else if (id === 'nest') { roundRect(ctx, N.x0, N.y0, N.x1 - N.x0, N.y1 - N.y0, 3); ctx.clip(); drawNest(ctx, s, 1, false); drawNestGloss(ctx); } else if (id === 'plaster') { roundRect(ctx, PL.x0, PL.y0, PL.x1 - PL.x0, PL.y1 - PL.y0, 4); ctx.clip(); drawPlaster(ctx, s, 1, false); } else if (id === 'link') drawLink(ctx);
+  else if (id === 'link2') drawLink2(ctx);
+  ctx.restore();
+}
+export function drawMiniDish(ctx, kind, f, food, cap) { drawDish(ctx, kind, f, food, false, 4, cap); }

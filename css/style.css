@@ -8,7 +8,7 @@
   --ok: #7fc98a;
   --warn: #f0c060;
   --bad: #ff8a7a;
-  --glass: rgba(24, 19, 14, 0.78);
+  --glass: rgba(24, 19, 14, 0.86);   /* 不用毛玻璃：畫面每動一次就要重算一次模糊，手機會發熱 */
   --line: rgba(255, 235, 200, 0.16);
   --tap: 44px;
   --sl: env(safe-area-inset-left, 0px);
@@ -65,8 +65,6 @@ input, textarea {
 .glass {
   background: var(--glass);
   border: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
   border-radius: 12px;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
@@ -280,11 +278,16 @@ dl.kv dd { margin: 0; word-break: break-all; }
   z-index: 25;
   display: flex; align-items: center; justify-content: center;
   padding: calc(58px + var(--st)) calc(12px + var(--sr)) calc(10px + var(--sb)) calc(12px + var(--sl));
-  background:
-    radial-gradient(ellipse at 50% 40%, rgba(216, 168, 90, 0.18), transparent 60%),
-    linear-gradient(#241d16, #120f0b);
+  /* 和房間同樣明亮：淺底深字 */
+  --ink: #46371f; --muted: #7d6a4b; --line: rgba(110, 78, 30, 0.28);
+  --ok: #3f7d3f; --warn: #8f5f06; --bad: #b03a22;
+  color: var(--ink);
+  background: linear-gradient(#f6eedc, #e6d5b0);
   overflow-y: auto;
 }
+.screen .btn { background: rgba(255, 255, 255, 0.55); }
+.screen .btn:active { background: rgba(255, 255, 255, 0.85); }
+.screen .btn.primary { background: #d99f45; }
 .screen-card {
   width: min(620px, 100%);
   max-height: 100%;
@@ -369,6 +372,38 @@ body.portrait .rotate-overlay { display: flex; }
 
 .noscript { padding: 20px; }
 
+/* ---------- 房間 ---------- */
+.room { position: absolute; inset: 0; z-index: 8; overflow: hidden; background: #e9dcc0; transition: opacity 0.3s ease-out; }
+.room.off { opacity: 0; pointer-events: none; }
+.room-cam { position: absolute; left: 0; top: 0; width: 2112px; height: 960px; transform-origin: 0 0; }
+.room.moving .room-cam { transition: transform 0.45s cubic-bezier(0.4, 0, 0.3, 1); }
+.room-cam img { position: absolute; left: 0; top: 0; width: 2112px; height: 960px; pointer-events: none; -webkit-user-drag: none; }
+.room-cam canvas { position: absolute; pointer-events: none; }
+.table-btn { position: absolute; padding: 0; border: 0; background: transparent; border-radius: 40px; }
+.room-chip {
+  position: absolute; margin: 0;
+  background: rgba(255, 252, 244, 0.95); color: #46371f;
+  border: 0; border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(80, 55, 20, 0.2);
+  transition: opacity 0.2s;
+}
+.room.moving .room-chip { opacity: 0; }
+.room-title { left: calc(10px + var(--sl)); top: calc(8px + var(--st)); min-height: var(--tap); padding: 0 14px; display: flex; align-items: center; gap: 12px; font-size: 15px; white-space: nowrap; }
+.room-title span { color: #8f630f; font-size: 13.5px; font-weight: 700; }
+.room-bar { right: calc(10px + var(--sr)); top: calc(8px + var(--st)); display: flex; padding: 0 4px; }
+.room-bar .tool { color: inherit; font-size: 14px; font-weight: 600; min-width: 52px; }
+.table-card { left: 0; top: 0; padding: 7px 13px; max-width: 46vw; text-align: left; font-size: 12.5px; line-height: 1.4; }
+.table-card b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-card span { display: block; color: #75623f; white-space: nowrap; }
+.table-card .need { color: #a8430f; font-weight: 700; }
+.table-card .good { color: #35702f; font-weight: 700; }
+.table-card::after { content: ""; position: absolute; left: 50%; bottom: -7px; margin-left: -8px; border: 8px solid transparent; border-top-color: rgba(255, 252, 244, 0.95); border-bottom: 0; }
+.room-hint { left: 50%; bottom: calc(10px + var(--sb)); transform: translateX(-50%); padding: 8px 18px; font-size: 13.5px; font-weight: 600; white-space: nowrap; pointer-events: none; }
+/* 在房間時收起近看的介面；各自原本的顯示狀態不變，回到桌子就恢復 */
+body.in-room #stage, body.in-room #hud, body.in-room #toolbar, body.in-room #huntBar, body.in-room #btnExpand, body.in-room #selCard, body.in-room #needsChip { display: none !important; }
+body.in-room .status-bar { top: calc(60px + var(--st)); }
+body.in-room #offlineChip.ok, body.in-room #modeChip:not(.preview), body.in-room.sandbox #modeChip { display: none; }
+
 /* 很矮的橫向視窗 */
 @media (max-height: 360px) {
   .tool { min-width: 50px; font-size: 11px; }
@@ -378,4 +413,6 @@ body.portrait .rotate-overlay { display: flex; }
   .screen-card .title { font-size: 22px; }
   .banners { top: calc(92px + var(--st)); }
   .sel-card { bottom: calc(62px + var(--sb)); }
+  .room-bar .tool { font-size: 13px; }
+  .table-card { padding: 5px 11px; font-size: 12px; }
 }

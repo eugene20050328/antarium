@@ -9,7 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="蟻境">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="theme-color" content="#1b1712">
+<meta name="theme-color" content="#efe4cb">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-v2-180.png">
@@ -19,6 +19,23 @@
 <body>
 <div id="app">
   <canvas id="stage" aria-label="試管蟻巢畫面"></canvas>
+
+  <!-- 房間：打開遊戲先看到的畫面，點桌子才進到上面的 stage（見 js/room.js） -->
+  <section id="room" class="room" hidden>
+    <div class="room-cam">
+      <img id="roomImg" src="img/room.jpg" width="2112" height="960" alt="">
+      <canvas></canvas>
+      <button type="button" id="tableBtn" class="table-btn" aria-label="點桌子進去看螞蟻"></button>
+    </div>
+    <div class="room-chip room-title"><b>我的房間</b><span id="roomCoins">金幣 0</span></div>
+    <button type="button" id="tableCard" class="room-chip table-card"></button>
+    <p id="roomHint" class="room-chip room-hint">點一下桌子，進去看螞蟻</p>
+    <nav class="room-chip room-bar">
+      <button type="button" data-panel="shop" class="tool">商店</button>
+      <button type="button" data-panel="backup" class="tool">備份</button>
+      <button type="button" data-panel="status" class="tool">狀態</button>
+    </nav>
+  </section>
 
   <div id="hud" class="hud" hidden>
     <button id="colonyChip" class="glass colony-chip" type="button" aria-label="族群資訊">
@@ -40,6 +57,7 @@
   <div id="banners" class="banners"></div>
 
   <nav id="toolbar" class="toolbar glass" hidden>
+    <button type="button" id="btnRoom" class="tool"><span class="ic">🏠</span><span>房間</span></button>
     <button type="button" id="btnHunt" class="tool" hidden><span class="ic">🎯</span><span>狩獵</span></button>
     <button type="button" data-panel="feed" class="tool"><span class="ic">🍯</span><span>餵食</span></button>
     <button type="button" data-panel="colony" class="tool"><span class="ic">🐜</span><span>族群</span></button>

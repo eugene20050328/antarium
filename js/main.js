@@ -17,6 +17,7 @@ import { MoveDirector, tripHome } from './move.js';
 import { NestDirector } from './annex.js';
 import { makeSandboxSave } from './sandbox.js';
 import { HuntDirector, huntStatus, layPrey } from './hunt.js';
+import { RoomView } from './room.js';
 import { PWA, isStandalone } from './pwa.js';
 import {
   $, h, toast, modal, closeModal, askName, banner, openPanel, closePanel, kv,
@@ -39,9 +40,11 @@ const store = new SaveStore(DB_NAME);
 const camera = new Camera();
 const canvas = $('#stage');
 const renderer = new Renderer(canvas, camera);
+const room = new RoomView($('#room'));
 
 const state = {
   phase: 'loading',        // loading | welcome | recovery | play | fatal
+  view: null,              // 'room' 房間、'table' 近看桌上的巢（不存檔，每次打開都從房間開始）
   save: null,              // 目前的族群（記憶體中的工作副本）
   readOnly: false,
   readOnlyReason: '',
@@ -77,7 +80,7 @@ const state = {
   draws: 0,                // 實際重畫的次數（測試用）
   navCheck: { frames: 0, ants: new Set(), since: Date.now() },
 };
-window.__antarium = { state, store, camera, version: APP_VERSION }; // 方便驗收時從主控台檢查
+window.__antarium = { state, store, camera, room, goRoom, goTable, version: APP_VERSION }; // 方便驗收時從主控台檢查
 
 // ---------- 繪圖排程 ----------
 // 螞蟻在動時用逐幀迴圈；切到背景、轉成直向或離開遊戲畫面就停止。
@@ -142,7 +145,8 @@ function syncTasks() {
 
 // ---------- 狩獵 ----------
 // 播放倍率：暫停 0、正常 1、半速、四分之一速。只有放著獵物時才有作用
-const playRate = () => (!state.save.hunt ? 1 : state.huntPaused ? 0 : HUNT.speeds[state.huntSpeed]);
+// 在房間時看不到狩獵的細節，所以先停在原地，回到桌子再接著打
+const playRate = () => (!state.save.hunt ? 1 : state.huntPaused || state.view === 'room' ? 0 : HUNT.speeds[state.huntSpeed]);
 
 function stepHunt(dt) {
   if (!state.save.hunt || !state.hunter || dt <= 0) return;
@@ -287,10 +291,11 @@ function frame(t) {
   if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); } }
   // 螞蟻每秒移動 30 次，螢幕每秒更新 60 次。畫面沒有變化的那一次不重畫，減少發熱；
   // 拖曳、縮放時 requestRender 會標記需要重畫，仍然每次都畫。
-  if (viewDirty || state.sim.stats.ticks !== drawnTick || t - drawnAt > 1000) {
+  // 房間裡的巢很小，每秒畫 10 次就夠；近看時一陣子沒有碰螢幕，也改成每秒 20 次。
+  const gap = state.view === 'room' ? 95 : t - touchedAt > CALM_AFTER && !state.save.hunt && !state.putAway ? 48 : 0;
+  if (viewDirty || (state.sim.stats.ticks !== drawnTick && t - drawnAt >= gap) || t - drawnAt > 1000) {
     viewDirty = false; drawnTick = state.sim.stats.ticks; drawnAt = t;
-    renderer.draw(state);
-    state.draws++;
+    drawView();
   }
   selTick += dt;
   if (selTick > 0.5) { selTick = 0; if (state.selectedId) updateSelCard(); updateHuntBar(); }
@@ -311,6 +316,16 @@ function checkPenetration() {
   }
 }
 
+const CALM_AFTER = 30000;       // 多久沒碰螢幕就放慢重畫（毫秒）
+let touchedAt = performance.now();
+for (const ev of ['pointerdown', 'pointermove', 'keydown']) window.addEventListener(ev, () => { touchedAt = performance.now(); }, { capture: true, passive: true });
+
+function drawView() {
+  if (state.phase === 'play' && state.view === 'room') room.draw(state.save, [...renderer.broodSpots(state.save, false), ...renderer.broodSpots(state.save, true)]);
+  else renderer.draw(state.phase === 'play' ? state : null);
+  state.draws++;
+}
+
 let viewDirty = true; let drawnTick = -1; let drawnAt = 0;
 function requestRender() {
   viewDirty = true;
@@ -320,7 +335,7 @@ function requestRender() {
     rafId = 0;
     // 每次重畫前先比對尺寸；不一致就重新排版（排版後會再排一次重畫）
     if (needsLayout()) { layout(); return; }
-    renderer.draw(state.phase === 'play' ? state : null);
+    drawView();
   });
 }
 
@@ -352,6 +367,7 @@ function layout() {
   const shortScreen = h <= 360;
   camera.setViewport(w, h, shortScreen ? 50 : 60, shortScreen ? 54 : 62);
   renderer.resize(w, h);
+  room.layout(w, h);
   laidOut = { w, h, dpr: window.devicePixelRatio || 1 };
   if (wasPortrait) onLeavePortrait();
   requestRender();
@@ -378,7 +394,7 @@ function onEnterPortrait() {
 function onLeavePortrait() { requestRender(); startLoop(); }
 
 const gestures = new Gestures(canvas, camera, {
-  isBlocked: () => state.portrait || state.phase !== 'play' || !$('#modal').hidden,
+  isBlocked: () => state.portrait || state.phase !== 'play' || state.view === 'room' || !$('#modal').hidden,
   onChange: (ended) => {
     requestRender();
     state.viewAt = -1;
@@ -633,7 +649,12 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   state.navCheck = { frames: 0, ants: new Set(), since: Date.now() };
   const repaired = state.sim.stats.repairs;
 
+  // 先等房間的圖載入（通常早就在離線快取裡）；真的讀不到就直接進桌子，不影響飼養
+  if (state.view === null) state.view = SANDBOX || window.__ANTARIUM_VIEW === 'table' || !(await roomReady()) ? 'table' : 'room';
   hideScreen();
+  $('#room').hidden = state.view !== 'room';
+  document.body.classList.toggle('in-room', state.view === 'room');
+  room.zoom(state.view !== 'room');
   $('#hud').hidden = false;
   showHuntBar(true);
   updateHud();
@@ -668,6 +689,68 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   }
   if (toastMsg) toast(toastMsg);
   refreshStorageInfo();
+}
+
+// ---------- 房間與桌子 ----------
+function roomReady() {
+  const img = $('#roomImg');
+  if (img.complete && img.naturalWidth) return Promise.resolve(true);
+  if (img.complete) img.src = 'img/room.jpg';            // 上次讀取失敗，再試一次
+  return new Promise((done) => {
+    const t = setTimeout(() => done(false), 6000);
+    img.addEventListener('load', () => { clearTimeout(t); done(true); }, { once: true });
+    img.addEventListener('error', () => { clearTimeout(t); done(false); }, { once: true });
+  });
+}
+
+// 拉近桌子（或退回房間）：房間的圖放大、淡出，底下就是近看的畫面
+let roomTimer = 0;
+function goTable(instant = false) {
+  if (state.phase !== 'play' || state.view === 'table') return;
+  const el = $('#room');
+  state.view = 'table'; touchedAt = performance.now();
+  if (instant) { el.hidden = true; } else { el.classList.add('moving'); room.zoom(true); clearTimeout(roomTimer); requestAnimationFrame(() => el.classList.add('off')); roomTimer = setTimeout(() => { el.hidden = true; el.classList.remove('moving', 'off'); }, 460); }
+  if (instant) room.zoom(true);
+  document.body.classList.remove('in-room');
+  hidePanel(); updateHud(); updateSelCard();
+  if (state.save.hunt) showHuntBar(true); else updateHuntBar();   // 回來接著打，直接給狩獵的按鈕
+  requestRender(); startLoop();
+}
+
+async function goRoom(instant = false) {
+  if (state.phase !== 'play' || state.view === 'room') return;
+  if (!(await roomReady())) { toast('房間的圖還沒下載好，請連上網路後再試'); return; }
+  if (state.phase !== 'play') return;
+  if (state.placing) stopPlacing();
+  const el = $('#room');
+  hidePanel(); state.selectedId = null; state.view = 'room';
+  clearTimeout(roomTimer);
+  el.classList.remove('moving'); el.classList.toggle('off', !instant); room.zoom(!instant); el.hidden = false;
+  room.layout(laidOut.w, laidOut.h);
+  updateHud(); drawView();
+  if (instant) { document.body.classList.add('in-room'); return; }
+  void el.offsetWidth;                                    // 先套用拉近的位置，再開始退遠
+  el.classList.add('moving'); el.classList.remove('off'); room.zoom(false);
+  roomTimer = setTimeout(() => { el.classList.remove('moving'); document.body.classList.add('in-room'); }, 460);
+}
+
+// 桌子上方的名牌：名字、品種、工蟻數量，以及現在缺什麼
+function updateRoom() {
+  if (!state.save || state.view !== 'room') return;
+  const s = state.save; const c = countAnts(s);
+  $('#roomCoins').textContent = `金幣 ${s.economy.coins}`;
+  const lines = [];
+  if (state.readOnly) lines.push(['need', '唯讀：不會存檔']); else if (state.lastSaveError) lines.push(['need', '⚠ 存檔失敗']);
+  if (s.life.vacation) lines.push(['', '休假中']);
+  if (s.move) lines.push(['good', '搬家中']);
+  if (s.hunt) lines.push(['good', '狩獵先暫停，進去就繼續']);
+  const rank = { bad: 0, good: 1, warn: 2 };
+  for (const n of Life.needs(s).sort((a, b) => rank[a.level] - rank[b.level])) lines.push([n.level === 'good' ? 'good' : 'need', (n.level === 'good' ? '' : '⚠ ') + n.text]);
+  const card = $('#tableCard'); const text = JSON.stringify([s.colony.name, c.workers, lines]);
+  if (card.dataset.text === text) return;                 // 內容沒變就不動畫面
+  card.dataset.text = text; card.textContent = '';
+  card.append(h('b', {}, s.colony.name), h('span', {}, `${SPECIES.name}・工蟻 ${c.workers}`), ...lines.slice(0, 3).map(([k, t]) => h('span', { class: k }, t)));
+  room.place();
 }
 
 // ---------- 新建、改名、還原 ----------
@@ -871,6 +954,7 @@ function exportAsText() {
 
 // ---------- 畫面：讀取、歡迎、復原、錯誤 ----------
 function showScreen(card) {
+  $('#room').hidden = true; document.body.classList.remove('in-room'); state.view = null;   // 下次進入遊戲再從房間開始
   const sc = $('#screen');
   sc.innerHTML = '';
   sc.append(card);
@@ -993,6 +1077,7 @@ function updateHud() {
   food.append('巢內 ', h('span', { class: L.hunger.sugar > 0 ? 'bad-text' : '' }, `糖 ${Math.floor(st.sugar)}`), '・', h('span', { class: L.hunger.water > 0 ? 'bad-text' : '' }, `水 ${Math.floor(st.water)}`), '・',
     h('span', { class: c.larvae && P.hours < 1 ? 'warn-text' : '' }, `蛋白質 ${Math.ceil(P.left - 1e-6)}`));
   updateNeedsChip();
+  updateRoom();
   const el = $('#hudSave');
   el.className = 'colony-save';
   if (state.readOnly) { el.textContent = '唯讀：不會存檔'; el.classList.add('warn'); }
@@ -1118,13 +1203,15 @@ function feedPanel() {
   // 蛋白質放最上面：剩多少、還能撐多久、去哪裡補
   const block = Life.preyBlock(s); const P = HUNT.mealworm; const R = L.stats.hunts;
   const M = Life.proteinInfo(s); const pcs = Math.ceil(M.left - 1e-6); const full = P.meat.reduce((p, q) => p + q, 0);
-  const lasts = !M.use ? '目前沒有幼蟲，不會消耗' : M.left > 0 ? `幼蟲每小時約吃 ${M.use.toFixed(1)} 份，大約還能撐 ${Life.fmtDur(M.hours * 3600)}` : '';
+  const larvae = countAnts(s).larvae;
+  const lasts = larvae && M.left > 0 ? `，大約還能撐 ${M.hours >= 48 ? `${Math.round(M.hours / 24)} 天` : Life.fmtDur(M.hours * 3600)}` : '';
   wrap.append(...[h('h3', {}, '蛋白質（來自獵物）'),
-    h('p', { class: 'small', id: 'proteinLine' }, `剩 ${pcs} 份`, M.left > 0 || !M.use ? null : h('b', { class: 'warn-text' }, '（吃完了，幼蟲長得比較慢）'), lasts ? h('span', { class: 'muted' }, `・${lasts}`) : null),
+    h('p', { class: 'small', id: 'proteinLine' }, `剩 ${pcs} 份`, M.left > 0 || !larvae ? null : h('b', { class: 'warn-text' }, '（吃完了，幼蟲長得比較慢）'), lasts),
+    h('p', { class: 'small muted', id: 'proteinUse' }, larvae ? `現在有 ${larvae} 隻幼蟲，每隻每小時吃 ${LIFE.eat.larva.protein} 份` : '只有幼蟲會吃，現在沒有幼蟲，不會消耗', h('br'), `一隻${P.name}是 ${full} 份`),
     s.hunt ? h('p', { class: 'small' }, huntStatus(s).text) : null,
     h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn primary', id: 'btnPrey', disabled: state.readOnly || !!block, onclick: () => startPlacing('prey') }, `放入${P.name}（${P.price} 金幣）`)),
     block && !s.hunt ? h('p', { class: 'small muted' }, block) : null,
-    s.hunt ? null : h('p', { class: 'small muted' }, `一隻最多搬回 ${full} 份。發現的工蟻會先咬住、放出費洛蒙，附近的同伴就會圍過來；工蟻太少時可能圍不住，掙扎時可能有工蟻死亡。`)].filter(Boolean));
+    s.hunt ? null : h('p', { class: 'small muted' }, `發現的工蟻會先咬住、放出費洛蒙，附近的同伴就會圍過來；工蟻太少時可能圍不住，掙扎時可能有工蟻死亡。`)].filter(Boolean));
   for (const kind of ['sugar', 'water']) {
     const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water;
     const nm = Life.KIND_NAME[kind];
@@ -1177,6 +1264,7 @@ async function fill(kind) {
 }
 
 function startPlacing(kind) {
+  goTable();
   state.placing = kind;
   hidePanel();
   const prey = kind === 'prey';
@@ -1426,7 +1514,7 @@ async function beginAnnex() {
     state.sim.setScene(state.geom, state.field);
     state.sim.setAnts(s.colony.ants);
     state.keeper = new NestDirector(s, state.sim);
-    camera.show('all'); state.viewAt = 2; syncView();
+    camera.show('all'); state.viewAt = 2; syncView(); goTable();
     touch(); syncTasks(); updateHud(); hidePanel(); requestRender(); startLoop();
     await saveNow('annex');
     toast('已接上石膏巢。按「視角」可以輪流看兩座巢', 4500);
@@ -1509,7 +1597,7 @@ async function beginMove() {
     state.sim.setScene(state.geom, state.field);
     state.sim.setAnts(s.colony.ants);
     state.mover = new MoveDirector(s, state.sim);
-    camera.setFit('move'); camera.reset(); syncView();
+    camera.setFit('move'); camera.reset(); syncView(); goTable();
     touch(); syncTasks(); updateHud(); hidePanel(); requestRender(); startLoop();
     await saveNow('move-start');
     toast('開始搬家：工蟻先出發探路', 3000);
@@ -1707,6 +1795,9 @@ for (const b of document.querySelectorAll('.tool[data-panel]')) {
   b.addEventListener('click', () => (state.openPanelName === b.dataset.panel ? hidePanel() : showPanel(b.dataset.panel)));
 }
 const VIEWS = [['nest', '壓克力巢'], ['annex', '石膏巢'], ['all', '全部']];
+$('#tableBtn').addEventListener('click', () => goTable());
+$('#tableCard').addEventListener('click', () => goTable());
+$('#btnRoom').addEventListener('click', () => goRoom());
 $('#btnFit').addEventListener('click', () => {
   if (state.save && state.save.annex) {
     // 接上第二座巢後，每按一次換一個地方看
@@ -1734,7 +1825,7 @@ $('#btnHunt').addEventListener('click', () => { hidePanel(); showHuntBar(true); 
 $('#btnCollapse').addEventListener('click', () => { setToolbar(false); rememberToolbar(true); });
 $('#btnExpand').addEventListener('click', () => { setToolbar(true); rememberToolbar(false); });
 
-$('#sandboxChip').hidden = !SANDBOX;
+$('#sandboxChip').hidden = !SANDBOX; document.body.classList.toggle('sandbox', !!SANDBOX);
 $('#sandboxChip').addEventListener('click', sandboxMenu);
 window.__antarium.pwa = pwa;
 window.__antarium.saveNow = saveNow;
