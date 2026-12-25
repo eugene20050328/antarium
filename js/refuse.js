@@ -3,7 +3,8 @@
 // ・每一件都記著位置。工蟻咬著走的時候，位置跟著嘴邊走，所以中途關閉也只是「掉在那裡」，下次再搬。
 // ・離開畫面時放了十分鐘以上的，視為已經搬好。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { DISH, REFUSE, WORLD } from './config.js';
+import { REFUSE, WORLD, dishOf } from './config.js';
+import { flatAt, theYard } from './yard.js';
 import { gateOf, larders, larderSlot, partsOf, pilePoint, sceneOf, siteInfo, zoneAt, inCorridor } from './geometry.js';
 import { fnv1a } from './util.js';
 
@@ -36,13 +37,13 @@ function gatesOf(scene) {
   for (const side of p.leaf || '') { const g = gateOf(side); out.push([g.x, g.y]); }
   return out;
 }
-const clearOf = (p, gates, feeders) => min(...gates.map((g) => hypot(g[0] - p[0], g[1] - p[1])), Infinity) - REFUSE.offGate >= 0 && ['sugar', 'water'].every((k) => hypot(feeders[k].x - p[0], feeders[k].y - p[1]) >= DISH.r + REFUSE.offDish);
+const clearOf = (p, gates, feeders) => min(...gates.map((g) => hypot(g[0] - p[0], g[1] - p[1])), Infinity) - REFUSE.offGate >= 0 && ['sugar', 'water'].every((k) => hypot(feeders[k].x - p[0], feeders[k].y - p[1]) >= dishOf(feeders[k]).r + REFUSE.offDish) && (!theYard() || flatAt(p[0], p[1], 9));
 // 螞蟻選離出入口和食物最遠的角落。原本的位置還可以就不換；換位置時原本那一堆會重新搬過去
 export function ensurePlace(save, scene = sceneOf(save)) {
   const R = save.refuse; const gates = gatesOf(scene); if (R.at && clearOf(R.at, gates, save.feeders)) return false;
   const e = REFUSE.inset; let best = null;
   for (const [x, y, k] of [[O.x0 + e, O.y0 + e, 1], [O.x1 - e, O.y0 + e, 1], [O.x0 + e, O.y1 - e, 1], [O.x1 - e, O.y1 - e, 1], [(O.x0 + O.x1) / 2, O.y0 + e, 0.7], [(O.x0 + O.x1) / 2, O.y1 - e, 0.7], [O.x0 + e, (O.y0 + O.y1) / 2, 0.7], [O.x1 - e, (O.y0 + O.y1) / 2, 0.7]]) {
-    const g = min(60, ...gates.map((q) => hypot(q[0] - x, q[1] - y))); const f = min(...['sugar', 'water'].map((d) => hypot(save.feeders[d].x - x, save.feeders[d].y - y) - DISH.r));
+    const g = min(60, ...gates.map((q) => hypot(q[0] - x, q[1] - y))); const f = min(...['sugar', 'water'].map((d) => hypot(save.feeders[d].x - x, save.feeders[d].y - y) - dishOf(save.feeders[d]).r));
     const score = min(g, f * 1.4) * k + (clearOf([x, y], gates, save.feeders) ? 100 : 0) + g * 0.1; if (!best || score > best.score + 1e-6) best = { x, y, score };
   }
   if (R.at && R.at[0] === best.x && R.at[1] === best.y) return false;
@@ -50,6 +51,10 @@ export function ensurePlace(save, scene = sceneOf(save)) {
   return true;
 }
 
+// 換了餵食區：整堆跟著搬到新的角落，不必一件一件重搬
+export function moveHeap(save) {
+  const R = save.refuse; const kept = piled(save).map((w) => [w, w.n]); R.at = null; if (!R.items.length) return; ensurePlace(save); for (const [w, n] of kept) { w.n = n; Object.assign(w, heapPoint(R.at, n)); }
+}
 function freeCell(save, taken = null) { const used = new Set(taken || []); for (const w of save.refuse.items) if (w.n !== null) used.add(w.n); let n = 0; while (used.has(n)) n++; return n; }
 // 放進垃圾堆。滿了就把最舊的壓到底下（不再另外畫）
 export function putIn(save, w, n = null) {

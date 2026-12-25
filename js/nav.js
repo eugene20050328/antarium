@@ -32,6 +32,11 @@ export class NavField {
         }
       }
     }
+    // 石頭和植物：從可走範圍扣掉
+    for (const [x, y, r] of geom.holes || []) {
+      const j0 = Math.max(0, Math.floor((y - r - this.y0) / cell) - 1); const j1 = Math.min(h - 1, Math.ceil((y + r - this.y0) / cell) + 1); const i0 = Math.max(0, Math.floor((x - r - this.x0) / cell) - 1); const i1 = Math.min(w - 1, Math.ceil((x + r - this.x0) / cell) + 1);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (hyp(this.x0 + (i + 0.5) * cell - x, this.y0 + (j + 0.5) * cell - y) < r) walk[j * w + i] = 0;
+    }
     // 二維距離轉換。先算每一格往上、往下最近的牆有幾格遠
     const g = new Uint16Array(w * h);
     for (let k = w; k < w * h; k++) if (walk[k]) g[k] = g[k - w] + 1;

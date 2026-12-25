@@ -2,7 +2,8 @@
 // 每一步都先檢查新姿勢（腰的淨空、頭胸的淨空、腹部的淨空）才移動；不合法就換別的動作，
 // 都不行就停在原地。卡住時重新尋路，連續失敗就換目的地。位置只會連續移動，不會跳。
 // 模擬只依時間（秒）與世界座標（公釐）計算，不讀鏡頭縮放。
-import { ANT_MOTION, DISH, CALM_FROM, NURSES } from './config.js';
+import { ANT_MOTION, CALM_FROM, NURSES, dishOf } from './config.js';
+import { paceAt } from './yard.js';
 import { bodyPlan, bodyCircles, straightBack, bodyOutside, zoneAt, inCorridor, isHeadPart } from './geometry.js';
 import { NavField, portalPath } from './nav.js';
 import { seededRandom } from './util.js';
@@ -261,7 +262,7 @@ export class AntSim {
   setDishTask(id, dish, key, from, opts = {}) {
     const ag = this.agents.get(id);
     if (!ag || (ag.task && ag.task.key === key)) return;
-    ag.task = { x: dish.x, y: dish.y, key, dish: { x: dish.x, y: dish.y }, stand: opts.stand || DISH.mouthR + ag.plan.shape.mandible * ag.plan.L, free: opts.free || null, narrow: !!opts.narrow, from, tried: 0, blocked: 0 };
+    ag.task = { x: dish.x, y: dish.y, key, dish: { x: dish.x, y: dish.y }, stand: opts.stand || dishOf(dish).mouthR + ag.plan.shape.mandible * ag.plan.L, big: !!dish.k, free: opts.free || null, narrow: !!opts.narrow, from, tried: 0, blocked: 0 };
     this.goToDish(ag);
   }
 
@@ -270,11 +271,11 @@ export class AntSim {
     const base = Math.atan2(tk.from[1] - tk.dish.y, tk.from[0] - tk.dish.x);
     const used = [];
     for (const o of this.agents.values()) if (o !== ag && o.task && o.task.dish && o.task.spot !== undefined && hyp(o.task.dish.x - tk.dish.x, o.task.dish.y - tk.dish.y) < 0.5) used.push(o.task.spot);
-    const want = base + (this.rnd() - 0.5) * (tk.narrow ? 0.8 : 2.2);
+    const want = base + (this.rnd() - 0.5) * (tk.narrow ? 0.8 : tk.big ? 3.4 : 2.2); const apart = tk.big ? Math.min(0.75, 5.2 / tk.stand) : 0.75;
     const cand = [];
     for (let k = 0; k < 24; k++) {
       const t = (k / 24) * TAU;
-      if (tk.free ? !tk.free(tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand) : used.some((u) => Math.abs(wrapAngle(u - t)) < 0.75)) continue;
+      if (tk.free ? !tk.free(tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand) : used.some((u) => Math.abs(wrapAngle(u - t)) < apart)) continue;
       if (!this.poseValid(ag, tk.dish.x + Math.cos(t) * tk.stand, tk.dish.y + Math.sin(t) * tk.stand, t + Math.PI, t + Math.PI)) continue;
       cand.push([Math.abs(wrapAngle(t - want)), t]);
     }
@@ -549,7 +550,7 @@ export class AntSim {
     const [cx, cy] = this.carrot(ag, pr, Math.max(0.45 * ag.plan.L, 1.5));
     const desired = Math.atan2(cy - ant.y, cx - ant.x);
     const maxTurn = motion.turnRate * h;
-    const v = motion.speed * h;
+    const v = motion.speed * h * (this.geom.yard ? paceAt(ant.x, ant.y, ant.a) : 1);      // 上坡慢一點
     const rev = -v * ANT_MOTION.reverseFactor;
     // 朝某個方向前進：先照轉向走，再試小步
     const tryDir = (des) => {

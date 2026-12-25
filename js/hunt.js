@@ -4,7 +4,8 @@
 // ・狀態全部記在 save.hunt（麵包蟲每一節的位置、體力、每隻工蟻正在做什麼、剩幾份肉）。
 //   工蟻死亡、咬下一份肉、放進巢裡都是「發生當下改一次」，重開只會接著做，不會重算。
 // ・只在遊戲開著、橫放、沒有暫停時推進。播放速度只影響這裡和畫面上的走動，不影響日常成長。
-import { HUNT, WORLD, DISH, ANT_MOTION } from './config.js';
+import { HUNT, WORLD, ANT_MOTION, dishOf } from './config.js';
+import { flatAt, theYard } from './yard.js';
 import { gateOf, zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
 import { LEAF_BOX, builtRefs, nestAtPoint, roomAt, roomRole } from './leafnest.js';
 import { wrapAngle } from './sim.js';
@@ -23,7 +24,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 // 回巢叫人時，蟻后的房間叫不夠就再去這幾間（休息室、儲藏室）
 const HUNT_STOPS = [[477, 58], [477, 26]];
 // 出入口：試管的棉塞縫隙（左牆下方）與通往壓克力巢的透明管（右牆）
-const GATES = [[O.x0, T.cy + T.r - T.plugGap / 2], [O.x1, (LINK[1] + LINK[3]) / 2]];
+const OLD_GATES = [[O.x0, T.cy + T.r - T.plugGap / 2], [O.x1, (LINK[1] + LINK[3]) / 2]]; const NONE = [];
 // 葉巢接在哪幾側，就多哪幾個出入口
 let more = [];
 export function setPreyGates(save) { more = save ? [...(partsOf(sceneOf(save)).leaf || '')].map((side) => { const g = gateOf(side); return [g.x, g.y]; }) : []; }
@@ -34,8 +35,9 @@ const isHome = (z) => z === 'nest' || z === 'old' || z === 'leaf';
 export function preyFree(feeders, x, y, r = P.r, lax = false) {
   const pad = r + 0.3;
   if (x < O.x0 + pad || x > O.x1 - pad || y < O.y0 + pad || y > O.y1 - pad) return false;
-  if (!lax && [...GATES, ...more].some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
-  return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > DISH.r + r + 0.2);
+  if (!flatAt(x, y, r + 0.3)) return false;                 // 不上山，也不鑽石頭和枯木
+  if (!lax && [...(theYard() ? NONE : OLD_GATES), ...more].some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
+  return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > dishOf(feeders[k]).r + r + 0.2);
 }
 
 // 從 (x, y) 開始找一個放得下整條身體的方向；放不下回傳 null。ok：額外的條件（例如不壓到螞蟻）

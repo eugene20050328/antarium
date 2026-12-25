@@ -2,7 +2,8 @@
 // 桌上擺的是這一窩實際的巢與螞蟻：用同一套繪圖函式畫成俯視圖，再貼到 3D 桌面上，所以擺法改變時會跟著變。
 import { WORLD, ROOM, MAX_DPR } from './config.js';
 import { gateOf, sceneOf, partsOf } from './geometry.js';
-import { LEAF_BOX, doorLine, nestAtPoint, openDoors, placed } from './leafnest.js';
+import { liftAt, useYard } from './yard.js';
+import { LEAF_BOX, doorLine, isOuter, nestAtPoint, openDoors, placed } from './leafnest.js';
 import { leafKey } from './leafdraw.js';
 import { drawPiece, drawMiniDish, drawMiniHeap, sharesOf } from './render.js';
 import { dishCap } from './life.js';
@@ -15,6 +16,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // 目前擺出來的東西：r 範圍（mm）、h 高度（mm）；round 是圓管，沿 x 或 y 方向；wall 是透明盒壁的高度
 export function piecesOf(save) {
+  useYard(save);
   const sc = partsOf(sceneOf(save)); const tube = sc.tube; const out = []; const r = T.r + T.glass;
   if (tube) out.push({ id: 'tube', r: [T.x0 - r, T.cy - r, O.x0, T.cy + r], h: 2 * r, round: 'x', cap: true });
   if (tube && !sc.plug) out.push({ id: 'plug', r: [T.plugStart - 26, T.cy + 22, T.plugStart + 12, T.cy + 44], h: 14, round: 'x', plug: true });
@@ -28,7 +30,7 @@ export function piecesOf(save) {
     for (const { nest, n } of placed(save.leaf)) {
       const L = LEAF_BOX[nest.side]; const [gx, gy] = L.gate; const g = gateOf(nest.side); const w = O.wall; const h = 7.4;
       const x = [g.x + g.dx * w, gx + g.dx].sort((a, b) => a - b); const y = [g.y + g.dy * w, gy + g.dy].sort((a, b) => a - b);
-      out.push({ id: 'leaflink', n, r: g.dx ? [x[0], gy - h, x[1], gy + h] : [gx - h, y[0], gx + h, y[1]], h: 11, round: g.dx ? 'x' : 'y' });
+      if (!isOuter(nest.side)) out.push({ id: 'leaflink', n, r: g.dx ? [x[0], gy - h, x[1], gy + h] : [gx - h, y[0], gx + h, y[1]], h: 11, round: g.dx ? 'x' : 'y' });
       out.push({ id: 'leaf', n, r: [L.x0, L.y0, L.x1, L.y1], ...(nest.kind === 'dark' ? { h: 21, lid: true } : { h: 4, wall: 19 }) });
     }
     for (const d of openDoors(save.leaf)) { const L = doorLine(save.leaf, d); const [a, b] = L.wall; out.push({ id: 'door', r: L.axis === 'h' ? [a - 1, d.t - 7.4, b + 1, d.t + 7.4] : [d.t - 7.4, a - 1, d.t + 7.4, b + 1], h: 11, round: L.axis === 'h' ? 'x' : 'y' }); }
@@ -180,7 +182,7 @@ export class RoomView {
       g.setTransform(q, 0, 0, q, -bx0 * q, -by0 * q); g.save(); g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
       g.fillStyle = p.id === 'plug' ? '#eee8db' : '#d3a263'; g.fillRect(x0, y0, x1 - x0, y1 - y0);      // 透明的地方看得到桌面
       drawPiece(g, p.id, q, pieces.length > 2, save, p.n);
-      if (p.id === 'out') for (const kind of ['sugar', 'water']) drawMiniDish(g, kind, save.feeders[kind], save.food, dishCap(save));
+      if (p.id === 'out') for (const kind of ['sugar', 'water']) drawMiniDish(g, kind, save.feeders[kind], save.food, dishCap(save, kind));
       if (p.id === 'out') drawMiniHeap(g, save);
       g.restore();
     }
@@ -231,7 +233,7 @@ export class RoomView {
     if (save.hunt) for (const [i, p] of save.hunt.seg.entries()) if (save.hunt.state === 'alive' || save.hunt.meat[i] > 0) dot(p[0], p[1], 1.8, '#d9a544');
     for (const a of save.colony.ants) {
       if (lid(a.x, a.y)) continue;
-      const L = a.size * q * (a.caste === 'queen' ? 1.02 : 1.08); const c = Math.cos(a.a) * L; const s = Math.sin(a.a) * L; g.setTransform(c, s, -s, c, (a.x - bx0) * q, (a.y - by0) * q);
+      const L = a.size * q * (a.caste === 'queen' ? 1.02 : 1.08); const c = Math.cos(a.a) * L; const s = Math.sin(a.a) * L; g.setTransform(c, s, -s, c, (a.x - bx0) * q, (a.y - liftAt(a.x, a.y) - by0) * q);
       g.strokeStyle = '#2a2018'; g.lineWidth = 0.055; g.beginPath();
       for (const m of [-1, 1]) { g.moveTo(0.17, 0); g.lineTo(0.4, 0.3 * m); g.moveTo(0.12, 0); g.lineTo(0.08, 0.36 * m); g.moveTo(0.05, 0); g.lineTo(-0.24, 0.33 * m); }
       g.stroke();

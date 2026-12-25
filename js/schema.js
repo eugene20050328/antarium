@@ -6,8 +6,9 @@ import {
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
 import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
-import { LIFE, NESTS, ECON, HUNT, LEAF } from './config.js';
-import { LEAF_BOX, SLOT } from './leafnest.js';
+import { LIFE, NESTS, ECON, HUNT, LEAF, dishOf } from './config.js';
+import { LEAF_BOX, SLOT, isOuter } from './leafnest.js';
+import { useYard, validYard } from './yard.js';
 import { newRefuse, validRefuse } from './refuse.js';
 
 const T = WORLD.tube;
@@ -63,6 +64,7 @@ export function createNewSave(name, now = Date.now()) {
     leaf: null,                        // v6：葉巢（房間配置、縫到第幾間、蟻后住哪一間）
     tend: { carry: {} },               // v5：正在搬幼蟲或蛹的工蟻 → { b 編號, to 要搬去的房間 }
     refuse: newRefuse(),               // v8：垃圾堆（空繭、獵物殼、屍體）
+    yard: null,                        // v9：大餵食區（地面、造景）。null 是原本的小盒子
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
     life: newLife(now),
@@ -106,12 +108,18 @@ export function checkFormat(save) {
 }
 
 // 完整驗證目前格式的存檔
+// 巢和盤子的位置要用那一份存檔自己的擺法檢查；檢查完換回目前正在玩的擺法
 export function validateSave(save) {
+  const fine = !!save && typeof save === 'object' && validYard(save.yard === undefined ? null : save.yard); const before = useYard(fine ? save : null);
+  try { return checkSave(save, fine); } finally { useYard(before); }
+}
+function checkSave(save, yardOk) {
   const fmt = checkFormat(save);
   if (fmt.status !== 'ok') return fmt.status === 'older'
     ? { ok: false, status: 'older', errors: ['需要先轉換格式'] }
     : fmt;
   const e = [];
+  if (!yardOk || save.yard === undefined || (save.yard && (!save.colony || !save.colony.nest || save.colony.nest.type !== 'leaf'))) e.push('餵食區資料無效');
   if (typeof save.gameVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(save.gameVersion)) e.push('遊戲版本欄位無效');
   if (typeof save.colonyId !== 'string' || !/^col-[0-9a-f-]{16,64}$/i.test(save.colonyId)) e.push('族群編號無效');
   for (const k of ['createdAt', 'savedAt', 'lastSettledAt']) if (!isTime(save[k])) e.push(`時間欄位 ${k} 無效`);
@@ -143,7 +151,7 @@ export function validateSave(save) {
       if (a.caste === 'queen') queens++;
       else if (a.caste !== 'worker') { e.push(`第 ${i + 1} 隻個體階級無效`); break; }
       if (!isNum(a.size) || a.size < 2 || a.size > 20) { e.push(`第 ${i + 1} 隻個體大小無效`); break; }
-      if (!isNum(a.x) || !isNum(a.y) || a.x < 0 || a.y < -200 || a.x > WORLD.w || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
+      if (!isNum(a.x) || !isNum(a.y) || a.x < -120 || a.y < -240 || a.x > WORLD.w + 260 || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
       if (!isNum(a.a)) { e.push(`第 ${i + 1} 隻個體方向無效`); break; }
       if (a.adaptTick !== undefined && (a.caste !== 'worker' || !isCount(a.adaptTick, 1e10) || a.adaptTick < 1)) { e.push(`第 ${i + 1} 隻個體適應時間無效`); break; }
       if (a.base !== undefined && (a.caste !== 'worker' || !((a.base === 'annex' && save.annex) || (a.base === 'leaf' && save.leaf && c.nest && c.nest.type !== 'leaf')))) { e.push(`第 ${i + 1} 隻個體住處無效`); break; }
@@ -179,7 +187,7 @@ export function validateSave(save) {
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
   const fd = save.feeders;
-  if (!fd || !['sugar', 'water'].every((k) => fd[k] && isNum(fd[k].x) && isNum(fd[k].y) && feederAllowed(fd[k].x, fd[k].y) && (fd[k].dist === null || (isNum(fd[k].dist) && fd[k].dist > 0)))) e.push('食物盤位置無效');
+  if (!fd || !['sugar', 'water'].every((k) => fd[k] && isNum(fd[k].x) && isNum(fd[k].y) && (fd[k].k === undefined || (!!save.yard && (fd[k].k === 'bowl' || (k === 'water' && fd[k].k === 'pond')))) && feederAllowed(fd[k].x, fd[k].y, dishOf(fd[k]).r, fd[k].k === 'pond') && (fd[k].dist === null || (isNum(fd[k].dist) && fd[k].dist > 0)))) e.push('食物盤位置無效');
   const L = save.life;
   if (!L || typeof L !== 'object') e.push('生命週期資料缺少');
   else {
@@ -289,7 +297,7 @@ const leafRoom = (save, key) => /^L\d{1,3}$/.test(key || '') && leafRef(save, +k
 function validNest(q) {
   const K = q && LEAF.kinds[q.kind]; const B = q && LEAF_BOX[q.home]; if (!K || !B || !(q.side === null || q.side === q.home)) return false;
   const n = K.sizes.length;
-  return typeof q.id === 'string' && isTime(q.boughtAt) && typeof q.sig === 'string' && (q.seen === null || isTime(q.seen)) && (q.out === null || isTime(q.out))
+  return typeof q.id === 'string' && (isOuter(q.home) ? isNum(q.gate) && q.gate > B.y0 && q.gate < B.y1 : q.gate === undefined) && isTime(q.boughtAt) && typeof q.sig === 'string' && (q.seen === null || isTime(q.seen)) && (q.out === null || isTime(q.out))
     && Array.isArray(q.rooms) && q.rooms.length === n && q.rooms.every((r) => r && Array.isArray(r.c) && isNum(r.c[0]) && isNum(r.c[1]) && isNum(r.rx) && isNum(r.ry) && isNum(r.k) && r.rx > 8 && r.ry > 8 && r.c[0] - r.rx > B.x0 && r.c[0] + r.rx < B.x1 && r.c[1] - r.ry > B.y0 && r.c[1] + r.ry < B.y1)
     && Array.isArray(q.pipes) && q.pipes.every((p) => p && Number.isInteger(p.a) && Number.isInteger(p.b) && p.a >= -1 && p.a < p.b && p.b < n) && q.pipes.some((p) => p.a === -1 && p.b === 0)
     && isCount(q.built, n) && typeof q.site === 'boolean' && typeof q.floor === 'boolean' && isNum(q.work) && q.work >= 0 && !(q.site && q.built >= n);
@@ -388,6 +396,12 @@ export const MIGRATIONS = {
   7: (s) => {
     s.refuse = newRefuse();
     s.formatVersion = 8;
+    return s;
+  },
+  // v8 → v9（0.12.14）：可以換大餵食區。原本的照用
+  8: (s) => {
+    s.yard = null;
+    s.formatVersion = 9;
     return s;
   },
 };

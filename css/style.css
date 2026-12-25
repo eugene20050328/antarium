@@ -490,3 +490,26 @@ body.in-room .status-bar { top: calc(60px + var(--st)); }
 .nest-row .grow { flex: 1; min-width: 0; } .nest-row small { display: block; margin: 1px 0 3px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .nest-row .tag { margin-left: 6px; padding: 1px 7px; border-radius: 9px; background: var(--soft); font-size: 11.5px; font-weight: 700; color: var(--meat-d); }
 .nest-row .nest-act { min-height: 44px; flex: none; }
+
+/* 選位置：接了外側之後多兩格 */
+.side-pick.wide { grid-template-columns: repeat(5, 1fr); max-width: 520px; }
+.side-pick.wide .n { grid-column: 3; } .side-pick.wide .w { grid-column: 2; } .side-pick.wide .mid { grid-column: 3; } .side-pick.wide .e { grid-column: 4; } .side-pick.wide .s { grid-column: 3; }
+.side-pick .W { grid-column: 1; grid-row: 2; } .side-pick .E { grid-column: 5; grid-row: 2; }
+
+/* 購買大餵食區：左邊看圖、下面就是按鈕；右邊選地面和造景。橫向手機不用捲動就按得到「確認購買」 */
+#yardConfirm { width: min(700px, 100%); padding: 10px 16px 12px; display: grid; grid-template-columns: minmax(0, 0.88fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: 't r' 'l r' 'a r'; column-gap: 14px; align-items: start; }
+#yardConfirm h3 { grid-area: t; margin: 2px 0 6px; } #yardConfirm .body, .yard-form { display: contents; } #yardConfirm .acts { grid-area: a; margin-top: 12px; flex-wrap: nowrap; } #yardConfirm .acts .btn { flex: 1; }
+.yard-left { grid-area: l; } .yard-right { grid-area: r; }
+.yard-pic { aspect-ratio: 166 / 132; max-height: min(52vh, 250px); margin: 0 auto; border-radius: 14px; overflow: hidden; background: #b9a06c; border: 3px solid #e6eef0; }
+.yard-pic canvas { width: 100%; height: 100%; display: block; }
+.yard-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; } .yard-dice { flex: none; min-height: 44px; padding: 4px 12px; font-size: 14px; }
+#yardConfirm .yard-sum { flex: 1; margin: 0; font-weight: 800; font-size: 14px; line-height: 1.3; }
+.yard-right h4 { margin: 0 0 4px; font-size: 13px; line-height: 1.3; color: var(--muted); } .yard-right .yard-floors { margin-bottom: 7px; }
+.yard-floors { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; } .yard-props { display: grid; gap: 5px; }
+.pick { min-height: 44px; border-radius: 13px; border: 2px solid transparent; background: var(--soft); color: var(--ink); display: flex; align-items: center; gap: 9px; padding: 2px 11px; font-weight: 800; font-size: 15px; text-align: left; }
+.pick.on { background: #fdf0cf; border-color: #e3b04a; }
+.pick .dot, .pick .box-tick { flex: none; width: 22px; height: 22px; border: 2.5px solid #bfae8d; background: #fffdf4; border-radius: 50%; position: relative; } .pick .box-tick { border-radius: 6px; }
+.pick.on .dot { border-color: #c98a1c; } .pick.on .dot::after { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: #eaa935; }
+.pick.on .box-tick { background: #eaa935; border-color: #c98a1c; } .pick.on .box-tick::after { content: ''; position: absolute; left: 5.5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 3px 3px 0; transform: rotate(42deg); }
+.pick .grow { flex: 1; min-width: 0; } .pick small { margin-left: 8px; font-weight: 600; font-size: 12px; color: var(--muted); } .pick .cost { flex: none; font-size: 13px; color: var(--muted); }
+@media (max-width: 640px) { .pick small { display: block; margin-left: 0; line-height: 1.15; } }

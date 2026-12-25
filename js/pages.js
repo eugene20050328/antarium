@@ -9,6 +9,8 @@ import { WASTE_NAME, cleanShare, wasteCount } from './refuse.js';
 import { larderSlot } from './geometry.js';
 import { drawNestPreview } from './render.js';
 import { drawLeafNest, drawLid } from './leafdraw.js';
+import { newYard, yardPrice } from './yard.js';
+import { yardPreview } from './yarddraw.js';
 import { LEAF_BOX, SIDE_NAME, SLOT, leafCap, nestCap, placed, planLeaf } from './leafnest.js';
 import { h, kv } from './ui.js';
 import { icon } from './icons.js';
@@ -33,18 +35,18 @@ export function makePages(state, act) {
       row('worm', '蛋白質', `${pcs} 份`, M.left / HUNT.barFull, 'pro', meatNote,
         btn('pro', { id: 'btnPrey', disabled: state.readOnly || !!block, title: block || null, onclick: () => act.startPlacing('prey') }, `放${P.name}`, ...price(P.price))));
     for (const kind of ['sugar', 'water']) {
-      const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water; const cap = Life.dishCap(s); const q = Life.fillQuote(s, kind); const hungry = L.hunger[kind] > 0; const k = kind === 'sugar' ? 'sug' : 'wat';
+      const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water; const cap = Life.dishCap(s, kind); const pond = s.feeders[kind].k === 'pond'; const q = Life.fillQuote(s, kind); const hungry = L.hunger[kind] > 0; const k = kind === 'sugar' ? 'sug' : 'wat';
       const label = amt >= cap ? ['已經滿了'] : q.aid ? [`免費領 ${q.add} 滴`] : q.add <= 0 ? ['金幣不夠'] : q.full ? ['加滿', ...price(q.cost)] : [`補 ${Math.round(q.add)} 滴`, ...price(q.cost)];
       const S = Life.supplyInfo(s, kind);
       body.append(row(kind === 'sugar' ? 'honey' : 'water', Life.KIND_NAME[kind], hungry ? '沒有了' : `還能撐 ${lasting(S.hours)}`, S.share, k,
-        h('small', { class: hungry ? 'bad-text' : '' }, `盤子 ${Math.floor(amt)}／${cap}・巢裡 ${Math.floor(S.nest)}`),
+        h('small', { class: hungry ? 'bad-text' : '' }, `${pond ? '水池' : s.yard ? '碗裡' : '盤子'} ${Math.floor(amt)}／${cap}・巢裡 ${Math.floor(S.nest)}`),
         btn(k, { id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => act.fill(kind) }, ...label)));
     }
     // 清潔度：乾淨是滿格，垃圾堆越大越短；清理之後回到滿格
     const W = wasteCount(s); const neat = cleanShare(s);
     body.append(row('broom', '清潔度', W.all ? `垃圾 ${W.all} 件` : '100%', neat, W.all >= REFUSE.full ? 'neat dirty' : 'neat', h('small', { id: 'wasteLine' }, W.all ? Object.entries(WASTE_NAME).filter(([k]) => W[k]).map(([k, name]) => `${name} ${W[k]}`).join('・') : '角落沒有垃圾'), btn('ghost', { id: 'btnClean', disabled: state.readOnly || !W.all, onclick: () => act.cleanWaste() }, W.all ? '清理' : '很乾淨')));
     const lock = state.readOnly || !!s.move || !!s.hunt;
-    body.append(h('div', { class: 'ghost-row' }, ...['sugar', 'water'].map((k) => btn('ghost', { id: `btnMove-${k}`, disabled: lock, onclick: () => act.startPlacing(k) }, icon('move', 16), `移動${Life.KIND_NAME[k]}盤`))));
+    body.append(h('div', { class: 'ghost-row' }, ...['sugar', 'water'].filter((k) => s.feeders[k].k !== 'pond').map((k) => btn('ghost', { id: `btnMove-${k}`, disabled: lock, onclick: () => act.startPlacing(k) }, icon('move', 16), `移動${Life.KIND_NAME[k]}盤`))));
     return { title: '餵食', kind: 'side', body, help: [
       `只有幼蟲吃蛋白質：現在 ${c.larvae} 隻，每隻每小時吃 ${LIFE.eat.larva.protein} 份。一隻${P.name}是 ${full} 份。`,
       '工蟻會自己出門，把糖水和水搬回巢裡存著，所以盤子空了不代表斷糧。',
@@ -132,6 +134,12 @@ export function makePages(state, act) {
       const dark = card({ pic: nestArt('dark'), name: NESTS.dark.name, noteId: 'darkHint', locked: !s.leaf, warn: !!s.leaf && !have && no.length > 0, note: no.length ? first(no) : '有蓋子，給蟻后和卵住', buttons: [btn('main', { id: 'btnDark', disabled: state.readOnly || no.length > 0, onclick: () => act.beginLeaf('dark') }, ...(have ? ['已經有了'] : price(NESTS.dark.price)))] });
       if (s.leaf) cards.push(dark); else later.push(dark);
     }
+    // 大餵食區：買過之後可以重新佈置
+    if (!s.move) {
+      const no = Life.yardBlocks(s, s.yard ? s.yard.props : []); const early = !s.leaf; if (!art.yard) { const cv = yardPreview(newYard('grass', ['hill', 'pond', 'stones'], 'shop', 0, 0), 1.8); cv.className = 'nest-preview'; art.yard = cv; }
+      const yard = card({ pic: art.yard, name: s.yard ? '佈置餵食區' : '大餵食區', noteId: 'yardHint', locked: early, warn: !early && no.length > 0, note: no.length ? first(no) : s.yard ? '換地面、換造景' : '自己挑地面和造景', buttons: [btn('main', { id: 'btnYard', disabled: state.readOnly || no.length > 0, onclick: () => act.beginYard() }, ...price(`${yardPrice(s.yard, s.yard ? s.yard.props : [])}+`))] });
+      if (early) later.push(yard); else cards.push(yard);
+    }
     // 舊的兩種巢不再販售；只有自動測試會打開，用來確認舊存檔搬到一半也能接著搬
     const oldShop = !s.move && !s.leaf && window.__ANTARIUM_OLD_SHOP;
     if (oldShop && tube) {
@@ -160,6 +168,8 @@ export function makePages(state, act) {
       '買來的工蟻會從餵食區自己走回巢。自己羽化的不用適應。',
       '每一窩縫出來的房間和通道都不一樣。離開遊戲也會繼續縫，但一定要有幼蟲才有絲。',
       '巢可以接在餵食區的上下左右。相鄰的兩座縫好後會打通。蟻后巢有蓋子，在房間裡蓋著，走近看才會打開。',
+      '大餵食區有原本的三倍半大。先選地面、勾造景，送來時就擺好了，之後也能再換。',
+      '右邊和左邊的巢縫好四間後，外側還可以再接一座，螞蟻從裡面那一座走過去。',
       '暫時不用的巢可以收進倉庫，縫好的房間會留著，之後擺出來不用重買。',
     ] };
   }
@@ -226,7 +236,7 @@ export function makePages(state, act) {
     }
     const link = (id, kind, text) => h('a', { class: 'btn ghost linkbtn', id, href: `${BASE_PATH}?sandbox=${kind}` }, text);
     wrap.append(h('h3', {}, '測試存檔'), h('p', { class: 'small muted' }, '使用另外的資料庫，不會動到正式族群。'),
-      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), link('goB0', 'b0', '巢：買第二座'), link('goB1', 'b1', '巢：蟻后巢快縫好'), link('goB4', 'b4', '巢：四個方向'), link('goC1', 'c1', '垃圾堆和屍體'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
+      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), link('goB0', 'b0', '巢：買第二座'), link('goB1', 'b1', '巢：蟻后巢快縫好'), link('goB4', 'b4', '巢：四個方向'), link('goC1', 'c1', '垃圾堆和屍體'), link('goY0', 'y0', '餵食區：自己挑'), link('goY1', 'y1', '大餵食區'), link('goO1', 'o1', '外側的巢'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
     return { title: '開發者資料', kind: 'sheet', back: 'settings', body: wrap };
   }
   function larderText(s) {

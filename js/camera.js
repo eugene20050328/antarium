@@ -97,10 +97,13 @@ export class Camera {
     if (keep) { this.z = s / this.base; this.clamp(); }
   }
 
+  // 桌上東西擺到哪裡，鏡頭就能看到哪裡（mm）
+  setReach(box) { this.reach = box; this.clamp(); }
+
   clamp() {
     if (!Number.isFinite(this.z)) this.z = 1;
     this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
-    this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : 290));
+    this.cx = Math.min((this.reach ? Math.max(WORLD.w, this.reach[2]) : WORLD.w) + 40, Math.max((this.reach ? Math.min(0, this.reach[0]) : 0) - 40, Number.isFinite(this.cx) ? this.cx : 290));
     this.cy = Math.min(WORLD.h + 60, Math.max(-60 + (this.top || 0), Number.isFinite(this.cy) ? this.cy : 55));
   }
 

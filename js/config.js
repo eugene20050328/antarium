@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.11.13';
-export const FORMAT_VERSION = 8;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
+export const APP_VERSION = '0.12.14';
+export const FORMAT_VERSION = 9;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,9 +10,9 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4 或 c1）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4、c1、y0、y1 或 o1）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1', 'y0', 'y1', 'o1'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -128,6 +128,31 @@ export const DISH = {
   bodyR: 4.2,      // 身體（頭以外）不能進入的半徑：離液面至少 0.6 mm
   headR: 2.9,      // 頭與大顎可以伸過盤緣，但最多到這裡
   mouthR: 3.3,     // 取食時大顎停在離盤心這麼遠的地方（剛好碰到液面）
+};
+// 新餵食區用大一點的碗，水可以改成小水池。cap：裝得下原本盤子的幾倍
+const BIG = {
+  bowl: { r: 7.6, liquid: 6.3, bodyR: 7.1, headR: 5.6, mouthR: 6.0, cap: 1.5 },
+  pond: { r: 17.4, liquid: 14.8, bodyR: 15.2, headR: 13.6, mouthR: 14.1, cap: 3 },
+};
+export const dishOf = (f) => (f && BIG[f.k]) || DISH;
+
+// ---------- 0.12.14：大餵食區與造景。遊戲參數，全部集中在這裡 ----------
+export const YARD = {
+  w: 166, h: 132,                        // 大小（mm）。原本的是 90 × 68
+  price: 240, redo: 60,                  // 第一次購買；之後重新佈置（另加新勾選的造景）
+  grow: { x: 38, y: 32 },                // 四座巢各往外移多少，相鄰的短管跟著變長
+  lift: 0.62,                            // 高 1 mm 的地方，畫面上往上抬幾 mm
+  climb: 0.75, minPace: 0.5,             // 上坡變慢的程度、最慢剩幾成
+  floors: { grass: '草地', sand: '沙地', litter: '落葉林地', gravel: '碎石地' },
+  props: {
+    hill: { name: '小山', note: '長滿草，螞蟻爬得上去', price: 60 },
+    pond: { name: '小水池', note: '水裝得更多', price: 60 },
+    stones: { name: '石頭', note: '大大小小好幾顆', price: 20 },
+    log: { name: '枯木', note: '螞蟻走得上去', price: 30 },
+    plants: { name: '小植物', note: '長在平地上', price: 30 },
+  },
+  // 每一樣放在哪裡由系統隨機安排（yard.js 的 planYard），這裡只定大小的範圍（mm）
+  size: { hill: [36, 46], tall: [16.5, 20.5], log: [20, 31], thick: [4, 5.2], stones: [6, 9], plants: [5, 8] },
 };
 
 // ---------- 成長速度（所有螞蟻共用這一張表） ----------

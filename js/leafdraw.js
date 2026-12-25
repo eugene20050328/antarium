@@ -1,6 +1,6 @@
 // 葉巢的畫面：盒子、枝條、散落的葉子、縫好的房間與絲。全部用程式畫，沒有圖檔。
 // 形狀來自 leafnest.js，和尋路用的是同一份，所以看到的房間就是走得到的房間。
-import { LEAF_BOX, PIPE_HALF, ROLE_NAME, doorLine, openDoors, pipeLine, pipePoly, placed, reach, refOf, roomPoly, roomRole } from './leafnest.js';
+import { LEAF_BOX, PIPE_HALF, ROLE_NAME, doorLine, isBuilt, openDoors, pipeLine, pipePoly, placed, reach, refOf, roomPoly, roomRole } from './leafnest.js';
 import { gateOf, turnPoly, TURN_R } from './geometry.js';
 import { WORLD } from './config.js';
 import { fnv1a } from './util.js';
@@ -48,8 +48,8 @@ const cloud = (r, x, y, rx, ry, n, len) => Array.from({ length: n }, () => { con
 // ---------- 每一窩的細節：由代號決定，算一次就記住 ----------
 const cache = new Map();
 export function detailOf(leaf) {
-  let D = cache.get(leaf.sig); if (D) return D;
-  const B = LEAF_BOX[leaf.side]; const r = rng(seedOf(leaf.sig)); const W = B.x1 - B.x0; const H = B.y1 - B.y0;
+  const B = LEAF_BOX[leaf.side]; const id = `${leaf.sig}@${B.x0},${B.y0}`; let D = cache.get(id); if (D) return D;
+  const r = rng(seedOf(leaf.sig)); const W = B.x1 - B.x0; const H = B.y1 - B.y0;
   const mk = (x, y, a, L, wd, tone) => ({ x, y, a, L, W: wd, tone, bend: (r() - 0.5) * 0.5 });
   D = { grit: [], twigs: [], loose: [], rooms: [], pipes: [] };
   for (let i = 0; i < 700; i++) D.grit.push([B.x0 + r() * W, B.y0 + r() * H, 0.15 + r() * 0.35, r() < 0.5]);
@@ -78,8 +78,8 @@ export function detailOf(leaf) {
     D.pipes.push({ leaves: list, web });
   });
   plan(leaf, D);
-  if (cache.size > 6) cache.clear();
-  cache.set(leaf.sig, D); return D;
+  if (cache.size > 12) cache.clear();
+  cache.set(id, D); return D;
 }
 
 // 葉緣離中線多遠（mm）：u 是沿葉長的位置，side 是哪一側
@@ -185,8 +185,8 @@ export function drawLeafLink(ctx, side) { const [gx, gy] = LEAF_BOX[side].gate; 
 // 相鄰兩座打通的短管，和兩邊工蟻縫出來的通道
 export function drawDoors(ctx, leaf) {
   for (const d of openDoors(leaf)) {
-    const L = doorLine(leaf, d); const [w0, w1] = L.wall; const h = PIPE_HALF;
-    for (const e of [L.a, L.b]) {
+    const L = doorLine(leaf, d); const [w0, w1] = L.wall; const h = PIPE_HALF; const ends = [L.a, L.b].filter((e) => isBuilt(leaf, e.R));      // 外側的巢還是空盒子時，只有短管
+    for (const e of ends) {
       const c = cos(e.t); const s = sin(e.t); const B = LEAF_BOX[leaf.nests[floor(e.R / 20)].side]; const len = sqrt((e.P[0] - e.m[0]) ** 2 + (e.P[1] - e.m[1]) ** 2); const r = rng(seedOf(`${d.a}|${d.b}|${e.R}|${d.t}`));
       ctx.save(); ctx.beginPath(); ctx.rect(B.x0 + 1, B.y0 + 1, B.x1 - B.x0 - 2, B.y1 - B.y0 - 2); ctx.clip();
       // 兩旁的葉子
@@ -195,7 +195,7 @@ export function drawDoors(ctx, leaf) {
       ctx.restore();
     }
     const bore = L.axis === 'h' ? [[w0, d.t], [w1, d.t]] : [[d.t, w0], [d.t, w1]]; clearPipe(ctx, ...bore[0], ...bore[1], 2.4);
-    for (const e of [L.a, L.b]) {
+    for (const e of ends) {
       const c = cos(e.t); const s = sin(e.t); const from = [e.m[0] - c * 4, e.m[1] - s * 4]; const W = e.P[L.axis === 'h' ? 0 : 1] < w0 ? w0 : w1; const port = L.axis === 'h' ? [W, e.P[1]] : [e.P[0], W];
       ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
       const shape = (grow, col, dx = 0, dy = 0) => { ctx.save(); ctx.translate(dx, dy); ctx.strokeStyle = ctx.fillStyle = col; ctx.lineWidth = 2 * h + grow * 2; ctx.beginPath(); ctx.moveTo(...from); ctx.lineTo(...e.P); ctx.stroke(); ctx.beginPath(); ctx.moveTo(...e.P); ctx.lineTo(...port); ctx.stroke(); ctx.beginPath(); turnPoly(e.P, TURN_R + grow).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.fill(); ctx.restore(); };
@@ -221,9 +221,9 @@ function paintBuilt(ctx, leaf, D, s) {
   ctx.restore();
 }
 function sheetOf(leaf, D) {
-  const key = `${leaf.sig}|${leaf.built}|${leaf.site}`; const at = leaf.id || leaf.side; let q = sheets.get(at); if (q && q.key === key) return q.c;
-  if (!q) { if (sheets.size > 4) sheets.clear(); q = { key: '', c: document.createElement('canvas') }; sheets.set(at, q); }
-  const B = LEAF_BOX[leaf.side]; const c = q.c; c.width = Math.ceil((B.x1 - B.x0) * SHEET); c.height = Math.ceil((B.y1 - B.y0) * SHEET);
+  const B = LEAF_BOX[leaf.side]; const key = `${leaf.sig}@${B.x0},${B.y0}|${leaf.built}|${leaf.site}`; const at = leaf.id || leaf.side; let q = sheets.get(at); if (q && q.key === key) return q.c;
+  if (!q) { if (sheets.size > 6) sheets.clear(); q = { key: '', c: document.createElement('canvas') }; sheets.set(at, q); }
+  const c = q.c; c.width = Math.ceil((B.x1 - B.x0) * SHEET); c.height = Math.ceil((B.y1 - B.y0) * SHEET);
   const g = c.getContext('2d'); g.setTransform(SHEET, 0, 0, SHEET, -B.x0 * SHEET, -B.y0 * SHEET); paintBuilt(g, leaf, D, SHEET); q.key = key; return c;
 }
 

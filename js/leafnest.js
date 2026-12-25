@@ -14,12 +14,20 @@ export const LEAF_BOX = {
   s: { x0: 238, y0: 110, x1: 440, y1: 262, gate: [389, 110], dir: [0, 1] },
   w: { x0: 144, y0: -66, x1: 326, y1: 98, gate: [326, 43], dir: [-1, 0] },
   n: { x0: 338, y0: -161, x1: 540, y1: -9, gate: [389, -9], dir: [0, -1] },
+  // 外側：接在右邊、左邊那一座的外面，要穿過裡面那一座才走得到。開孔的高度每一座不同，記在 nest.gate
+  E: { x0: 646, y0: 3, x1: 828, y1: 167, gate: [646, 85], dir: [1, 0] },
+  W: { x0: -50, y0: -66, x1: 132, y1: 98, gate: [132, 16], dir: [-1, 0] },
 };
-export const SIDE_NAME = { e: '右邊', s: '下方', w: '左邊', n: '上方' };
+export const SIDE_NAME = { e: '右邊', s: '下方', w: '左邊', n: '上方', E: '右邊外側', W: '左邊外側' };
+// 外側的位置接在哪一座的外面
+export const INNER = { E: 'e', W: 'w' };
+export const OUTER = { e: 'E', w: 'W' };
+export const isOuter = (side) => side === 'E' || side === 'W';
 // 相鄰的兩座：axis 是短管的方向，at 是可以開孔的範圍
-const TOUCH = [
+export const TOUCH = [
   { p: ['s', 'e'], axis: 'h', a: 440, b: 452, at: [110, 167] }, { p: ['w', 's'], axis: 'v', a: 98, b: 110, at: [238, 326] },
   { p: ['w', 'n'], axis: 'h', a: 326, b: 338, at: [-66, -9] }, { p: ['n', 'e'], axis: 'v', a: -9, b: 3, at: [452, 540] },
+  { p: ['e', 'E'], axis: 'h', a: 634, b: 646, at: [3, 167] }, { p: ['W', 'w'], axis: 'h', a: 132, b: 144, at: [-66, 98] },
 ];
 
 // ---------- 好幾座巢 ----------
@@ -39,7 +47,7 @@ export const isBuilt = (leaf, R) => { const q = nestOf(leaf, R); return !!q && !
 // 正在縫的那一座。別座可能也有縫到一半的房間，等這一座縫好再接著縫
 export function siteNest(leaf) { const nest = leaf.on === null ? null : leaf.nests[leaf.on]; return nest && nest.side && nest.site ? { nest, n: leaf.on } : null; }
 // 左右兩邊、上下兩邊的盒子轉半圈就完全相同，收起來的巢可以換到對面擺
-export const FACING = { e: 'w', w: 'e', n: 's', s: 'n' };
+export const FACING = { e: 'w', w: 'e', n: 's', s: 'n', E: 'E', W: 'W' };
 export function turnNest(nest, side) {
   if (side === nest.home) return nest.rooms;
   const A = LEAF_BOX[nest.home]; const B = LEAF_BOX[side]; const r1 = (v) => Math.round(v * 10) / 10;
@@ -161,7 +169,7 @@ const PORT = 8;                     // 牆內側多深的地方轉彎
 const portIn = (T, side, t) => { const d = side === T.p[0] ? T.a - PORT : T.b + PORT; return T.axis === 'h' ? [d, t] : [t, d]; };
 export function touching(sa, sb) { return TOUCH.find((T) => T.p.includes(sa) && T.p.includes(sb)) || null; }
 function reachPort(nest, P) {
-  const L = { side: nest.side, rooms: nest.rooms.map((q) => ({ ...q, rim: q.rim || rim(q) })), pipes: nest.pipes }; const out = [];
+  const L = { side: nest.side, rooms: nest.rooms.map((q) => ({ ...q, rim: q.rim || rim(q) })), pipes: isOuter(nest.side) ? nest.pipes.filter((p) => p.a >= 0) : nest.pipes }; const out = [];      // 外側的巢就是從這裡進去，沒有另外的入口
   L.rooms.forEach((q, i) => {
     const t = Math.atan2(P[1] - q.c[1], P[0] - q.c[0]); const r = reach(q, t); const m = [q.c[0] + Math.cos(t) * r, q.c[1] + Math.sin(t) * r]; const len = hyp(m[0] - P[0], m[1] - P[1]); if (len > 74 || hyp(P[0] - q.c[0], P[1] - q.c[1]) < r + 2) return;
     if (L.rooms.some((o, k) => k !== i && o.rim.some((w) => segDist(w, m, P) < PIPE_HALF + 4.5))) return;
@@ -179,6 +187,19 @@ export function planDoor(leaf, na, nb) {
   }
   return best && { a: best.a, b: best.b, t: best.t };
 }
+// ---------- 外側的巢 ----------
+// 裡面那一座的外牆上，哪些高度開得了孔（那裡有縫好的房間接得到）。好走的排前面
+export function outerPorts(leaf, n, side) {
+  const A = leaf.nests[n]; const T = touching(A.side, side); const out = []; if (!T) return out; const mid = (T.at[0] + T.at[1]) / 2;
+  for (let t = T.at[0] + 28; t <= T.at[1] - 28; t += 3) { const q = reachPort(A, portIn(T, A.side, t)).filter((r) => r.i < A.built).sort((a, b) => a.len - b.len)[0]; if (q) out.push({ t, R: refOf(n, q.i), cost: q.len + Math.abs(t - mid) * 0.12 + q.i }); }
+  return out.sort((a, b) => a.cost - b.cost);
+}
+// 開孔的高度已經定了：接裡面那一座的哪一間。接不到就回傳 null
+export function outerDoor(leaf, na, nb) {
+  const A = leaf.nests[na]; const B = leaf.nests[nb]; const T = A.side && B.side && touching(A.side, B.side); if (!T || !Number.isFinite(B.gate)) return null;
+  const q = reachPort(A, portIn(T, A.side, B.gate)).filter((r) => r.i < A.built).sort((a, b) => a.len + a.i - b.len - b.i)[0]; if (!q || !reachPort(B, portIn(T, B.side, B.gate)).some((r) => r.i === 0)) return null;
+  return { a: refOf(na, q.i), b: refOf(nb, 0), t: B.gate };
+}
 // 短管與兩段通道的位置。P 是兩邊轉彎的地方，m 是通道接到房間邊緣的地方，to 是走進房間多深才算離開
 export function doorLine(leaf, d) {
   const A = nestOf(leaf, d.a); const B = nestOf(leaf, d.b); const T = touching(A.side, B.side); const end = (nest, R) => {
@@ -188,7 +209,9 @@ export function doorLine(leaf, d) {
   return { axis: T.axis, wall: [T.a, T.b], first: T.p[0] === A.side ? 'a' : 'b', t: d.t, a: end(A, d.a), b: end(B, d.b) };
 }
 // 已經打通的（兩邊的房間都縫好了）
-export const openDoors = (leaf) => (leaf.doors || []).filter((d) => isBuilt(leaf, d.a) && isBuilt(leaf, d.b));
+export const openDoors = (leaf) => (leaf.doors || []).filter((d) => [d.a, d.b].every((R) => isBuilt(leaf, R) || entry(leaf, R)));
+// 外側的巢從第一間進出：買來就接好，不必等縫好
+const entry = (leaf, R) => { const q = nestOf(leaf, R); return !!q && isOuter(q.side) && R % SLOT === 0 && (q.site || q.built > 0); };
 
 // ---------- 縫到哪裡、誰住哪裡 ----------
 const capOf = (nest, built = nest.built) => Math.round(nest.rooms.slice(0, built).reduce((n, q) => n + roomCap(q), 0) * (nest.kind === 'dark' ? LEAF.darkRoom : 1));

@@ -3,6 +3,7 @@
 import { WORLD, LIFE } from './config.js';
 import { createNewSave } from './schema.js';
 import { newEconomy, rand, buyLeaf, sewInfo, dishCap } from './life.js';
+import { moveYard, newYard, useYard } from './yard.js';
 import { addWaste, ensurePlace, putIn } from './refuse.js';
 import { bestRoom, builtRefs, roomAt, roomCap, roomFor } from './leafnest.js';
 
@@ -18,11 +19,14 @@ export const SANDBOX_KINDS = {
   b1: { workers: 170, coins: 2000, name: '巢：蟻后巢第一間快好', nests: [['s', 'open', 8], ['e', 'dark', 0]] },
   b4: { workers: 300, coins: 2000, name: '巢：四個方向', nests: [['s', 'open', 10], ['e', 'dark', 5], ['w', 'open', 6], ['n', 'open', 3]] },
   c1: { workers: 90, coins: 900, name: '垃圾堆和屍體', nests: [['s', 'open', 7], ['e', 'dark', 4]], waste: true },
+  y0: { workers: 150, coins: 2500, name: '餵食區：自己挑', nests: [['s', 'open', 8], ['e', 'dark', 5]] },
+  y1: { workers: 170, coins: 1500, name: '大餵食區', nests: [['s', 'open', 8], ['e', 'dark', 5]], yard: ['grass', ['hill', 'pond', 'stones', 'log', 'plants']] },
+  o1: { workers: 170, coins: 1500, name: '外側的巢', nests: [['e', 'open', 8], ['s', 'dark', 5], ['E', 'open', 0]], yard: ['sand', ['hill', 'pond', 'stones']] },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
 };
 
 export function makeSandboxSave(kind, now = Date.now()) {
-  const K = SANDBOX_KINDS[kind];
+  const K = SANDBOX_KINDS[kind]; useYard(null);
   const T = WORLD.tube;
   const s = createNewSave(K.name, now);
   const [queen, ...rest] = s.colony.ants;
@@ -55,12 +59,13 @@ export function makeSandboxSave(kind, now = Date.now()) {
   if (K.nest === 'acrylic') for (const b of s.colony.brood) if (b.stage !== 'egg') b.at = b.stage === 'larva' ? 'east' : K.annex ? 'annex' : 'south';
   const stock = Math.max(20, Math.round(K.workers * 0.8));
   s.colony.store = { sugar: stock, water: stock, protein: 0 };
-  if (K.workers > 30) s.food.sugarWater = s.food.water = dishCap(s);
+  if (K.workers > 30) s.food.sugarWater = s.food.water = dishCap(s, 'sugar');
   s.economy = newEconomy(K.coins);
   s.life.firstEggLaid = true;
   for (const m of ['firstEgg', 'firstLarva', 'firstPupa', 'firstWorker', 'firstDelivery']) s.life.milestones[m] = now;
   if (K.leaf !== undefined) sewnNest(s, K.leaf, now);
   if (K.nests) manyNests(s, kind, K, now);
+  if (K.yard) { moveYard(s, newYard(K.yard[0], K.yard[1], 'test' + kind, now, 0)); s.food.water = dishCap(s, 'water'); }
   if (K.waste) messy(s, now);
   s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' });
   return s;
@@ -119,7 +124,7 @@ function messy(s, now) {
 }
 
 function manyNests(s, kind, K, now) {
-  s.colonyId = 'col-00000000-0000-4000-8000-0000000000' + kind; s.economy = newEconomy(9000); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; for (const q of s.colony.equipment) q.stored = now;
+  s.colonyId = 'col-00000000-0000-4000-8000-0000000000' + (/^[0-9a-f]+$/.test(kind) ? kind : kind.charCodeAt(0).toString(16) + kind.slice(1)); s.economy = newEconomy(9000); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; for (const q of s.colony.equipment) q.stored = now;
   let last = -1;
   K.nests.forEach(([side, how, built], n) => {
     if (!n) { s.colony.nest = { type: 'test-tube', id: 'test-tube-1' }; buyLeaf(s, now, { side }); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; } else if (!buyLeaf(s, now, { kind: how, side })) throw new Error(`測試存檔買不到第 ${n + 1} 座`);
