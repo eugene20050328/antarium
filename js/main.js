@@ -151,6 +151,7 @@ function syncTasks() {
   if (!save.life.vacation) {
     for (const tr of save.life.trips) {
       const ph = Life.tripPhase(save, tr, now);
+      if (save.hunt && save.hunt.roles[tr.antId]) { if (tr.taken > 0) state.carry.set(tr.antId, tr.kind); active.add(tr.antId); continue; }      // 喝飽了又遇到獵物：先由 hunt.js 指揮，打完再回家
       const f = save.feeders[tr.kind];
       if (ph === 'back') { const home = dropSpot(tripHome(save, state.geom), tr.antId); sim.setTask(tr.antId, ...home, `${tr.kind}:back:${home[0]}`); }
       else sim.setDishTask(tr.antId, f, `${tr.kind}:out:${f.x},${f.y}`, state.geom.approach);

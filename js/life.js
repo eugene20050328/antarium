@@ -163,6 +163,7 @@ function step(save, k) {
         tr.taken = take;
         S.taken[tr.kind] = round3(S.taken[tr.kind] + take);
       }
+      if (k >= tr.endTick && tr.taken > 0 && !offline && save.hunt && save.hunt.roles[tr.antId] && (tr.late || 0) < LIFE.lateMax) { tr.late = (tr.late || 0) + 1; tr.endTick = k + 2; }
       if (k >= tr.endTick) {
         if (tr.taken > 0) {
           store[tr.kind] = round3(store[tr.kind] + tr.taken);

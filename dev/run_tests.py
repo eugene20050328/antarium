@@ -1216,7 +1216,12 @@ def day15(browser, origin, base, last):
         pg.clock.run_for(3000); pg.screenshot(path=str(OUT / 'yard_hill.png')); hit = pg.evaluate("""(async () => { const A = window.__antarium; const Y = await import('./js/yard.js'); const ants = A.state.save.colony.ants.filter(a => Y.heightAt(a.x, a.y) > 6); let ok = 0, bad = 0; for (const a of ants) { const p = A.state.sim.pose(a.id); const mx = (a.x + p.gx) / 2, my = (a.y + p.gy) / 2; const [x, y] = A.camera.worldToScreen(mx, my - Y.liftAt(mx, my)); const near = ants.some(o => o !== a && Math.hypot(o.x - a.x, o.y - a.y) < 8); if (near) continue; const old = A.state.selectedId; ok += 1; } return { high: ants.length, lone: ok, at: ants.map(a => { const p = A.state.sim.pose(a.id); const mx = (a.x + p.gx) / 2, my = (a.y + p.gy) / 2; return [...A.camera.worldToScreen(mx, my - Y.liftAt(mx, my)), a.id, Math.min(...ants.filter(o => o !== a).map(o => Math.hypot(o.x - a.x, o.y - a.y)))]; }) }; })()""")
         pick = sorted([w for w in hit['at'] if 210 < w[0] < 700 and 60 < w[1] < 330], key=lambda w: -w[3])[0]; pg.mouse.click(pick[0], pick[1]); pg.clock.run_for(100); sel = pg.evaluate("window.__antarium.state.selectedId")
         go(pg, 'feed'); water = pg.query_selector('#btnMove-water'); pg.click('#btnMove-sugar'); pg.clock.run_for(200); pg.evaluate("window.__antarium.camera.show({ x0: 300, x1: 478, h: 142, y: 58 })"); sx, sy = pg.evaluate("window.__antarium.camera.worldToScreen(306 + window.__antarium.state.save.yard.at.hill.c[0], -8 + window.__antarium.state.save.yard.at.hill.c[1] - 8)"); was = pg.evaluate("window.__antarium.state.save.feeders.sugar.x"); pg.mouse.click(sx, sy); pg.clock.run_for(300); no = pg.text_content('#toast'); x0 = pg.evaluate("window.__antarium.state.save.feeders.sugar.x")
-        flat = pg.evaluate(FLAT % (12, 40)); sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({flat[0]}, {flat[1]})"); pg.mouse.click(sx, sy); pg.clock.run_for(300); time.sleep(.3); moved = pg.evaluate("window.__antarium.state.save.feeders.sugar"); q = pg.evaluate(LEAF12); ctx.close()
+        for r, v0 in [(r, v0) for r in (12, 10, 9) for v0 in (20, 41, 62, 83)]:      # 第一塊空地可能剛好有螞蟻站著，換下一塊
+            flat = pg.evaluate((FLAT % (r, 40)).replace('let v = 20', f'let v = {v0}'))
+            if not flat: continue
+            sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({flat[0]}, {flat[1]})"); pg.mouse.click(sx, sy); pg.clock.run_for(300); time.sleep(.3); moved = pg.evaluate("window.__antarium.state.save.feeders.sugar")
+            if moved['x'] != x0: break
+        moved = pg.evaluate("window.__antarium.state.save.feeders.sugar"); q = pg.evaluate(LEAF12); ctx.close()
         record('P101', '小山：螞蟻爬得上去、點得到牠；糖水碗不能放在山坡上，可以放在平地；小水池不能移動', hit['high'] >= 6 and sel == pick[2] and '不平' in no and x0 == was and moved['k'] == 'bowl' and abs(moved['x'] - flat[0]) < 1.5 and water is None and clean(q), '點選的是同一隻', f"山上 {hit['high']} 隻；點到的{'是同一隻' if sel == pick[2] else '不是同一隻'}；提示含「不平」{'不平' in no}；碗移到 {moved['x']}, {moved['y']}；穿牆 {q['pen']}", '測試模式「大餵食區」')
     except Exception as e:
         record('P101', '小山', False, '爬得上去', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
@@ -1230,8 +1235,10 @@ def day15(browser, origin, base, last):
     # P103 在大餵食區打獵；垃圾堆搬到新的角落
     try:
         ctx, pg = fakepage('y1', 'yard-hunt'); go(pg, 'feed'); pg.click('#btnPrey'); pg.click('[data-prey=mealworm]'); pg.clock.run_for(300); pg.evaluate("window.__antarium.camera.show({ x0: 300, x1: 478, h: 142, y: 58 })"); sx, sy = pg.evaluate("window.__antarium.camera.worldToScreen(306 + window.__antarium.state.save.yard.at.hill.c[0], -8 + window.__antarium.state.save.yard.at.hill.c[1] - 8)"); pg.mouse.click(sx, sy); pg.clock.run_for(300); none = not pg.evaluate("!!window.__antarium.state.save.hunt"); put = False
-        for r in (13, 11, 9):
-            u, v = pg.evaluate(FLAT % (r, 0))[:2]; sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({u}, {v})"); pg.mouse.click(sx, sy); pg.clock.run_for(600)
+        for r, v0 in [(r, v0) for r in (13, 11, 9, 7) for v0 in (20, 41, 62, 83)]:
+            spot = pg.evaluate((FLAT % (r, 0)).replace('let v = 20', f'let v = {v0}'))
+            if not spot: continue
+            u, v = spot[:2]; sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({u}, {v})"); pg.mouse.click(sx, sy); pg.clock.run_for(600)
             if pg.evaluate("!!window.__antarium.state.save.hunt"): put = True; break
         pg.clock.run_for(20000); pg.screenshot(path=str(OUT / 'yard_hunt.png')); done = fast(pg, 420, "!window.__antarium.state.save.hunt"); won = pg.evaluate("window.__antarium.state.save.life.stats.hunts"); fast(pg, 200, "window.__antarium.state.save.refuse.items.length > 0 && window.__antarium.state.save.refuse.items.every(w => w.n !== null)"); h = pg.evaluate(YARD); q = pg.evaluate(LEAF12); ctx.close()
         record('P103', '在大餵食區打獵：麵包蟲不能放在山上，放在平地抓得到；吃剩的外殼搬到新的角落', none and put and done and won['won'] == 1 and won['meat'] == 12 and h['heap'] > 0 and clean(q), '搬回 12 份', f"狩獵 {won}；垃圾堆 {h['heap']} 件；穿牆 {q['pen']}、瞬移 {q['tele']}", '測試模式「大餵食區」→ 餵食 → 放麵包蟲')
@@ -1273,9 +1280,9 @@ def day15(browser, origin, base, last):
         pid = 'P107' + 'abcd'[('cricket', 'roach', 'hopper', 'spider').index(kind)]
         try:
             ctx, pg = fakepage('p1', 'prey-' + kind); go(pg, 'feed'); pg.click('#btnPrey'); pg.clock.run_for(400); cut = pg.evaluate("[...document.querySelectorAll('.prey-cards .btn, .prey-cards small, .prey-facts span')].filter(e => e.scrollWidth > e.clientWidth + 1).length"); pg.screenshot(path=str(OUT / 'prey_menu.png')); pg.click(f'[data-prey={kind}]'); pg.clock.run_for(200); pg.evaluate("window.__antarium.camera.show({ x0: 300, x1: 478, h: 142, y: 58 })"); put = False
-            for r in (13, 11, 9):
+            for r in (13, 11, 9, 11, 9, 7):      # 有螞蟻站著就放不下，過一會兒再試
                 for v0 in (20, 41, 62, 83):
-                    u, v = pg.evaluate((FLAT % (r, v0 % 40)).replace('let v = 20', f'let v = {v0}'))[:2]; sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({u}, {v})"); pg.mouse.click(sx, sy); pg.clock.run_for(500)
+                    u, v = (pg.evaluate((FLAT % (r, v0 % 40)).replace('let v = 20', f'let v = {v0}')) or [380, 40])[:2]; sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({u}, {v})"); pg.mouse.click(sx, sy); pg.clock.run_for(500)
                     if pg.evaluate("!!window.__antarium.state.save.hunt"): put = True; break
                 if put: break
             pg.clock.run_for(15000); pg.screenshot(path=str(OUT / f'prey_{kind}.png')); pg.evaluate("window.__antarium.saveNow('t')"); time.sleep(.4); mid = pg.evaluate("(() => { const h = window.__antarium.state.save.hunt; return h && [h.kind, h.id]; })()"); pg.goto(base + '?sandbox=p1'); wait_play(pg); pg.clock.run_for(500); same = pg.evaluate("(() => { const h = window.__antarium.state.save.hunt; return h && [h.kind, h.id]; })()") == mid
@@ -1291,6 +1298,25 @@ def day15(browser, origin, base, last):
         record('P108', '族群夠大才開放獵物：20 隻工蟻時只有麵包蟲和蟋蟀能買，其他寫著幾隻以上開放和現在幾隻', q['n'] == 20 and q['open'] == 'mealworm,cricket' and all(k in q['shut'] for k in ('30隻以上開放', '40隻以上開放', '60隻以上開放', '20/30')) and not any(fit.values()), '還沒開放的按不下去', f"工蟻 {q['n']}；開放 {q['open']}；未開放 {q['shut']}；文字超出 {sum(fit.values())}", '測試模式「20 隻」→ 餵食 → 放獵物')
     except Exception as e:
         record('P108', '族群夠大才開放獵物', False, '還沒開放的按不下去', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P109 在剛喝飽、正要回家的工蟻面前放獵物：牠會停下來，不照原本的路走回家
+    for kind, name in (('spider', '蜘蛛'), ('mealworm', '麵包蟲')):
+        pid = 'P109' + ('a' if kind == 'spider' else 'b')
+        try:
+            ctx, pg = fakepage('p1', 'fed-' + kind); GO = "(() => { const A = window.__antarium, s = A.state.save, O = { x0: 306, x1: 472, y0: -8, y1: 124 }; for (const t of s.life.trips) { if (!(t.taken > 0)) continue; const a = s.colony.ants.find(q => q.id === t.antId); const k = A.state.sim.taskOf(a.id); if (k && /:back/.test(k.key) && a.x > O.x0 + 26 && a.x < O.x1 - 26 && a.y > O.y0 + 22 && a.y < O.y1 - 22) return [a.id, a.x, a.y, a.a]; } return null; })()"; got = None
+            for _ in range(500):
+                pg.clock.run_for(400); q = pg.evaluate(GO)
+                if not q: continue
+                pt = pg.evaluate("(async ([id, x, y, a]) => { const H = await import('./js/hunt.js'); const s = window.__antarium.state.save; for (const d of [13, 15, 17]) for (const t of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) { const u = x + Math.cos(a + t) * d, v = y + Math.sin(a + t) * d; const b = H.layPrey(s.feeders, u, v, () => true, '%s'); if (b && b.seg.every(p => Math.hypot(p[0] - x, p[1] - y) > 5)) return [u, v]; } return null; })(%s)" % (kind, json.dumps(q)))
+                if pt: got = (q, pt); break
+            (ant, *_), (u, v) = got; pg.evaluate(f"(() => {{ const A = window.__antarium; A.camera.setState({{ cx: {u}, cy: {v}, z: 7 }}); A.state.selectedId = {json.dumps(ant)}; }})()"); go(pg, 'feed'); pg.click('#btnPrey'); pg.click(f'[data-prey={kind}]'); sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({u}, {v})"); pg.mouse.click(sx, sy); put = False; seen = []; card = []
+            for k in range(12):
+                pg.clock.run_for(250); r = pg.evaluate(f"(() => {{ const s = window.__antarium.state.save; const h = s.hunt; return h && [(h.roles[{json.dumps(ant)}] || {{}}).r || '', h.lunge || 0, window.__antarium.state.carry.has({json.dumps(ant)})]; }})()"); put = put or bool(r); seen.append(r)
+                if k == 3: pg.screenshot(path=str(OUT / f'fed_{kind}.png'))
+            pg.clock.run_for(25000); n = pg.evaluate("(() => { const h = window.__antarium.state.save.hunt; return h ? Object.values(h.roles).filter(q => q.r !== 'patrol').length : 99; })()"); q = pg.evaluate(LEAF12); ctx.close()
+            roles = [r[0] for r in seen if r and r[0]]; ok = put and roles and (kind != 'spider' or any(r and r[1] > 0 for r in seen)) and n >= 8 and clean(q)
+            record(pid, f'剛喝飽的工蟻面前放{name}：牠會停下來反應' + ('，蜘蛛也會撲' if kind == 'spider' else '') + '，同伴跟著過來', bool(ok), '3 秒內有反應；25 秒內至少 8 隻參與；穿牆 0', f"牠的反應 {' → '.join(dict.fromkeys(roles))}；" + (f"撲了 {sum(1 for r in seen if r and r[1] > 0) > 0}；" if kind == 'spider' else '') + f"參與 {n} 隻；穿牆 {q['pen']}、瞬移 {q['tele']}", '測試模式「手札和獵物」→ 等一隻喝完糖水 → 餵食 → 放獵物 → 點在牠前面')
+        except Exception as e:
+            record(pid, f'剛喝飽的工蟻面前放{name}', False, '有反應', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P104 從上一版更新後買大餵食區
     if not last or not pathlib.Path(last, 'index.html').exists():
         record('P104', '從上一版更新後買大餵食區', '未測', '同一窩', '未提供 上一版（設定 ANTARIUM_LAST_BUILD）', '—'); return

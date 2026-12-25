@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.13.19';
+export const APP_VERSION = '0.13.24';
 export const FORMAT_VERSION = 10;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -152,7 +152,7 @@ export const YARD = {
     plants: { name: '小植物', note: '長在平地上', price: 30 },
   },
   // 每一樣放在哪裡由系統隨機安排（yard.js 的 planYard），這裡只定大小的範圍（mm）
-  size: { hill: [36, 46], tall: [16.5, 20.5], log: [20, 31], thick: [4, 5.2], stones: [6, 9], plants: [5, 8] },
+  size: { hill: [36, 46], tall: [16.5, 20.5], log: [74, 96], thick: [9.4, 11.6], big: [8.8, 11.4], stones: [10, 14], plants: [5, 8] },
 };
 
 // ---------- 成長速度（所有螞蟻共用這一張表） ----------
@@ -184,6 +184,7 @@ export const LIFE = {
   startPerTick: 2,             // 每 10 秒最多幾隻出門：陸續出發，不會擠成一團
   tripSpeed: 6.75,             // 結算用的往返速度（mm/秒），比畫面上的步行稍慢
   drinkTicks: 1,               // 在食物旁停留的步數
+  lateMax: 30,                 // 喝飽後遇到獵物的工蟻，最多晚幾次（每次 2 步）才算回到巢裡
   // 長時間沒打開：超過 2 小時後消耗與死亡風險降低
   offlineAfter: 7200, offlineEat: 0.35, offlineRisk: 0.2,
   // 缺乏照護
@@ -223,12 +224,14 @@ export const HUNT = {
     kill: 0.03,                     // 被甩開時死亡的機率（族群大於 safeWorkers 才會發生）
     meat: [1, 1, 2, 2, 2, 1, 1, 1, 1],  // 每一節可以分成幾份（共 12 份）
     note: '慢慢爬，會扭動', need: 0, call: 30,
+    roam: { v: 3.6, dash: 5.5, sec: 5, rest: [0.6, 2], far: [22, 55] },      // 沒被發現時：v 平常走多快、剛放進去的 sec 秒走 dash 這麼快、走到之後停幾秒、一次走多遠（mm）
   },
   // 0.13.16 的四種。rigid：身體不會彎，整隻一起轉；rs 是每一段的半徑，head 是第一段離身體中心多遠（畫圖用）
   // need：族群達到幾隻工蟻才開放（麵包蟲不限，新的一窩才有蛋白質）；call：最多叫幾隻一起來，難的多叫一些；hind 是後腿所在的那幾段
   cricket: {
     name: '蟋蟀', price: 35, note: '後腿一蹬就跳開', need: 20, call: 35, rigid: true,
     segs: 5, gap: 2.75, r: 2.5, rs: [1.9, 2.3, 2.5, 2.4, 1.8], head: 5.5, hind: [2, 3, 4],
+    roam: { v: 7, dash: 13, sec: 4, rest: [0.8, 2.6], far: [24, 60] },
     crawl: 4, flee: 8, turn: 2.6, hp: 165, heal: 0.6, bite: 0.5, holdPerGrip: 0.11, throwBase: 0.8, throwShare: 0.5, kill: 0.035,
     // 跳：後腿被 hold 隻以上咬住就跳不動；reach 最短～最遠（mm），rest 兩次之間隔幾秒，tire 每跳一次少多少耐力
     jump: { hold: 3, reach: [22, 40], rest: [2.6, 5.5], tire: 0.09 },
@@ -237,6 +240,7 @@ export const HUNT = {
   roach: {
     name: '蟑螂', price: 45, note: '跑得快，會躲起來', need: 30, call: 40, rigid: true,
     segs: 5, gap: 2.4, r: 3, rs: [2.2, 2.8, 3, 2.7, 1.8], head: 4,
+    roam: { v: 11, dash: 22, sec: 4, rest: [0.4, 1.8], far: [26, 80], wall: true },      // wall：喜歡貼著牆邊走
     crawl: 6, flee: 17, turn: 4.2, hp: 200, heal: 0.7, bite: 0.5, holdPerGrip: 0.1, throwBase: 0.8, throwShare: 0.5, kill: 0.03,
     alert: 15, hide: { stay: [7, 13], again: 14, leave: 5 },       // 躲在石頭下幾秒、隔多久才再找地方躲、被幾隻咬住就衝出來
     meat: [4, 6, 6, 5, 3],
@@ -251,9 +255,10 @@ export const HUNT = {
   spider: {
     name: '蜘蛛', price: 80, note: '會撲過來反擊', need: 60, call: 50, rigid: true,
     segs: 5, gap: 2.6, r: 2.7, rs: [2.1, 2.3, 2.6, 2.9, 1.9], head: 3,
+    roam: { v: 9, dash: 17, sec: 3.5, rest: [1, 3.2], far: [24, 60] },
     crawl: 5, flee: 9, turn: 3.4, hp: 250, heal: 0.8, bite: 0.5, holdPerGrip: 0.09, throwBase: 0.85, throwShare: 0.45, kill: 0.03,
-    // 反擊：前方 reach 以內、左右 arc 弧度以內的工蟻；every 隔幾秒，咬住的越多隔越久；brave：來不到這麼多隻時，被反擊就先退開
-    strike: { every: [1.8, 3.4], reach: 11, arc: 1.25, lunge: 4.5, kill: 0.3, brave: 14 },
+    // 反擊：前方 reach 以內、左右 arc 弧度以內的工蟻；every 隔幾秒，咬住的越多隔越久；還沒被碰過時，watch 以內的先盯著、first 以內的就撲；brave：來不到這麼多隻時，被反擊就先退開
+    strike: { every: [2.3, 4.2], reach: 11, first: 9, watch: 22, arc: 1.25, lunge: 4.5, kill: 0.2, brave: 14 },
     meat: [5, 6, 7, 8, 4],
   },
   detect: 11,          // 頭部離獵物多近才會發現（mm）

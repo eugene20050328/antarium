@@ -1,7 +1,8 @@
 // 大餵食區的畫面：地面、小山、水池、石頭、枯木、植物，以及在山坡上的螞蟻。全部用程式畫，沒有圖檔。
 // 地形來自 yard.js，和走路用的是同一份。先畫成一張圖存著，拖曳時直接貼上；停下來而且拉得很近時，再把看得到的草重畫清楚。
 import { WORLD, YARD } from './config.js';
-import { S as GS, grid, has, heightAt, logAt, smooth, terrain, terrainOf, theYard } from './yard.js';
+import { S as GS, grid, has, heightAt, smooth, terrain, terrainOf, theYard, woodAt, woodOf } from './yard.js';
+import { drawRock, drawWood } from './relief.js';
 import { ANT_SHAPE } from './geometry.js';
 import { seededRandom } from './util.js';
 
@@ -100,7 +101,7 @@ function compose(yard, F, q) {
 
   // 地上的小東西：[種類, u, 畫面上的 y, 大小(mm), 第幾張, 亮度或角度]
   const bits = []; const seen = (u, v, tol = 1.2) => { if (flat) return true; const y = round((v - hAt(u, v) * LIFT) * B); return y >= 0 && y < bh && abs(back[y * bw + min(bw - 1, round(u * B))] - v) < tol; };
-  const bowl = [yard.at.bowl, 9]; const big = [...(has(yard, 'stones') ? yard.at.stones.map(([x, y, r]) => [x, y, r * 0.95]) : []), ...(has(yard, 'plants') ? yard.at.plants.map(([x, y, r]) => [x, y, r * 2.2]) : [])]; const onLog = (u, v, r) => { if (!has(yard, 'log')) return false; const [d] = logAt(yard, u, v); return d < yard.at.log.r + 0.9 + r; };
+  const bowl = [yard.at.bowl, 9]; const big = [...(has(yard, 'stones') ? yard.at.stones.map(([x, y, r]) => [x, y, r * 0.95]) : []), ...(has(yard, 'plants') ? yard.at.plants.map(([x, y, r]) => [x, y, r * 2.2]) : [])]; const limbs = has(yard, 'log') ? woodOf(yard) : null; const onLog = (u, v, r) => !!limbs && woodAt(limbs, u, v)[0] < 0.7 + r;
   const free = (u, v, r) => !onLog(u, v, r) && big.every(([x, y, q]) => hypot(x - u, y - v) > q + r) && wet(u, v) * PR > PR + 1.2 + r && hypot(u - bowl[0][0], v - bowl[0][1]) > bowl[1] - 2 + r && (pond || hypot(u - px, v - py) > 7 + r);
   const some = (N, make) => { for (let i = 0; i < N; i++) { const u = rnd() * W; const v = rnd() * H; make(u, v); } };
   if (yard.floor === 'litter') some(1900, (u, v) => { const s = 3 + rnd() * 4.2; const up = hill && grid(F.rad, F, u, v) < 1; if (!free(u, v, s * 0.75) || !seen(u, v) || (up && rnd() < (green(u, v) > 0.4 ? 0.8 : 0.35))) return; bits.push(['leaf', u, v - hAt(u, v) * LIFT, up ? s * 0.7 : s, floor(rnd() * 12), rnd() * TAU, v, levelOf(light(u, v))]); });
@@ -113,21 +114,19 @@ function compose(yard, F, q) {
   if (pond) for (let i = 0; i < 46; i++) { const t = rnd() * TAU; const r = PR * (1.3 + rnd() * 0.22); const u = px + cos(t) * r; const v = py + sin(t) * r; if (yard.floor !== 'gravel') bits.push(['tuft', u, v, 1.7 + rnd() * 1, floor(rnd() * T.n), 2, v]); }
   if (has(yard, 'stones')) yard.at.stones.forEach(([u, v, r], i) => bits.push(['stone', u, v, r, i, 0, v + r * 0.3]));
   if (has(yard, 'plants')) yard.at.plants.forEach(([u, v, r], i) => bits.push(['plant', u, v, r, i, 0, v]));
-  if (has(yard, 'log')) { const L = yard.at.log; bits.push(['log', (L.a[0] + L.b[0]) / 2, 0, 20, 0, 0, max(L.a[1], L.b[1])]); }
+  if (limbs) { const q = limbs.flat(); const lo = min(...q.map((p) => p[0])); const hi = max(...q.map((p) => p[0])); bits.push(['log', (lo + hi) / 2, 0, (hi - lo) / 2 + 8, 0, 0, max(...q.map((p) => p[1]))]); }
   bits.sort((a, b) => a[6] - b[6]);
   return { base, bits };
 }
 
 // ---------- 一件一件畫（座標從餵食區左上角算起，單位 mm） ----------
+const BIG = 5.6;      // 半徑超過這麼多的算大石頭：旁邊散著碎石，腳邊長一圈草
 function stone(g, u, v, r, i, grassy, tone) {
-  const rnd = seededRandom('stone' + i); if (!stone.flat) { g.fillStyle = 'rgba(30,20,6,0.36)'; g.beginPath(); g.ellipse(u + r * 0.26, v + r * 0.26, r * 1.12, r * 0.9, 0, 0, TAU); g.fill(); }
-  const c = [[158, 150, 136], [140, 134, 124], [170, 154, 130]][i % 3]; const pts = Array.from({ length: 9 }, (_, k) => { const t = k / 9 * TAU; const q = r * (0.93 + rnd() * 0.16); return [u + cos(t) * q, v - r * 0.12 + sin(t) * q * 0.9]; });
-  g.beginPath(); pts.forEach((p, k) => { const o = pts[(k + 1) % 9]; if (!k) g.moveTo((pts[8][0] + p[0]) / 2, (pts[8][1] + p[1]) / 2); g.quadraticCurveTo(p[0], p[1], (p[0] + o[0]) / 2, (p[1] + o[1]) / 2); }); g.closePath();
-  const z = g.createRadialGradient(u - r * 0.4, v - r * 0.55, r * 0.1, u, v, r * 1.25); z.addColorStop(0, rgb(c, 1.42)); z.addColorStop(0.45, rgb(c, 1.02)); z.addColorStop(1, rgb(c, 0.5)); g.fillStyle = z; g.fill();
-  g.save(); g.clip(); for (let k = 0; k < 14; k++) { g.fillStyle = rnd() < 0.5 ? 'rgba(255,250,235,0.16)' : 'rgba(40,34,24,0.16)'; g.beginPath(); g.ellipse(u + (rnd() - 0.5) * 2 * r, v + (rnd() - 0.5) * 2 * r, r * (0.05 + rnd() * 0.14), r * (0.04 + rnd() * 0.08), rnd() * 3, 0, TAU); g.fill(); }
-  if (r > 3) { g.fillStyle = 'rgba(96,122,48,0.5)'; for (let k = 0; k < 9; k++) { g.beginPath(); g.ellipse(u + (rnd() * 1.4 - 0.9) * r, v + (0.1 + rnd() * 0.8) * r, r * 0.22, r * 0.14, 0, 0, TAU); g.fill(); } } g.restore();
-  if (grassy) { const T = tufts(tone); for (let k = 0; k < 5; k++) { const t = 0.5 + rnd() * 2.2; const s = 1.5 + rnd() * 0.8; g.drawImage(T.c, floor(rnd() * 8) * T.q, 2 * T.q, T.q, T.q, u + cos(t) * r * 1.02 - s, v + sin(t) * r * 0.86 - s * 1.72, 2 * s, 2 * s); } }
+  const big = r > BIG; if (big && !stone.flat) { const P = pebbles(); const rnd = seededRandom('chip' + i); for (let k = 0; k < 9; k++) { const t = rnd() * TAU; const d = r * (1.04 + rnd() * 0.3); const s = 0.7 + rnd() * rnd() * 2.4; g.drawImage(P.c, floor(rnd() * 12) * P.q, 2 * P.q, P.q, P.q, u + cos(t) * d - s * 0.7, v + sin(t) * d - s * 0.7, s * 1.4, s * 1.4); } }
+  drawRock(g, u, v, r, i, grassy || tone === 'autumn', !stone.flat); if (grassy && !stone.flat) skirt(g, u, v, r, i, tone, big ? 15 : 5);
 }
+// 石頭腳邊的草
+function skirt(g, u, v, r, i, tone, n) { const rnd = seededRandom('skirt' + i); const T = tufts(tone); for (let k = 0; k < n; k++) { const t = 0.2 + rnd() * 2.7; const s = 1.5 + rnd() * 1.1; g.drawImage(T.c, floor(rnd() * 8) * T.q, 2 * T.q, T.q, T.q, u + cos(t) * r * 1.03 - s, v + sin(t) * r * 0.98 - s * 1.72 + 0.6, 2 * s, 2 * s); } }
 // 蟑螂躲在底下時，把那一顆石頭蓋回去：露出一點厚度，看得出是斜靠著的
 export function stoneOver(ctx, i) {
   const yard = theYard(); const q = yard && yard.at.stones[i]; if (!q) return; const [u, v, r] = q; ctx.save(); ctx.translate(O.x0, O.y0); ctx.fillStyle = '#4b4334'; ctx.beginPath(); ctx.ellipse(u + r * 0.05, v + r * 0.12, r * 0.98, r * 0.88, 0, 0, TAU); ctx.fill(); ctx.translate(-r * 0.06, -r * 0.16); stone.flat = true; stone(ctx, u, v, r * 0.98, i, false, TONE[yard.floor]); stone.flat = false; ctx.restore();
@@ -145,16 +144,6 @@ function plant(g, u, v, r, i) {
   for (const [ring, k] of [[1, 0.82], [0.64, 1.06]]) for (let j = 0; j < n; j++) { const t = (j + (ring < 1 ? 0.5 : 0)) / n * TAU + (rnd() - 0.5) * 0.3; leaf(t, L * ring * (0.86 + rnd() * 0.2), L * (kind === 1 ? 0.1 : 0.17) * ring, c, k); }
   if (kind === 1) for (let j = 0; j < 3; j++) { const t = rnd() * TAU; const x = u + cos(t) * L * 0.22; const y = v + sin(t) * L * 0.2; g.fillStyle = '#fbf3da'; for (let q = 0; q < 6; q++) { g.beginPath(); g.ellipse(x + cos(q * 1.047) * 0.62, y + sin(q * 1.047) * 0.55, 0.44, 0.32, q * 1.047, 0, TAU); g.fill(); } g.fillStyle = '#e9b13a'; g.beginPath(); g.arc(x, y, 0.36, 0, TAU); g.fill(); }
 }
-function log(g, { a, b, r }) { const len = hypot(b[0] - a[0], b[1] - a[1]); const t = atan2(b[1] - a[1], b[0] - a[0]); const rnd = seededRandom('log'); g.save(); g.translate(a[0], a[1]);
-  g.save(); g.rotate(t); g.fillStyle = 'rgba(28,16,4,0.4)'; g.beginPath(); g.ellipse(len / 2 + 1, r * 0.62, len / 2 + 3, r * 0.86, 0, 0, TAU); g.fill();
-  const up = r * 1.1; const z = g.createLinearGradient(0, -up - 0.8, 0, r); z.addColorStop(0, '#6d5334'); z.addColorStop(0.22, '#b08d60'); z.addColorStop(0.5, '#8a6a44'); z.addColorStop(1, '#3f2c18'); g.fillStyle = z;
-  g.beginPath(); g.moveTo(0, -up); for (let i = 1; i <= 10; i++) g.lineTo(len * i / 10, -up + (rnd() - 0.5) * 0.7); g.quadraticCurveTo(len + 2.4, 0, len, r * 0.92); for (let i = 9; i >= 0; i--) g.lineTo(len * i / 10, r * 0.92 + (rnd() - 0.5) * 0.6); g.closePath(); g.fill(); g.save(); g.clip();
-  for (let i = 0; i < 34; i++) { const y = -up + rnd() * (up + r); const x = rnd() * len; const l = 3 + rnd() * 9; g.strokeStyle = rnd() < 0.55 ? 'rgba(36,22,8,0.42)' : 'rgba(228,196,146,0.3)'; g.lineWidth = 0.18 + rnd() * 0.3; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + l / 2, y + (rnd() - 0.5) * 1.4, x + l, y + (rnd() - 0.5) * 0.8); g.stroke(); }
-  for (let i = 0; i < 26; i++) { g.fillStyle = `rgba(${96 + rnd() * 40 | 0},${126 + rnd() * 30 | 0},52,0.55)`; g.beginPath(); g.ellipse(len * (0.3 + rnd() * 0.6), -up * (0.2 + rnd() * 0.75), 0.6 + rnd() * 1.3, 0.35 + rnd() * 0.5, 0, 0, TAU); g.fill(); } g.restore();
-  // 切口的年輪
-  g.fillStyle = '#d8b987'; g.beginPath(); g.ellipse(0, -0.35, 1.7, (up + r * 0.92) / 2, 0, 0, TAU); g.fill(); g.strokeStyle = 'rgba(110,74,36,0.6)'; g.lineWidth = 0.22; for (const k of [0.96, 0.72, 0.48, 0.24]) { g.beginPath(); g.ellipse(0, -0.35, 1.7 * k, (up + r * 0.92) / 2 * k, 0, 0, TAU); g.stroke(); }
-  g.restore(); g.restore();
-}
 function drawBits(g, C, yard, view = null) {
   const T = tufts(TONE[yard.floor]); const L = yard.floor === 'litter' ? litter() : null; const P = pebbles(); g.imageSmoothingQuality = 'low';
   for (const [kind, u, y, s, i, k, v, lv = 3] of C.bits) {
@@ -164,7 +153,7 @@ function drawBits(g, C, yard, view = null) {
     else if (kind === 'leaf') { g.save(); g.translate(u + 0.35, y + 0.5); g.rotate(k); g.fillStyle = 'rgba(30,16,4,0.3)'; g.beginPath(); g.ellipse(0, 0, s * 0.8, s * 0.32, 0, 0, TAU); g.fill(); g.rotate(-k); g.translate(-0.35, -0.5); g.rotate(k); g.drawImage(L.c, i * L.q, lv * L.q, L.q, L.q, -s, -s, 2 * s, 2 * s); g.restore(); }
     else if (kind === 'stone') stone(g, u, v - s * 0.3, s, i, yard.floor === 'grass' || yard.floor === 'sand', TONE[yard.floor]);
     else if (kind === 'plant') plant(g, u, v, s, i);
-    else if (kind === 'log') log(g, yard.at.log);
+    else if (kind === 'log') drawWood(g, woodOf(yard), yard.seed, yard.floor !== 'sand');
   }
 }
 
