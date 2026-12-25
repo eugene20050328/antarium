@@ -545,6 +545,7 @@ body.in-room .status-bar { top: calc(60px + var(--st)); }
 .sel-card .tale { font-size: 12px; font-weight: 700; color: var(--meat-d); } .sel-card { display: flex; align-items: center; gap: 10px; } .sel-card[hidden] { display: none; }
 .sel-name { flex: none; min-width: 46px; min-height: 44px; border: 0; border-radius: 12px; background: var(--soft); color: var(--ink); font: inherit; font-size: 12px; font-weight: 800; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; } .sel-name[hidden] { display: none; }
 /* 獵物選單 */
+.prey-cards .card.locked { opacity: 1; } .prey-cards .card.locked .art { opacity: 0.4; } .prey-cards .card.locked b { color: var(--muted); }
 .prey-cards .art { height: auto; aspect-ratio: 1; } .prey-cards .card small.prey-note { flex: none; min-height: 34px; margin-bottom: 5px; } .prey-facts { flex: 1; display: grid; gap: 2px; margin-bottom: 8px; font-size: 12.5px; font-weight: 700; } .prey-facts span { display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
 @media (max-width: 700px), (max-height: 380px) {
   .leaf-in { padding: 10px 12px; } .facts { font-size: 12.5px; gap: 5px 7px; grid-template-columns: 30px 1fr; } .leaf-in .book-title { font-size: 20px; } .book-tabs button { height: 54px; } .book-door { flex-basis: 84px; font-size: 13px; } .prey-facts { font-size: 11.5px; } .prey-cards .card { padding: 7px 6px 9px; } .book-tile .i { display: none; } .star-row { padding: 2px 5px 2px 0; gap: 4px; }

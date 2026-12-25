@@ -1283,6 +1283,14 @@ def day15(browser, origin, base, last):
             record(pid, f'抓{name}：從選單放進去、中途重開接著打、搬回 {meat} 份，記進手札', cut == 0 and put and same and done and w['won'] == 10 and w['meat'] == 108 + meat and bool(m) and clean(q), f'搬回 {meat} 份；穿牆 0', f"成功 {w['won'] - 9}、搬回 {w['meat'] - 108} 份、犧牲 {w['lost'] - 7}；手札「{m}」；穿牆 {q['pen']}、瞬移 {q['tele']}", f'測試模式「手札和獵物」→ 餵食 → 放獵物 → {name}')
         except Exception as e:
             record(pid, f'抓{name}', False, f'搬回 {meat} 份', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P108 族群夠大才開放獵物：20 隻的族群只有麵包蟲和蟋蟀，放不進還沒開放的
+    try:
+        ctx, pg = fakepage('w20', 'prey-lock'); go(pg, 'feed'); pg.click('#btnPrey'); pg.clock.run_for(300); fit = {}
+        for wd, ht in ((736, 414), (568, 320), (844, 390)): pg.set_viewport_size({'width': wd, 'height': ht}); pg.clock.run_for(300); fit[wd] = pg.evaluate("[...document.querySelectorAll('.prey-cards .btn, .prey-cards small, .prey-facts span')].filter(e => e.scrollWidth > e.clientWidth + 1).length"); pg.screenshot(path=str(OUT / f'prey_lock_{wd}.png'))
+        q = pg.evaluate("(() => { const A = window.__antarium; const b = [...document.querySelectorAll('[data-prey]')]; return { n: A.state.save.colony.ants.filter(a => a.caste === 'worker').length, open: b.filter(e => !e.disabled).map(e => e.dataset.prey).join(), shut: [...document.querySelectorAll('[data-lock]')].map(e => e.dataset.lock + e.textContent.replace(/\\s/g, '')).join('、') }; })()"); ctx.close()
+        record('P108', '族群夠大才開放獵物：20 隻工蟻時只有麵包蟲和蟋蟀能買，其他寫著幾隻以上開放和現在幾隻', q['n'] == 20 and q['open'] == 'mealworm,cricket' and all(k in q['shut'] for k in ('30隻以上開放', '40隻以上開放', '60隻以上開放', '20/30')) and not any(fit.values()), '還沒開放的按不下去', f"工蟻 {q['n']}；開放 {q['open']}；未開放 {q['shut']}；文字超出 {sum(fit.values())}", '測試模式「20 隻」→ 餵食 → 放獵物')
+    except Exception as e:
+        record('P108', '族群夠大才開放獵物', False, '還沒開放的按不下去', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P104 從上一版更新後買大餵食區
     if not last or not pathlib.Path(last, 'index.html').exists():
         record('P104', '從上一版更新後買大餵食區', '未測', '同一窩', '未提供 上一版（設定 ANTARIUM_LAST_BUILD）', '—'); return

@@ -257,7 +257,8 @@ function validateHunt(save, e) {
   if (!H || typeof H !== 'object' || typeof H.id !== 'string' || !PREY.includes(H.kind) || !['alive', 'dead', 'removed'].includes(H.state)
     || !['t', 'heading', 'hp', 'stamina', 'burst', 'clamp', 'clampReady', 'wary', 'firstGrip'].every((k) => isNum(H[k])) || H.t < 0 || H.hp < 0 || H.hp > P.hp
     || !['delivered', 'dropped', 'taken', 'lost', 'tries', 'maxGrip'].every((k) => isCount(H[k], 1e6)) || !H.roles || typeof H.roles !== 'object') { e.push('狩獵資料無效'); return; }
-  if (!Array.isArray(H.seg) || H.seg.length !== P.segs || !H.seg.every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && p[0] >= O.x0 && p[0] <= O.x1 && p[1] >= O.y0 && p[1] <= O.y1)) e.push('獵物位置無效');
+  const over = H.air ? 24 : 0;      // 0.13.16 跳在半空中存的檔，尾端可能在牆外；載入後會直接落地
+  if (!Array.isArray(H.seg) || H.seg.length !== P.segs || !H.seg.every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && p[0] >= O.x0 - over && p[0] <= O.x1 + over && p[1] >= O.y0 - over && p[1] <= O.y1 + over)) e.push('獵物位置無效');
   if (!Array.isArray(H.meat) || H.meat.length !== P.segs || !H.meat.every((v, i) => isCount(v, P.meat[i]))) e.push('獵物份數無效');
   if (!(H.air === undefined || (P.rigid && H.air && [H.air.from, H.air.to].every((q) => Array.isArray(q) && q.length === 3 && q.every(isNum)) && [H.air.t, H.air.T, H.air.z].every(isNum))) || !(H.under === undefined || isCount(H.under, 60))) e.push('獵物動作無效');
   if (save.move) e.push('搬家與狩獵不能同時進行');

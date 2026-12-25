@@ -60,7 +60,7 @@ export function layPrey(feeders, x, y, ok = () => true, kind = 'mealworm') {
 // 最多幾隻一起參與
 // 手上有工作的：縫巢（拿葉子、拉葉子、吐絲、帶幼蟲、搬卵）、分房照顧、探路、咬著東西去丟、照顧蟻后和卵
 const WORKING = /^(leaf:(get|pull|drag|hold|larva|sew|back|pick|put|escort)|tend:|annex:|waste:put|chore:(queen|brood))/;
-export const huntQuota = (n) => clamp(Math.floor(Math.min(n, HUNT.shareTo) * HUNT.share + Math.max(0, n - HUNT.shareTo) / HUNT.moreEvery), 2, HUNT.maxHunters);
+export const huntQuota = (n, most = HUNT.maxHunters) => clamp(Math.floor(Math.min(n, HUNT.shareTo) * HUNT.share + Math.max(0, n - HUNT.shareTo) / HUNT.moreEvery), 2, most);
 
 export class HuntDirector {
   constructor(save, sim, geom) {
@@ -301,7 +301,7 @@ export class HuntDirector {
   }
   fly(h) {
     const { P } = this; const H = this.save.hunt; const A = H.air; A.t += h; const u = Math.min(1, A.t / A.T); const t = A.from[2] + wrapAngle(A.to[2] - A.from[2]) * Math.min(1, u * 1.6);
-    H.seg = rigidSeg(P, A.from[0] + (A.to[0] - A.from[0]) * u, A.from[1] + (A.to[1] - A.from[1]) * u, t); H.heading = wrapAngle(t);
+    H.seg = rigidSeg(P, A.from[0] + (A.to[0] - A.from[0]) * u, A.from[1] + (A.to[1] - A.from[1]) * u, t); H.heading = wrapAngle(t); for (const p of H.seg) { p[0] = clamp(p[0], O.x0, O.x1); p[1] = clamp(p[1], O.y0, O.y1); }      // 邊跳邊轉身，尾端可能掃到牆外：存檔裡一律留在餵食區內
     if (u >= 1) { H.seg = rigidSeg(P, ...A.to); H.heading = A.to[2]; delete H.air; if (A.under !== undefined) { H.under = A.under; H.stay = P.hide.stay[0] + this.rnd() * (P.hide.stay[1] - P.hide.stay[0]); } this.contact = Math.min(this.contact, 1); }
   }
 
@@ -480,7 +480,7 @@ export class HuntDirector {
     const idle = workers.filter((a) => H.roles[a.id] || !WORKING.test(((sim.agents.get(a.id) || {}).task || {}).key || '')); if (idle.length >= HUNT.spare) workers = idle;
     const zone = (a) => zoneAt(geom, a.x, a.y);
     const avail = workers.length;
-    const quota = this.quota = huntQuota(avail);
+    const quota = this.quota = huntQuota(avail, this.P.call);
     this.budget = HUNT.plans;      // 這一次最多替幾隻重新找路；其餘的等下一次（0.2 秒後），才不會一起找路時頓一下
     const hunters = () => this.withRole('attack', 'grip', 'recoil', 'inspect', 'recruit', 'guard', 'cut', 'carry').length;
     this.full = hunters();

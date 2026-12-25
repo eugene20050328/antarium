@@ -497,10 +497,13 @@ export function buyWorkers(save, n, now, spots) {
 export const note = (save, type, text, now) => event(save, type, text, now, false);
 
 // 回傳不能放獵物的原因；可以放則回傳 null
+// 族群還不夠大，這一種還沒開放
+export const preyLocked = (save, kind) => counts(save).workers < preyOf(kind).need;
 export function preyBlock(save, kind = 'mealworm') {
   if (save.hunt) return '一次只能放一隻獵物';
   if (save.move || leafMoving(save)) return '搬家中不能放獵物';
   if (save.life.vacation) return '休假中不能放獵物';
+  if (preyLocked(save, kind)) return `族群 ${preyOf(kind).need} 隻以上才開放`;
   const short = preyOf(kind).price - save.economy.coins;
   return short > 0 ? `金幣不足，還差 ${short}` : null;
 }

@@ -116,8 +116,10 @@ export function makePages(state, act) {
     const s = state.save; const w = countAnts(s).workers;
     return { title: '放一隻獵物', kind: 'sheet', coins: s.economy.coins, back: 'feed', body: h('div', { class: 'cards prey-cards' }, ...PREY.map((kind) => {
       const P = preyOf(kind); const why = Life.preyBlock(s, kind); const note = kind === 'roach' && !(s.yard && ['stones', 'plants'].some((k) => s.yard.props.includes(k))) ? '跑得很快，不好追' : P.note;
-      return h('div', { class: 'card' }, h('div', { class: 'art' }, preyArt(kind)), h('b', {}, P.name), h('small', { class: 'prey-note' }, note), h('div', { class: 'prey-facts' }, h('span', { class: w < P.need ? 'warn-text' : '' }, icon('ant', 12), `建議 ${P.need} 隻`), h('span', {}, icon('worm', 13), `${preyMeat(kind)} 份`)), h('div', { class: 'card-btns' }, btn('main', { 'data-prey': kind, disabled: state.readOnly || !!why, title: why || null, onclick: () => act.startPlacing('prey', kind) }, ...price(P.price))));
-    })), help: ['工蟻不夠時圍不住獵物，會先退回巢裡。可以用鑷子把獵物拿走。', '蟋蟀和蚱蜢要咬住後腿才跳不動；有大石頭或小植物的時候，蟑螂會躲到底下；蜘蛛會反擊，工蟻可能受傷死掉。', '第一次抓到每一種，都會記在飼養手札裡。'] };
+      const lock = Life.preyLocked(s, kind);
+      if (lock) return h('div', { class: 'card locked', 'data-lock': kind }, h('div', { class: 'art' }, preyArt(kind)), h('b', {}, P.name), h('small', { class: 'prey-note' }, `${P.need} 隻以上開放`), h('div', { class: 'prey-facts' }), h('div', { class: 'card-btns' }, btn('main', { 'data-prey': kind, disabled: true, title: why }, icon('ant', 13), `${w} / ${P.need}`)));
+      return h('div', { class: 'card' }, h('div', { class: 'art' }, preyArt(kind)), h('b', {}, P.name), h('small', { class: 'prey-note' }, note), h('div', { class: 'prey-facts' }, h('span', {}, icon('worm', 13), `${preyMeat(kind)} 份`)), h('div', { class: 'card-btns' }, btn('main', { 'data-prey': kind, disabled: state.readOnly || !!why, title: why || null, onclick: () => act.startPlacing('prey', kind) }, ...price(P.price))));
+    })), help: ['族群越大，開放的獵物越多。難抓的獵物，工蟻會叫更多同伴一起來。', '工蟻不夠時圍不住獵物，會先退回巢裡。可以用鑷子把獵物拿走。', '蟋蟀和蚱蜢要咬住後腿才跳不動；有大石頭或小植物的時候，蟑螂會躲到底下；蜘蛛會反擊，工蟻可能受傷死掉。', '第一次抓到每一種，都會記在飼養手札裡。'] };
   }
 
   // ---------- 商店 ----------
