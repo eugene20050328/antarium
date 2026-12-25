@@ -3,8 +3,7 @@
 // 覓食、狩獵、搬家、縫巢隨時可以把牠們叫走：任務一被換掉，這裡就自動放手。
 // 只影響畫面，不存檔，也不影響成長、存糧和縫巢的速度。
 import { CHORES, WORLD } from './config.js';
-import { zoneAt, inCorridor, partsOf, siteInfo, pilePoint, SITES } from './geometry.js';
-import { LEAF_BOX } from './leafnest.js';
+import { gateOf, zoneAt, inCorridor, partsOf, siteInfo, pilePoint, SITES } from './geometry.js';
 
 const TAU = Math.PI * 2; const { cos, sin, abs, min, max, round, hypot, atan2 } = Math;
 const wrap = (a) => (((a + Math.PI) % TAU) + TAU) % TAU - Math.PI;
@@ -116,7 +115,7 @@ export class ChoreDirector {
   // 巢口：站在外面兩側往外看
   gates(scene) {
     const p = partsOf(scene); const out = []; if (p.tube) out.push([O.x0, T.cy, 0]); if (p.acrylic) out.push([O.x1, (N.link[1] + N.link[3]) / 2, Math.PI]);
-    if (p.leaf === 'e') out.push([O.x1, LEAF_BOX.e.gate[1], Math.PI]); else if (p.leaf === 's') out.push([LEAF_BOX.s.gate[0], O.y1, -Math.PI / 2]);
+    for (const side of p.leaf || '') { const g = gateOf(side); out.push([g.x, g.y, atan2(-g.dy, -g.dx)]); }
     return out;
   }
   guard(idle, scene) {

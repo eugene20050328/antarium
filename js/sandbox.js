@@ -3,7 +3,7 @@
 import { WORLD, LIFE } from './config.js';
 import { createNewSave } from './schema.js';
 import { newEconomy, rand, buyLeaf, sewInfo } from './life.js';
-import { roomCap } from './leafnest.js';
+import { bestRoom, builtRefs, roomAt, roomCap, roomFor } from './leafnest.js';
 
 export const SANDBOX_KINDS = {
   w19: { workers: 19, coins: 400, name: '測試：19 隻' },
@@ -13,6 +13,9 @@ export const SANDBOX_KINDS = {
   x60: { workers: 60, coins: 700, name: '擴建：60 隻', nest: 'acrylic', pupae: 14 },
   n1: { workers: 24, coins: 500, name: '葉巢：第一間快縫好', leaf: 0 },
   n3: { workers: 46, coins: 500, name: '葉巢：蟻后快換房間', leaf: 3 },
+  b0: { workers: 170, coins: 2000, name: '巢：買第二座', nests: [['s', 'open', 8]] },
+  b1: { workers: 170, coins: 2000, name: '巢：蟻后巢第一間快好', nests: [['s', 'open', 8], ['e', 'dark', 0]] },
+  b4: { workers: 300, coins: 2000, name: '巢：四個方向', nests: [['s', 'open', 10], ['e', 'dark', 5], ['w', 'open', 6], ['n', 'open', 3]] },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
 };
 
@@ -55,6 +58,7 @@ export function makeSandboxSave(kind, now = Date.now()) {
   s.life.firstEggLaid = true;
   for (const m of ['firstEgg', 'firstLarva', 'firstPupa', 'firstWorker', 'firstDelivery']) s.life.milestones[m] = now;
   if (K.leaf !== undefined) sewnNest(s, K.leaf, now);
+  if (K.nests) manyNests(s, kind, K, now);
   s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' });
   return s;
 }
@@ -76,18 +80,40 @@ function spread(workers, s, K, now) {
   });
 }
 
+// 正在縫的那一間只剩 70 秒
+function almost(s) {
+  const nest = s.leaf.nests[s.leaf.on]; const left = () => sewInfo(s).left; nest.work = 0; const full = left(); nest.work = 1; const per = full - left(); nest.work = Math.round((full - 70) / per * 1000) / 1000;
+}
+// 全群都已經住進葉巢：平均散在縫好的房間裡，蟻后在 queen 這一間，卵、幼蟲、蛹在各自的房間
+function moveIn(s, queen, now) {
+  const leaf = s.leaf; leaf.queen = queen; s.colony.nest = { type: 'leaf', id: leaf.nests[0].id }; for (const q of s.colony.equipment) if (q.type !== 'leaf' && q.type !== 'dark') q.stored = now;
+  for (const a of s.colony.ants) delete a.base;
+  const slots = []; builtRefs(leaf, 'open').forEach((R, i) => { const q = roomAt(leaf, R); const n = roomCap(q); for (let k = 0; k < n; k++) { const t = k * 2.39996; const r = 0.62 * Math.sqrt((k + 0.5) / n); slots.push([k, q.c[0] + Math.cos(t) * r * q.rx, q.c[1] + Math.sin(t) * r * q.ry + (i ? 0 : 0.5), i]); } });
+  slots.sort((a, b) => a[0] - b[0] || a[3] - b[3]);
+  // 蟻后巢裡先有幾隻在照顧
+  for (const R of builtRefs(leaf, 'dark')) { const q = roomAt(leaf, R); for (let j = 0; j < 6; j++) { const t = (R === queen ? 0.15 + j * 0.14 : j / 6) * 2 * Math.PI * (R === queen ? 0.5 : 1); slots.unshift([-1, q.c[0] + Math.cos(t) * 0.6 * q.rx, q.c[1] + Math.sin(t) * 0.6 * q.ry, 0]); } }
+  let k = 0; for (const a of s.colony.ants) if (a.caste === 'worker') { const p = slots[k++ % slots.length]; a.x = Math.round(p[1] * 10) / 10; a.y = Math.round(p[2] * 10) / 10; a.a = (k * 1.7) % 3; }
+  const m = roomAt(leaf, queen); const q = s.colony.ants.find((a) => a.caste === 'queen'); q.x = m.c[0]; q.y = Math.round((m.c[1] - m.ry * 0.3) * 10) / 10; q.a = 0;
+  for (const b of s.colony.brood) { const R = b.stage === 'egg' ? null : roomFor(leaf, b.stage); b.at = 'L' + (R === null ? queen : R); }
+}
+
 // 葉巢的測試存檔：第 n 間再一分鐘左右就縫好。n = 0 時全群還住在試管；n = 3 時已經住進去，縫好後蟻后會換房間
 function sewnNest(s, n, now) {
   s.colonyId = 'col-00000000-0000-4000-8000-00000000000' + (n + 1);          // 每次開始都是同一份配置
-  s.economy = newEconomy(500 + 240); buyLeaf(s, now); const leaf = s.leaf;
-  if (n) {
-    leaf.built = n; leaf.floor = false; leaf.seen = now; leaf.queen = 0;
-    s.colony.nest = { type: 'leaf', id: leaf.id }; for (const q of s.colony.equipment) if (q.type !== 'leaf') q.stored = now;
-    const slots = []; leaf.rooms.slice(0, n).forEach((q, i) => { for (let k = 0; k < roomCap(q); k++) { const t = k * 2.39996; const r = 0.62 * Math.sqrt((k + 0.5) / roomCap(q)); slots.push([k, q.c[0] + Math.cos(t) * r * q.rx, q.c[1] + Math.sin(t) * r * q.ry + (i ? 0 : 0.5), i]); } });
-    slots.sort((a, b) => a[0] - b[0] || a[3] - b[3]);
-    let k = 0; for (const a of s.colony.ants) if (a.caste === 'worker') { const p = slots[k++ % slots.length]; a.x = Math.round(p[1] * 10) / 10; a.y = Math.round(p[2] * 10) / 10; a.a = (k * 1.7) % 3; }
-    const q = s.colony.ants.find((a) => a.caste === 'queen'); q.x = leaf.rooms[0].c[0]; q.y = Math.round((leaf.rooms[0].c[1] - leaf.rooms[0].ry * 0.3) * 10) / 10; q.a = 0;
-    for (const b of s.colony.brood) b.at = 'L0';
-  }
-  const left = () => sewInfo(s).left; const full = left(); leaf.work = 1; const per = full - left(); leaf.work = Math.round((full - 70) / per * 1000) / 1000;   // 只剩 70 秒
+  s.economy = newEconomy(500 + 240); buyLeaf(s, now); const nest = s.leaf.nests[0];
+  if (n) { nest.built = n; nest.floor = false; nest.seen = now; moveIn(s, 0, now); }
+  almost(s);
+}
+
+// 好幾座巢的測試存檔。nests：[哪一側, 哪一種, 縫好幾間]；0 間的那一座再一分鐘左右就縫好第一間
+function manyNests(s, kind, K, now) {
+  s.colonyId = 'col-00000000-0000-4000-8000-0000000000' + kind; s.economy = newEconomy(9000); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; for (const q of s.colony.equipment) q.stored = now;
+  let last = -1;
+  K.nests.forEach(([side, how, built], n) => {
+    if (!n) { s.colony.nest = { type: 'test-tube', id: 'test-tube-1' }; buyLeaf(s, now, { side }); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; } else if (!buyLeaf(s, now, { kind: how, side })) throw new Error(`測試存檔買不到第 ${n + 1} 座`);
+    const nest = s.leaf.nests[n]; if (built) Object.assign(nest, { built, site: false, work: 0, floor: false, seen: now }); else last = n;
+  });
+  const leaf = s.leaf; leaf.on = last < 0 ? null : last; leaf.queen = 0; moveIn(s, bestRoom(leaf), now);
+  if (last >= 0) almost(s);
+  s.economy = newEconomy(K.coins);
 }

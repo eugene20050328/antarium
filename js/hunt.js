@@ -5,8 +5,8 @@
 //   工蟻死亡、咬下一份肉、放進巢裡都是「發生當下改一次」，重開只會接著做，不會重算。
 // ・只在遊戲開著、橫放、沒有暫停時推進。播放速度只影響這裡和畫面上的走動，不影響日常成長。
 import { HUNT, WORLD, DISH, ANT_MOTION } from './config.js';
-import { zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
-import { LEAF_BOX, roomRole } from './leafnest.js';
+import { gateOf, zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
+import { LEAF_BOX, builtRefs, nestAtPoint, roomAt, roomRole } from './leafnest.js';
 import { wrapAngle } from './sim.js';
 import { seededRandom } from './util.js';
 import * as Life from './life.js';
@@ -24,9 +24,9 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const HUNT_STOPS = [[477, 58], [477, 26]];
 // 出入口：試管的棉塞縫隙（左牆下方）與通往壓克力巢的透明管（右牆）
 const GATES = [[O.x0, T.cy + T.r - T.plugGap / 2], [O.x1, (LINK[1] + LINK[3]) / 2]];
-// 葉巢接在下方時，多一個出入口
-let downGate = false;
-export function setPreyGates(save) { downGate = !!save && partsOf(sceneOf(save)).leaf === 's'; }
+// 葉巢接在哪幾側，就多哪幾個出入口
+let more = [];
+export function setPreyGates(save) { more = save ? [...(partsOf(sceneOf(save)).leaf || '')].map((side) => { const g = gateOf(side); return [g.x, g.y]; }) : []; }
 // 牠們住的地方：試管、壓克力巢、葉巢。住在石膏巢的離出口太遠，不參與
 const isHome = (z) => z === 'nest' || z === 'old' || z === 'leaf';
 
@@ -34,7 +34,7 @@ const isHome = (z) => z === 'nest' || z === 'old' || z === 'leaf';
 export function preyFree(feeders, x, y, r = P.r, lax = false) {
   const pad = r + 0.3;
   if (x < O.x0 + pad || x > O.x1 - pad || y < O.y0 + pad || y > O.y1 - pad) return false;
-  if (!lax && (downGate ? [...GATES, [LEAF_BOX.s.gate[0], O.y1]] : GATES).some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
+  if (!lax && [...GATES, ...more].some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
   return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > DISH.r + r + 0.2);
 }
 
@@ -155,7 +155,7 @@ export class HuntDirector {
   // 巢裡這個位置聞不聞得到（0～1）
   drift(a) {
     const H = this.save.hunt; const S = HUNT.scent; const front = (H.t - H.firstGrip - 2) * S.drift;
-    const p = partsOf(sceneOf(this.save)); const g = p.leaf && zoneAt(this.geom, a.x, a.y) === 'leaf' && LEAF_BOX[p.leaf].gate;
+    const p = partsOf(sceneOf(this.save)); const q = p.leaf && zoneAt(this.geom, a.x, a.y) === 'leaf' && nestAtPoint(this.save.leaf, a.x, a.y); const g = q && LEAF_BOX[q.nest.side].gate;
     const r = g ? Math.hypot(a.x - g[0], a.y - g[1]) : p.tube && !p.acrylic ? T.plugStart - a.x : Math.hypot(a.x - HALL[0], a.y - (HALL[1] + HALL[3]) / 2);
     return r < Math.min(front, S.reach) ? 1 - r / (S.reach * 1.15) : 0;
   }
@@ -488,7 +488,7 @@ export class HuntDirector {
   // 蟻后的房間叫不夠人時，再去哪幾間找：葉巢是離入口近的兩間
   stops() {
     const p = partsOf(sceneOf(this.save)); const leaf = this.save.leaf;
-    if (leaf && leaf.queen !== null) return leaf.rooms.slice(0, leaf.built).map((q, i) => [i, q]).filter(([i]) => roomRole(leaf, i) !== 'queen').slice(0, 2).map(([, q]) => [q.c[0], q.c[1]]);
+    if (leaf && leaf.queen !== null) return builtRefs(leaf, 'open').filter((R) => roomRole(leaf, R) !== 'queen').slice(0, 2).map((R) => [...roomAt(leaf, R).c]);
     return p.acrylic ? HUNT_STOPS : [];
   }
 

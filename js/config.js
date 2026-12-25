@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.9.8';
-export const FORMAT_VERSION = 6;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢）
+export const APP_VERSION = '0.10.8';
+export const FORMAT_VERSION = 7;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,9 +10,9 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1 或 n3）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1 或 b4）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -172,6 +172,7 @@ export const NESTS = {
   acrylic: { name: '透明壓克力巢', capacity: 150, price: 240 },   // capacity：可容納的工蟻數，接近時產卵變慢
   plaster: { name: '仿生石膏巢', capacity: 150, price: 480 },     // 第二座巢：接在壓克力巢下方，兩座一起住
   leaf: { name: '葉巢', capacity: 0, price: 240 },               // 買來是空的，由工蟻自己縫；能住多少看縫好幾間（leafnest.js 的 leafCap）
+  dark: { name: '蟻后巢', capacity: 0, price: 300 },             // 有蓋子的葉巢：給蟻后、卵、幼蟲、蛹和照顧牠們的工蟻
 };
 export const ECON = {
   income: { delivery: 4, egg: 8, meat: 2 }, // 每搬回 1 滴食物或水、每產下 1 顆卵、每搬回 1 份獵物的收入
@@ -246,11 +247,25 @@ export const TEND = {
 
 // ---------- 0.9.7：葉巢。黑棘蟻把葉子拉攏，用幼蟲吐的絲縫成房間和通道 ----------
 export const LEAF = {
-  // 每一間的半長、半寬（mm），依縫的順序；實際大小每一窩會再差一點。3 和 7 最大，也最深
-  sizes: [[18, 13.5], [18, 13.5], [18, 13], [23, 18.5], [18, 13.5], [18, 13.5], [18, 13.5], [26, 20.5], [18, 13.5], [18, 13.5]],
-  royal: [3, 7],
-  fixed: { 1: 'store', 2: 'larder' },     // 固定用途的房間，蟻后不會搬進去
-  nursery: { 4: 'pupa', 5: 'larva' },     // 縫好後放蛹和幼蟲
+  kinds: {
+    // 沒有蓋子的葉巢：工蟻住，也放食物和獵物
+    open: {
+      // 每一間的半長、半寬（mm），依縫的順序；實際大小每一窩會再差一點。3 和 7 最大，也最深
+      sizes: [[18, 13.5], [18, 13.5], [18, 13], [23, 18.5], [18, 13.5], [18, 13.5], [18, 13.5], [26, 20.5], [18, 13.5], [18, 13.5]],
+      royal: [3, 7],
+      fixed: { 1: 'store', 2: 'larder' },     // 固定用途的房間，蟻后不會搬進去
+      nursery: { 4: 'pupa', 5: 'larva' },     // 縫好後放蛹和幼蟲；有蟻后巢時改放那邊
+      // 每一間可以接在哪幾間後面。3 和 7 是又大又深的房間，蟻后之後會搬過去
+      parents: [null, [0], [0], [1, 2], [1, 2, 3], [1, 2, 3], [3, 4, 5], [3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8]],
+    },
+    // 有蓋子的蟻后巢：房間少一點、大一點。2 和 4 是蟻后的房間，1 放幼蟲、3 放蛹
+    dark: {
+      sizes: [[19, 14.5], [20, 15.5], [25, 20], [20, 15.5], [29, 22.5]],
+      royal: [2, 4], fixed: {}, nursery: { 1: 'larva', 3: 'pupa' },
+      parents: [null, [0], [0, 1], [1, 2], [1, 2, 3]],
+    },
+  },
+  darkRoom: 0.35,                         // 蟻后巢只給照顧的工蟻住：同樣的地板只算三成五
   perWorker: 28,                          // 每隻工蟻要多少地板（mm²）
   scouts: 3,                              // 先進去看看的工蟻數
   // 縫一間要多少「工蟻分鐘」：第一間、之後每一間（以 base 這麼大的房間為準，越大越久）
@@ -260,6 +275,7 @@ export const LEAF = {
   haul: [36, 7],                          // 縫第一間時：每幾隻工蟻多拖一片葉子、最多同時拖幾片（一片由 1～3 隻合力）
   tug: [24, 8],                           // 之後的房間：每幾隻工蟻多一隻從裡面拉葉子、最多幾隻
   roomsMin: 4,                            // 至少會縫幾間
+  openFrom: 4,                            // 第一座葉巢縫好幾間、全群都住進來之後，才能再買別的巢
   carriers: 10,                           // 搬家時同時最多幾隻在搬卵、幼蟲、蛹
   pile: 26,                               // 一間最多放幾顆幼蟲或蛹
 };

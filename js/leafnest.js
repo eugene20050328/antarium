@@ -7,11 +7,44 @@ import { seededRandom } from './util.js';
 const TAU = Math.PI * 2;
 const hyp = (x, y) => Math.sqrt(x * x + y * y);   // 比 Math.hypot 快很多
 
-// 接在覓食區的哪一側：e 右邊、s 下方。gate 是巢壁上的開口，dir 是走進去的方向
+// 接在餵食區的哪一側：e 右邊、s 下方、w 左邊、n 上方。gate 是巢壁上的開口，dir 是走進去的方向。
+// 四個位置像風車一樣繞著餵食區，每一座都和左右兩座相鄰，中間隔 12 mm，可以接短管打通
 export const LEAF_BOX = {
   e: { x0: 452, y0: 3, x1: 634, y1: 167, gate: [452, 58], dir: [1, 0] },
   s: { x0: 238, y0: 110, x1: 440, y1: 262, gate: [389, 110], dir: [0, 1] },
+  w: { x0: 144, y0: -66, x1: 326, y1: 98, gate: [326, 43], dir: [-1, 0] },
+  n: { x0: 338, y0: -161, x1: 540, y1: -9, gate: [389, -9], dir: [0, -1] },
 };
+export const SIDE_NAME = { e: '右邊', s: '下方', w: '左邊', n: '上方' };
+// 相鄰的兩座：axis 是短管的方向，at 是可以開孔的範圍
+const TOUCH = [
+  { p: ['s', 'e'], axis: 'h', a: 440, b: 452, at: [110, 167] }, { p: ['w', 's'], axis: 'v', a: 98, b: 110, at: [238, 326] },
+  { p: ['w', 'n'], axis: 'h', a: 326, b: 338, at: [-66, -9] }, { p: ['n', 'e'], axis: 'v', a: -9, b: 3, at: [452, 540] },
+];
+
+// ---------- 好幾座巢 ----------
+// 房間代號 R = 第幾座 × 20 ＋ 第幾間。第一座的代號和以前相同（L0～L9）
+export const SLOT = 20;
+export const refOf = (n, i) => n * SLOT + i;
+export const nestOf = (leaf, R) => leaf.nests[Math.floor(R / SLOT)];
+export const roomAt = (leaf, R) => nestOf(leaf, R).rooms[R % SLOT];
+export const kindOf = (nest) => LEAF.kinds[nest.kind];
+export const isDark = (leaf, R) => R !== null && nestOf(leaf, R).kind === 'dark';
+// 擺在桌上的（side 是 null 的收在倉庫裡）
+export const placed = (leaf) => leaf.nests.map((nest, n) => ({ nest, n })).filter((q) => q.nest.side);
+export const sidesOf = (leaf) => placed(leaf).map((q) => q.nest.side).join('');
+// 縫好的房間代號
+export const builtRefs = (leaf, kind = null) => placed(leaf).filter((q) => !kind || q.nest.kind === kind).flatMap(({ nest, n }) => nest.rooms.slice(0, nest.built).map((_, i) => refOf(n, i)));
+export const isBuilt = (leaf, R) => { const q = nestOf(leaf, R); return !!q && !!q.side && R % SLOT < q.built; };
+// 正在縫的那一座。別座可能也有縫到一半的房間，等這一座縫好再接著縫
+export function siteNest(leaf) { const nest = leaf.on === null ? null : leaf.nests[leaf.on]; return nest && nest.side && nest.site ? { nest, n: leaf.on } : null; }
+// 左右兩邊、上下兩邊的盒子轉半圈就完全相同，收起來的巢可以換到對面擺
+export const FACING = { e: 'w', w: 'e', n: 's', s: 'n' };
+export function turnNest(nest, side) {
+  if (side === nest.home) return nest.rooms;
+  const A = LEAF_BOX[nest.home]; const B = LEAF_BOX[side]; const r1 = (v) => Math.round(v * 10) / 10;
+  return nest.rooms.map((q) => ({ ...q, c: [r1(B.x0 + A.x1 - q.c[0]), r1(B.y0 + A.y1 - q.c[1])] }));
+}
 export const PIPE_HALF = 5.25;      // 通道半寬（mm）：蟻后可以走
 const WALL = 10.5;                  // 兩間房之間至少留多少給葉子做的牆
 const EDGE = 7.5;                   // 離巢壁至少多遠
@@ -37,7 +70,7 @@ export function pipeLine(leaf, p) {
   if (p.a < 0) {
     const [dx, dy] = B.dir; const t = Math.atan2(dy, dx); const back = reach(q, t);
     // 沿入口的方向筆直進去
-    const c = dx ? [q.c[0] - back, B.gate[1]] : [B.gate[0], q.c[1] - back];
+    const c = dx ? [q.c[0] - dx * back, B.gate[1]] : [B.gate[0], q.c[1] - dy * back];
     return { from: [B.gate[0] - dx * 18, B.gate[1] - dy * 18], mouth: c, to: [c[0] + dx * (INSIDE + 1), c[1] + dy * (INSIDE + 1)], t };
   }
   const o = leaf.rooms[p.a]; const t = Math.atan2(q.c[1] - o.c[1], q.c[0] - o.c[0]); const ra = reach(o, t); const rb = reach(q, t); const c = Math.cos(t); const s = Math.sin(t);
@@ -79,12 +112,9 @@ function pipeOk(L, p, limit) {
   return true;
 }
 
-// 每一間可以接在哪幾間後面。3 和 7 是又大又深的房間，蟻后之後會搬過去
-const PARENTS = [null, [0], [0], [1, 2], [1, 2, 3], [1, 2, 3], [3, 4, 5], [3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8]];
-
-function attempt(side, rnd) {
+function attempt(side, rnd, K) {
   const B = LEAF_BOX[side]; const L = { side, rooms: [], pipes: [] };
-  const depth = []; const sizes = LEAF.sizes.map(([rx, ry]) => { const f = 0.93 + rnd() * 0.14; return [rx * f, ry / f]; });
+  const depth = []; const sizes = K.sizes.map(([rx, ry]) => { const f = 0.93 + rnd() * 0.14; return [rx * f, ry / f]; });
   const add = (c, i) => { const [rx, ry] = sizes[i]; const q = { c, rx, ry, k: Math.floor(rnd() * 90) + 1 }; q.rim = rim(q); return q; };
   const inside = (q) => q.c[0] - q.rx > B.x0 + EDGE && q.c[0] + q.rx < B.x1 - EDGE && q.c[1] - q.ry > B.y0 + EDGE && q.c[1] + q.ry < B.y1 - EDGE;
   { // 第一間：入口正前方
@@ -93,9 +123,9 @@ function attempt(side, rnd) {
     L.rooms.push(q); L.pipes.push({ a: -1, b: 0 }); depth.push(far);
   }
   for (let i = 1; i < sizes.length; i++) {
-    let best = null; const royal = LEAF.royal.includes(i);
+    let best = null; const royal = K.royal.includes(i);
     for (let t = 0; t < 260; t++) {
-      const from = PARENTS[i][Math.floor(rnd() * PARENTS[i].length)]; const o = L.rooms[from]; const ang = rnd() * TAU; const [rx, ry] = sizes[i]; const gap = 12 + rnd() * 10;
+      const from = K.parents[i][Math.floor(rnd() * K.parents[i].length)]; const o = L.rooms[from]; const ang = rnd() * TAU; const [rx, ry] = sizes[i]; const gap = 12 + rnd() * 10;
       const d = reach(o, ang) + gap + reach({ rx, ry }, ang); const q = { c: [o.c[0] + Math.cos(ang) * d, o.c[1] + Math.sin(ang) * d], rx, ry, k: 1 };
       if (!inside(q)) continue;
       q.rim = rim(q); if (L.rooms.some((r) => roomGap(r, q) < WALL)) continue;
@@ -117,42 +147,98 @@ function attempt(side, rnd) {
 }
 
 // 同一個 seed 一定得到同一份配置
-export function planLeaf(seed, side) {
-  const rnd = seededRandom(`leaf|${seed}|${side}`); let L = null; let tries = 0;
-  while (!L && tries < 400) { tries++; L = attempt(side, rnd); }
+export function planLeaf(seed, side, kind = 'open') {
+  const rnd = seededRandom(kind === 'open' ? `leaf|${seed}|${side}` : `leaf|${seed}|${side}|${kind}`); let L = null; let tries = 0;
+  while (!L && tries < 400) { tries++; L = attempt(side, rnd, LEAF.kinds[kind]); }
   if (!L) throw new Error('葉巢配置產生失敗');
   const r1 = (v) => Math.round(v * 10) / 10;
   return { tries, rooms: L.rooms.map((q) => ({ c: q.c.map(r1), rx: r1(q.rx), ry: r1(q.ry), k: q.k })), pipes: L.pipes.map(({ a, b }) => ({ a, b })) };
 }
 
+// ---------- 相鄰的巢打通 ----------
+// 一條短管接在兩座的牆上，兩邊各縫一段通道到最近的房間。回傳 { a, b, t }：兩邊的房間代號與開孔位置；接不到就回傳 null
+const PORT = 8;                     // 牆內側多深的地方轉彎
+const portIn = (T, side, t) => { const d = side === T.p[0] ? T.a - PORT : T.b + PORT; return T.axis === 'h' ? [d, t] : [t, d]; };
+export function touching(sa, sb) { return TOUCH.find((T) => T.p.includes(sa) && T.p.includes(sb)) || null; }
+function reachPort(nest, P) {
+  const L = { side: nest.side, rooms: nest.rooms.map((q) => ({ ...q, rim: q.rim || rim(q) })), pipes: nest.pipes }; const out = [];
+  L.rooms.forEach((q, i) => {
+    const t = Math.atan2(P[1] - q.c[1], P[0] - q.c[0]); const r = reach(q, t); const m = [q.c[0] + Math.cos(t) * r, q.c[1] + Math.sin(t) * r]; const len = hyp(m[0] - P[0], m[1] - P[1]); if (len > 74 || hyp(P[0] - q.c[0], P[1] - q.c[1]) < r + 2) return;
+    if (L.rooms.some((o, k) => k !== i && o.rim.some((w) => segDist(w, m, P) < PIPE_HALF + 4.5))) return;
+    if (L.pipes.some((p) => { const [n0, n1] = mouths(L, p); return segGap(m, P, n0, n1) < 2 * PIPE_HALF + (p.a === i || p.b === i ? 3.5 : 5); })) return;
+    out.push({ i, len });
+  });
+  return out;
+}
+export function planDoor(leaf, na, nb) {
+  const A = leaf.nests[na]; const B = leaf.nests[nb]; const T = A.side && B.side && touching(A.side, B.side); if (!T) return null;
+  let best = null;
+  for (let t = T.at[0] + 10; t <= T.at[1] - 10; t += 1.5) {
+    const ra = reachPort(A, portIn(T, A.side, t)); if (!ra.length) continue; const rb = reachPort(B, portIn(T, B.side, t));
+    for (const p of ra) for (const q of rb) { const cost = p.len + q.len + (p.i + q.i) * 5; if (!best || cost < best.cost) best = { cost, a: refOf(na, p.i), b: refOf(nb, q.i), t: Math.round(t * 10) / 10 }; }
+  }
+  return best && { a: best.a, b: best.b, t: best.t };
+}
+// 短管與兩段通道的位置。P 是兩邊轉彎的地方，m 是通道接到房間邊緣的地方，to 是走進房間多深才算離開
+export function doorLine(leaf, d) {
+  const A = nestOf(leaf, d.a); const B = nestOf(leaf, d.b); const T = touching(A.side, B.side); const end = (nest, R) => {
+    const P = portIn(T, nest.side, d.t); const q = roomAt(leaf, R); const t = Math.atan2(P[1] - q.c[1], P[0] - q.c[0]); const r = reach(q, t); const at = (k) => [q.c[0] + Math.cos(t) * k, q.c[1] + Math.sin(t) * k];
+    return { P, m: at(r), to: at(r - INSIDE), t, R };
+  };
+  return { axis: T.axis, wall: [T.a, T.b], first: T.p[0] === A.side ? 'a' : 'b', t: d.t, a: end(A, d.a), b: end(B, d.b) };
+}
+// 已經打通的（兩邊的房間都縫好了）
+export const openDoors = (leaf) => (leaf.doors || []).filter((d) => isBuilt(leaf, d.a) && isBuilt(leaf, d.b));
+
 // ---------- 縫到哪裡、誰住哪裡 ----------
-export const leafCap = (leaf) => leaf.rooms.slice(0, leaf.built).reduce((n, q) => n + roomCap(q), 0);
-// 從入口走到每一間有多遠（只算已經縫好的）
-export function leafDepth(leaf, upto = leaf.built) {
-  const D = leaf.rooms.map(() => Infinity); const at = (i) => leaf.rooms[i].c; if (!upto) return D;
-  D[0] = hyp(at(0)[0] - LEAF_BOX[leaf.side].gate[0], at(0)[1] - LEAF_BOX[leaf.side].gate[1]);
-  for (let k = 0; k < upto; k++) for (const p of leaf.pipes) if (p.a >= 0 && p.a < upto && p.b < upto) {
+const capOf = (nest, built = nest.built) => Math.round(nest.rooms.slice(0, built).reduce((n, q) => n + roomCap(q), 0) * (nest.kind === 'dark' ? LEAF.darkRoom : 1));
+export const nestCap = capOf;
+export const leafCap = (leaf) => placed(leaf).reduce((n, { nest }) => n + capOf(nest), 0);
+// 蟻后產卵時看的空間：接下來會縫的兩間也算進去
+export function capSoon(leaf) { let more = 2; return placed(leaf).reduce((n, { nest }) => { const k = Math.min(more, nest.rooms.length - nest.built); more -= k; return n + capOf(nest, nest.built + k); }, 0); }
+export const builtCount = (leaf) => placed(leaf).reduce((n, { nest }) => n + nest.built, 0);
+export const unfinished = (leaf) => placed(leaf).some(({ nest }) => nest.built < nest.rooms.length);
+// 一座巢裡，從入口走到每一間有多遠（只算已經縫好的）
+export function leafDepth(nest, upto = nest.built) {
+  const D = nest.rooms.map(() => Infinity); const at = (i) => nest.rooms[i].c; if (!upto) return D;
+  D[0] = hyp(at(0)[0] - LEAF_BOX[nest.side].gate[0], at(0)[1] - LEAF_BOX[nest.side].gate[1]);
+  for (let k = 0; k < upto; k++) for (const p of nest.pipes) if (p.a >= 0 && p.a < upto && p.b < upto) {
     const d = hyp(at(p.a)[0] - at(p.b)[0], at(p.a)[1] - at(p.b)[1]); D[p.b] = Math.min(D[p.b], D[p.a] + d); D[p.a] = Math.min(D[p.a], D[p.b] + d);
   }
   return D;
 }
 // 對蟻后來說有多好：越深越安靜、越寬敞越好產卵
-export const roomScore = (leaf, i, D = leafDepth(leaf)) => D[i] + areaOf(leaf.rooms[i]) / 14;
-// 縫好的房間裡最適合蟻后的一間；比現在這間好不到一成五就不搬
+export const roomScore = (nest, i, D = leafDepth(nest)) => D[i] + areaOf(nest.rooms[i]) / 14;
+// 縫好的房間裡最適合蟻后的一間。有蓋子的巢一定比較好；同一種巢裡，好不到一成五就不搬
 export function bestRoom(leaf) {
-  if (!leaf.built) return null;
-  const D = leafDepth(leaf); let best = 0;
-  for (let i = 1; i < leaf.built; i++) if (!LEAF.fixed[i] && roomScore(leaf, i, D) > roomScore(leaf, best, D)) best = i;
-  const now = leaf.queen; if (now === null || now === best) return best;
-  return roomScore(leaf, best, D) > roomScore(leaf, now, D) * 1.15 ? best : now;
+  let best = null; const D = new Map();
+  for (const { nest, n } of placed(leaf)) {
+    if (nest.out) continue;
+    const d = leafDepth(nest); D.set(n, d); const K = kindOf(nest); const nursery = nest.kind === 'dark' ? K.nursery : {};
+    for (let i = 0; i < nest.built; i++) { if (K.fixed[i] || nursery[i]) continue; const v = { R: refOf(n, i), dark: nest.kind === 'dark', score: roomScore(nest, i, d) }; if (!best || (v.dark && !best.dark) || (v.dark === best.dark && v.score > best.score)) best = v; }
+  }
+  if (!best) return null;
+  const now = leaf.queen; if (now === null || now === best.R || !isBuilt(leaf, now) || nestOf(leaf, now).out) return best.R;
+  if (best.dark && !isDark(leaf, now)) return best.R;
+  return best.score > roomScore(nestOf(leaf, now), now % SLOT, D.get(Math.floor(now / SLOT))) * 1.15 ? best.R : now;
 }
 // 每一間現在的用途
-export function roomRole(leaf, i) {
-  if (i >= leaf.built) return 'site';
+export function roomRole(leaf, R) {
+  if (!isBuilt(leaf, R)) return 'site';
   const home = leaf.next === null || leaf.next === undefined ? leaf.queen : leaf.next;
-  if (i === home) return 'queen';
-  return LEAF.fixed[i] || LEAF.nursery[i] || 'rest';
+  if (R === home) return 'queen';
+  const nest = nestOf(leaf, R); const K = kindOf(nest); const i = R % SLOT;
+  if (K.fixed[i]) return K.fixed[i];
+  const care = K.nursery[i];
+  if (care && (nest.kind === 'dark' || !darkCare(leaf, care))) return care;
+  return nest.kind === 'dark' ? 'nurse' : 'rest';
 }
-export const ROLE_NAME = { queen: '蟻后與卵室', store: '儲藏室', larder: '獵物室', pupa: '蛹室', larva: '幼蟲室', rest: '休息室', site: '還在縫' };
+// 蟻后巢裡放幼蟲或蛹的那一間縫好了沒
+const darkCare = (leaf, care) => placed(leaf).some(({ nest }) => nest.kind === 'dark' && !nest.out && Object.entries(kindOf(nest).nursery).some(([i, r]) => r === care && +i < nest.built));
+export const ROLE_NAME = { queen: '蟻后與卵室', store: '儲藏室', larder: '獵物室', pupa: '蛹室', larva: '幼蟲室', rest: '休息室', nurse: '照顧室', site: '還在縫' };
+// 某種用途的所有房間；蟻后巢的排前面
+export const roomsFor = (leaf, role) => builtRefs(leaf).filter((R) => !nestOf(leaf, R).out && roomRole(leaf, R) === role).sort((a, b) => isDark(leaf, b) - isDark(leaf, a) || a - b);
 // 某種用途在哪一間；還沒縫好時回傳 null
-export function roomFor(leaf, role) { for (let i = 0; i < leaf.built; i++) if (roomRole(leaf, i) === role) return i; return null; }
+export function roomFor(leaf, role) { const q = roomsFor(leaf, role); return q.length ? q[0] : null; }
+// 位置在哪一座的盒子裡
+export const nestAtPoint = (leaf, x, y) => placed(leaf).find(({ nest }) => { const B = LEAF_BOX[nest.side]; return x > B.x0 - 1 && x < B.x1 + 1 && y > B.y0 - 1 && y < B.y1 + 1; }) || null;

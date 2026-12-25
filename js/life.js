@@ -5,8 +5,8 @@
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
 import { LIFE, NESTS, ECON, HUNT, ANNEX, PACE, LEAF } from './config.js';
-import { SITES, siteInfo, siteOf, nestAt, tubeClear } from './geometry.js';
-import { ROLE_NAME, areaOf, leafCap, planLeaf, roomRole } from './leafnest.js';
+import { SITES, siteInfo, siteOf, nestAt, tubeClear, tubeOut } from './geometry.js';
+import { FACING, ROLE_NAME, SIDE_NAME, SLOT, areaOf, builtCount, capSoon, isDark, kindOf, leafCap, nestCap, nestOf, openDoors, placed, planDoor, planLeaf, refOf, roomRole, siteNest, touching, turnNest, unfinished } from './leafnest.js';
 import { fnv1a, newAntId } from './util.js';
 
 const TICK_MS = LIFE.tick * 1000;
@@ -98,7 +98,7 @@ export const annexOpen = (save) => !!(save.annex && save.annex.open);
 export const nestCapacity = (save) => Math.max(NESTS[nestType(save)].capacity + (annexOpen(save) ? NESTS[save.annex.type].capacity : 0), save.leaf ? leafCap(save.leaf) : 0);
 export const nestName = (save) => (annexOpen(save) ? '兩座巢' : NESTS[nestType(save)].name);
 // 蟻后產卵時看的空間：葉巢會自己越縫越大，所以把接下來兩間也算進去
-const growCap = (save) => (save.leaf ? Math.max(nestCapacity(save), leafCap({ ...save.leaf, built: Math.min(save.leaf.rooms.length, save.leaf.built + 2) })) : nestCapacity(save));
+const growCap = (save) => (save.leaf ? Math.max(nestCapacity(save), capSoon(save.leaf)) : nestCapacity(save));
 // 食物盤容量：基本 60 滴；工蟻多了就能多放一些，否則大族群很快就吃光
 export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.colony.ants.length - 1) / 10) * 10);
 
@@ -107,7 +107,7 @@ export const paceOf = (workers) => PACE.reduce((a, q) => (workers >= q.from ? q 
 
 // 快住滿：八成五以上才提醒，不透露產卵從什麼時候開始變少
 // 葉巢還有房間可以縫的時候不提醒，工蟻會自己接著縫
-export const crowded = (save) => (!save.leaf || save.leaf.built >= save.leaf.rooms.length) && counts(save).workers >= nestCapacity(save) * 0.85;
+export const crowded = (save) => (!save.leaf || !unfinished(save.leaf)) && counts(save).workers >= nestCapacity(save) * 0.85;
 
 export function spaceFactor(c, cap) {
   return Math.max(0, Math.min(1, (cap - c.workers - 0.5 * c.brood) / (cap * 0.5)));
@@ -197,11 +197,11 @@ function step(save, k) {
       // 缺糖時產卵變慢，缺糖超過 1 小時停止產卵（避免幼蟲越堆越多）
       const fed = L.hunger.sugar > 3600 ? 0 : L.hunger.sugar > 0 ? 0.3 : 1;
       let sf = spaceFactor(c, growCap(save)); let silk = false;
-      if (save.leaf && save.leaf.built < save.leaf.rooms.length && c.eggs + c.larvae < 5) { sf = 1; silk = c.eggs + c.larvae < 3; }   // 葉巢還沒縫完：再擠也留幾隻幼蟲吐絲；快沒有時先多產幾顆
-      const mark = nestType(save) === 'test-tube' ? 'space' : save.leaf ? 'space-leaf' : annexOpen(save) ? 'space-duo' : 'space-' + nestType(save);
+      if (save.leaf && unfinished(save.leaf) && c.eggs + c.larvae < 5) { sf = 1; silk = c.eggs + c.larvae < 3; }   // 葉巢還沒縫完：再擠也留幾隻幼蟲吐絲；快沒有時先多產幾顆
+      const mark = nestType(save) === 'test-tube' ? 'space' : save.leaf ? 'space-leaf' + placed(save.leaf).length : annexOpen(save) ? 'space-duo' : 'space-' + nestType(save);
       if (!L.milestones[mark] && crowded(save)) {
         L.milestones[mark] = t;
-        event(save, 'space', `${nestName(save)}快住滿了${save.leaf ? '' : '，可以買一座葉巢'}`, t, away);
+        event(save, 'space', `${nestName(save)}快住滿了${save.leaf && placed(save.leaf).length > 3 ? '' : save.leaf ? '，可以再買一座葉巢' : '，可以買一座葉巢'}`, t, away);
       }
       L.layAcc = round3(L.layAcc + LIFE.layPerHour * (silk ? 1 : paceOf(c.workers).rate) * fed * sf * dt / 3600);
       while (L.layAcc >= 1) { L.layAcc = round3(L.layAcc - 1); layEgg(save, t, away); }
@@ -288,7 +288,7 @@ function step(save, k) {
 const DAY_TICKS = 86400 / LIFE.tick; const DIARY_MAX = 730;
 function writeDiary(save, day) {
   const L = save.life; const c = counts(save); const D = L.diary;
-  D.push([day, c.workers, c.eggs, c.larvae, c.pupae, L.stats.eclosed, L.stats.diedWorkers, save.leaf ? save.leaf.built : 0]);
+  D.push([day, c.workers, c.eggs, c.larvae, c.pupae, L.stats.eclosed, L.stats.diedWorkers, save.leaf ? builtCount(save.leaf) : 0]);
   if (D.length > DIARY_MAX) { const i = D.findIndex((q) => q[0] % 7 !== 0 && q[0] < day - 30); if (i >= 0) D.splice(i, 1); else D.shift(); }
 }
 
@@ -360,7 +360,7 @@ function eclose(save, b, t, away) {
   const w = counts(save).workers;
   if (!L.milestones.firstWorker) L.milestones.firstWorker = t;
   event(save, 'worker', `新工蟻羽化，工蟻增加到 ${w} 隻`, t, away);
-  if (w >= 20 && !L.milestones.reached20) { L.milestones.reached20 = t; event(save, 'milestone', '工蟻達到 20 隻，可以買第一座葉巢了', t, away); }
+  if (w >= 20 && !L.milestones.reached20) { L.milestones.reached20 = t; event(save, 'milestone', save.leaf ? '工蟻達到 20 隻' : '工蟻達到 20 隻，可以買第一座葉巢了', t, away); }
 }
 
 export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時間缺乏食物或飲水而死亡') {
@@ -605,69 +605,156 @@ export function annexTarget(save) {
 // 正在搬進葉巢，或蟻后正在換房間
 export const leafMoving = (save) => !!save.leaf && (save.leaf.next !== null || (save.leaf.queen !== null && save.colony.nest.type !== 'leaf'));
 
-export function leafBlocks(save) {
-  if (save.leaf) return ['已經有葉巢了'];
-  if (save.move) return ['搬家還沒完成'];
-  const out = [];
-  if (save.annex && !save.annex.open) out.push('石膏巢還在探路');
+// 哪幾側還能擺巢。回傳 { e, s, w, n }：空字串代表可以，其餘是不能的原因
+export function sideBlocks(save) {
+  const C = save.colony; const used = save.leaf ? placed(save.leaf).map((q) => q.nest.side) : []; const old = C.nest.type !== 'leaf';
+  const why = (side) => (used.includes(side) ? '已經有巢了' : side === 'e' && old && C.nest.type === 'acrylic' ? '壓克力巢在這裡' : side === 'w' && old && tubeOut(save) ? '試管在這裡' : '');
+  return Object.fromEntries(['n', 'w', 'e', 's'].map((side) => [side, why(side)]));
+}
+export const freeSides = (save) => Object.entries(sideBlocks(save)).filter(([, v]) => !v).map(([k]) => k);
+
+// 回傳不能買的原因清單；空陣列代表可以。kind：open 沒有蓋子的葉巢｜dark 有蓋子的蟻后巢
+export function leafBlocks(save, kind = 'open') {
+  const leaf = save.leaf; const price = NESTS[kind === 'dark' ? 'dark' : 'leaf'].price; const out = [];
+  if (!leaf) {
+    if (kind === 'dark') return ['要先有一座葉巢'];
+    if (save.move) return ['搬家還沒完成'];
+    if (save.annex && !save.annex.open) out.push('石膏巢還在探路');
+  } else {
+    if (kind === 'dark' && leaf.nests.some((q) => q.kind === 'dark')) return [leaf.nests.some((q) => q.kind === 'dark' && q.side) ? '已經有蟻后巢了' : '收在倉庫裡，擺出來就好'];
+    if (!freeSides(save).length) return ['四個方向都擺滿了'];
+    if (save.colony.nest.type !== 'leaf') return ['全群住進葉巢後才能買'];
+    const first = Math.max(...placed(leaf).filter((q) => q.nest.kind === 'open').map((q) => q.nest.built), 0); if (first < LEAF.openFrom) out.push(`葉巢再縫 ${LEAF.openFrom - first} 間才能買`);
+    if (leaf.nests.some((q) => q.side && !q.built)) out.push('新的巢還沒縫好第一間');
+    if (leaf.nests.some((q) => q.out)) out.push('正在收一座巢');
+  }
   if (save.life.vacation) out.push('休假中不能施工');
   if (save.hunt) out.push('狩獵還沒結束');
-  const w = workforce(save);
-  if (w.missing > 0) out.push(`已適應的工蟻 ${w.adapted} / ${w.need} 隻`);
-  const short = NESTS.leaf.price - save.economy.coins;
+  if (!leaf) { const w = workforce(save); if (w.missing > 0) out.push(`已適應的工蟻 ${w.adapted} / ${w.need} 隻`); }
+  const short = price - save.economy.coins;
   if (short > 0) out.push(`金幣還差 ${short}`);
   return out;
 }
 
-// 付款並接上空的葉巢。住試管時接在覓食區右邊；右邊已經有壓克力巢時接在下方
-export function buyLeaf(save, now) {
-  if (leafBlocks(save).length) return false;
-  spend(save, 'nest', NESTS.leaf.price);
-  const side = save.colony.nest.type === 'test-tube' ? 'e' : 's'; const { rooms, pipes } = planLeaf(save.colonyId, side);
-  save.leaf = {
-    id: 'leaf-1', boughtAt: now, side, rooms, pipes,        // 這一窩的房間與通道：買下時就定案，之後照著縫
-    sig: fnv1a(JSON.stringify([side, rooms, pipes])).slice(0, 8),
-    built: 0, site: true, work: 0,                          // 縫好幾間、是不是正在縫下一間、縫了多少（工蟻分鐘）
-    floor: true,                                            // 第一間縫好以前，整個盒子的地面都能走
-    seen: null,                                             // 第一隻工蟻走進來的時間
-    queen: null, next: null, go: false, escort: [],         // 蟻后住在第幾間、正要搬去第幾間、出發了沒、陪同的工蟻
-    meat: 0,                                                // 已經搬進葉巢的獵物份數（只在搬家時用）
-  };
-  // 正在搬的幼蟲和蛹先放在原地，等葉巢縫好再直接搬過去
-  for (const [ant, q] of Object.entries(save.tend.carry)) { const a = save.colony.ants.find((x) => x.id === ant); const b = save.colony.brood.find((x) => x.id === q.b); if (a && b) b.drop = [round3(a.x), round3(a.y)]; delete save.tend.carry[ant]; }
-  save.colony.equipment.push({ id: 'leaf-1', type: 'leaf', boughtAt: now, price: NESTS.leaf.price });
-  event(save, 'annex', `購買葉巢（${NESTS.leaf.price} 金幣），裡面只有枝條和葉子`, now, false);
+const SIG = (q) => fnv1a(JSON.stringify([q.side, q.rooms, q.pipes])).slice(0, 8);
+// 相鄰的兩座之間找得到位置就接一條短管；兩邊的房間都縫好後就打通
+export function arrangeDoors(leaf) {
+  const P = placed(leaf); const keep = (leaf.doors || []).filter((d) => { const a = nestOf(leaf, d.a); const b = nestOf(leaf, d.b); return a.side && b.side && a.side + b.side === d.s; }); const has = (x, y) => keep.some((d) => { const k = [Math.floor(d.a / SLOT), Math.floor(d.b / SLOT)]; return k.includes(x) && k.includes(y); });
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+    if (!touching(P[i].nest.side, P[j].nest.side) || has(P[i].n, P[j].n)) continue;
+    const d = planDoor(leaf, P[i].n, P[j].n); if (d) keep.push({ ...d, s: P[i].nest.side + P[j].nest.side });
+  }
+  leaf.doors = keep;
+}
+
+// 付款並接上空的巢。沒有指定方向時：住試管接在餵食區右邊，右邊有壓克力巢時接在下方
+export function buyLeaf(save, now, { kind = 'open', side = null } = {}) {
+  if (leafBlocks(save, kind).length) return false;
+  const free = freeSides(save); const at = side || (!save.leaf ? (save.colony.nest.type === 'test-tube' ? 'e' : 's') : free[0]); if (!free.includes(at)) return false;
+  const type = kind === 'dark' ? 'dark' : 'leaf'; const n = save.leaf ? save.leaf.nests.length : 0; const id = `leaf-${n + 1}`;
+  const near = save.leaf ? placed(save.leaf).filter((q) => touching(q.nest.side, at)).length : 0; let pick = null;
+  // 這一窩的房間與通道：買下時就定案，之後照著縫。相鄰的巢要接得起來，接不上就換一份配置
+  for (let k = 0; k < (near ? 6 : 1); k++) {
+    const { rooms, pipes } = planLeaf(n ? `${save.colonyId}#${n}${k ? '.' + k : ''}` : save.colonyId, at, kind); const nest = { id, kind, side: at, home: at, boughtAt: now, rooms, pipes, sig: '', built: 0, site: true, work: 0, floor: true, seen: null, out: null }; nest.sig = SIG(nest);
+    if (!near) { pick = nest; break; }
+    const test = { nests: [...save.leaf.nests, nest] }; const links = placed(save.leaf).filter((q) => touching(q.nest.side, at) && planDoor(test, q.n, n)).length;
+    if (!pick || links > pick.links) pick = Object.assign(nest, { links }); if (links === near) break;
+  }
+  delete pick.links;
+  spend(save, 'nest', NESTS[type].price);
+  if (!save.leaf) {
+    save.leaf = {
+      nests: [],                                              // 每一座巢。side 是 null 的收在倉庫裡
+      doors: [],                                              // 相鄰的巢之間的短管
+      on: null,                                               // 正在縫哪一座
+      queen: null, next: null, go: false, escort: [],         // 蟻后住在哪一間、正要搬去哪一間、出發了沒、陪同的工蟻（房間代號＝第幾座 × 20 ＋ 第幾間）
+      meat: 0,                                                // 已經搬進葉巢的獵物份數（只在搬家時用）
+    };
+    // 正在搬的幼蟲和蛹先放在原地，等葉巢縫好再直接搬過去
+    for (const [ant, q] of Object.entries(save.tend.carry)) { const a = save.colony.ants.find((x) => x.id === ant); const b = save.colony.brood.find((x) => x.id === q.b); if (a && b) b.drop = [round3(a.x), round3(a.y)]; delete save.tend.carry[ant]; }
+  }
+  save.leaf.nests.push(pick); save.leaf.on = n; arrangeDoors(save.leaf);
+  save.colony.equipment.push({ id, type, boughtAt: now, price: NESTS[type].price });
+  event(save, 'annex', `購買${NESTS[type].name}（${NESTS[type].price} 金幣），接在餵食區${SIDE_NAME[at]}，裡面只有枝條和葉子`, now, false);
   return true;
 }
 
-const roomWork = (leaf, i) => (i ? LEAF.each : LEAF.first) * areaOf(leaf.rooms[i]) / LEAF.base;
+// ---------- 倉庫 ----------
+// 不能收起來的原因；空陣列代表可以。收起來之前，住在裡面的會先搬到別座
+export function storeBlocks(save, n) {
+  const leaf = save.leaf; const nest = leaf && leaf.nests[n]; if (!nest || !nest.side) return ['不在桌上'];
+  if (nest.out) return ['正在搬出來'];
+  if (save.colony.nest.type !== 'leaf' || leaf.next !== null) return ['搬家中'];
+  if (leaf.nests.some((q) => q.out)) return ['先等另一座收好'];
+  const rest = placed(leaf).filter((q) => q.n !== n); if (!rest.some((q) => q.nest.kind === 'open' && q.nest.built)) return ['只剩這一座可以住'];
+  const out = []; const left = rest.reduce((k, q) => k + nestCap(q.nest), 0); const w = counts(save).workers; if (left < w) out.push(`別座只住得下 ${left} 隻`);
+  if (save.life.vacation) out.push('休假中'); if (save.hunt) out.push('狩獵還沒結束');
+  return out;
+}
+export function storeNest(save, n, now) {
+  if (storeBlocks(save, n).length) return false;
+  const nest = save.leaf.nests[n]; nest.out = now; if (save.leaf.on === n) save.leaf.on = null;
+  event(save, 'move', `要把${SIDE_NAME[nest.side]}的${nestTitle(nest)}收進倉庫，裡面的螞蟻先搬到別座`, now, false); return true;
+}
+// 裡面都空了：收走。縫好的房間留著，之後擺出來還是原樣
+export function finishStore(save, n, now) {
+  const leaf = save.leaf; const nest = leaf.nests[n]; const side = nest.side; nest.side = null; nest.out = null; nest.site = false; nest.floor = false; if (leaf.on === n) leaf.on = null; arrangeDoors(leaf);
+  event(save, 'move', `${SIDE_NAME[side]}的${nestTitle(nest)}收進倉庫了`, now, false);
+}
+// 收著的巢可以擺在原來那一側或對面
+export const placeSides = (save, n) => { const nest = save.leaf.nests[n]; const free = freeSides(save); return [nest.home, FACING[nest.home]].filter((s) => free.includes(s)); };
+export function placeBlocks(save, n) {
+  const nest = save.leaf && save.leaf.nests[n]; if (!nest || nest.side) return ['不在倉庫裡'];
+  if (save.life.vacation) return ['休假中']; if (save.hunt) return ['狩獵還沒結束']; if (save.leaf.nests.some((q) => q.out)) return ['先等另一座收好'];
+  return placeSides(save, n).length ? [] : [`${SIDE_NAME[nest.home]}和${SIDE_NAME[FACING[nest.home]]}都有巢了`];
+}
+export function placeNest(save, n, side, now) {
+  if (placeBlocks(save, n).length || !placeSides(save, n).includes(side)) return false;
+  const nest = save.leaf.nests[n]; nest.rooms = turnNest(nest, side); nest.home = side; nest.side = side; nest.sig = SIG(nest); if (!nest.built) { nest.floor = true; nest.site = true; nest.work = 0; } arrangeDoors(save.leaf);
+  event(save, 'annex', `從倉庫拿出${nestTitle(nest)}，接在餵食區${SIDE_NAME[side]}`, now, false); return true;
+}
+export const nestTitle = (nest) => (nest.kind === 'dark' ? NESTS.dark.name : NESTS.leaf.name);
+
+const roomWork = (nest, i) => (i ? LEAF.each : LEAF.first) * areaOf(nest.rooms[i]) / LEAF.base;
 const crewPower = (n) => Math.min(LEAF.crew[2], LEAF.crew[0] + LEAF.crew[1] * n);
 // 縫葉子一定要有幼蟲吐絲；餓太久的工蟻也沒力氣縫
-export const sewing = (save, c = counts(save)) => !!save.leaf && save.leaf.site && c.larvae > 0 && save.life.hunger.sugar < 3600 && !save.life.vacation;
+export const sewing = (save, c = counts(save)) => !!save.leaf && !!siteNest(save.leaf) && c.larvae > 0 && save.life.hunger.sugar < 3600 && !save.life.vacation;
 
+// 接下來縫哪一座：還沒有房間的 → 蟻后巢 → 縫到一半的 → 工蟻不夠住時的葉巢
+function nextSite(save, c) {
+  const leaf = save.leaf; const P = placed(leaf).filter(({ nest }) => !nest.out && nest.built < nest.rooms.length);
+  const q = P.find(({ nest }) => !nest.built) || P.find(({ nest }) => nest.kind === 'dark') || P.find(({ nest }) => nest.site)
+    || P.find(({ nest }) => nest.built < LEAF.roomsMin) || (leafCap(leaf) < 2 * (c.workers + 0.5 * c.brood) + 20 ? P[0] : null);
+  if (!q) { leaf.on = null; return; }
+  leaf.on = q.n; if (!q.nest.site) { q.nest.site = true; q.nest.work = 0; }
+}
 // 每一步：工蟻不夠住就接著縫下一間；縫夠了就算一間完成。開著或關著都用同一條規則
 function sew(save, t, away) {
   const leaf = save.leaf; const c = counts(save);
-  if (!leaf.site && leaf.built < leaf.rooms.length && (leaf.built < LEAF.roomsMin || leafCap(leaf) < 2 * (c.workers + 0.5 * c.brood) + 20)) { leaf.site = true; leaf.work = 0; }
+  if (!siteNest(leaf)) nextSite(save, c);
   if (!sewing(save, c)) return;
-  leaf.work = round3(leaf.work + crewPower(c.workers) * LIFE.tick / 60);
-  if (leaf.work < roomWork(leaf, leaf.built)) return;
-  leaf.built++; leaf.site = false; leaf.work = 0;
-  const i = leaf.built - 1; const role = LEAF.fixed[i] || LEAF.nursery[i];
-  event(save, 'leaf', i === 0 ? '工蟻縫好葉巢的第一間，蟻后可以搬進去了' : `工蟻縫好第 ${leaf.built} 間${role ? `：${ROLE_NAME[role]}` : LEAF.royal.includes(i) ? '，又大又安靜' : ''}`, t, away);
+  const { nest, n } = siteNest(leaf);
+  nest.work = round3(nest.work + crewPower(c.workers) * LIFE.tick / 60);
+  if (nest.work < roomWork(nest, nest.built)) return;
+  const doors = openDoors(leaf).length; nest.built++; nest.site = false; nest.work = 0; leaf.on = null;
+  const i = nest.built - 1; const K = kindOf(nest); const role = K.fixed[i] || K.nursery[i]; const name = nestTitle(nest);
+  event(save, 'leaf', i === 0 ? `工蟻縫好${name}的第一間${leaf.queen === null || (nest.kind === 'dark' && !isDark(leaf, leaf.queen)) ? '，蟻后可以搬進去了' : ''}` : `工蟻縫好${name === NESTS.leaf.name ? '' : name + '的'}第 ${nest.built} 間${role ? `：${ROLE_NAME[role]}` : K.royal.includes(i) ? '，又大又安靜' : ''}`, t, away);
+  if (openDoors(leaf).length > doors) event(save, 'leaf', '相鄰的兩座巢打通了，螞蟻不用再繞過餵食區', t, away);
 }
-// 正在縫的那一間：第幾間、縫了幾成、大約還要幾秒、是不是停工中
+// 正在縫的那一間：第幾座、第幾間、縫了幾成、大約還要幾秒、是不是停工中
 export function sewInfo(save) {
-  const leaf = save.leaf; if (!leaf || !leaf.site) return null;
-  const c = counts(save); const need = roomWork(leaf, leaf.built);
-  return { i: leaf.built, share: Math.min(1, leaf.work / need), left: (need - leaf.work) / crewPower(c.workers) * 60, stopped: !sewing(save, c) };
+  const q = save.leaf && siteNest(save.leaf); if (!q) return null;
+  const { nest, n } = q; const c = counts(save); const need = roomWork(nest, nest.built);
+  return { n, i: nest.built, R: refOf(n, nest.built), share: Math.min(1, nest.work / need), left: (need - nest.work) / crewPower(c.workers) * 60, stopped: !sewing(save, c) };
 }
+// 某一座正在縫（或縫到一半）的房間縫了幾成
+export const nestShare = (nest) => (nest.site ? Math.min(1, nest.work / roomWork(nest, nest.built)) : 0);
 
 // 全群都住進葉巢：舊的巢收起來，之後只看 colony.nest
 export function finishLeaf(save, now) {
   const C = save.colony; const c = counts(save);
-  C.nest = { type: 'leaf', id: save.leaf.id };
-  for (const q of C.equipment) if (q.type !== 'leaf' && !q.stored) q.stored = now;
+  C.nest = { type: 'leaf', id: save.leaf.nests[0].id };
+  for (const q of C.equipment) if (q.type !== 'leaf' && q.type !== 'dark' && !q.stored) q.stored = now;
   for (const a of C.ants) delete a.base;
   save.annex = null; save.leaf.meat = 0;
   event(save, 'move', `全群住進葉巢，舊的巢收起來：蟻后 ${c.queens}、工蟻 ${c.workers}、卵 ${c.eggs}、幼蟲 ${c.larvae}、蛹 ${c.pupae}`, now, false);
@@ -790,8 +877,8 @@ export function needs(save) {
   // 蛋白質：工蟻多到能自己狩獵之後才提醒，正在狩獵時不提醒
   const meat = proteinInfo(save);
   if (!save.hunt && c.larvae && c.workers >= HUNT.remindFrom && meat.hours < 1) out.push({ key: 'protein', level: 'warn', text: meat.left > 0 ? '蛋白質快吃完了' : '蛋白質吃完了', where: 'feed' });
-  if (crowded(save)) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}快住滿了`, where: save.leaf ? 'colony' : 'shop' });   // 已經有葉巢時沒有別的巢可買，不要帶去商店
-  if (save.leaf && save.leaf.site && !c.larvae) out.push({ key: 'silk', level: 'warn', text: '沒有幼蟲吐絲，葉巢先停工', where: 'colony' });
+  if (crowded(save)) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}快住滿了`, where: !save.leaf || placed(save.leaf).length < 4 ? 'shop' : 'colony' });
+  if (save.leaf && siteNest(save.leaf) && !c.larvae) out.push({ key: 'silk', level: 'warn', text: '沒有幼蟲吐絲，葉巢先停工', where: 'colony' });
   if (save.colony.nest.type === 'test-tube' && !leafBlocks(save).length) out.push({ key: 'move', level: 'good', text: '可以買葉巢了', where: 'shop' });
   return out;
 }

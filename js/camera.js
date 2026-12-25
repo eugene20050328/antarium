@@ -101,7 +101,7 @@ export class Camera {
     if (!Number.isFinite(this.z)) this.z = 1;
     this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
     this.cx = Math.min(WORLD.w + 40, Math.max(-40, Number.isFinite(this.cx) ? this.cx : 290));
-    this.cy = Math.min(WORLD.h + 60, Math.max(-60, Number.isFinite(this.cy) ? this.cy : 55));
+    this.cy = Math.min(WORLD.h + 60, Math.max(-60 + (this.top || 0), Number.isFinite(this.cy) ? this.cy : 55));
   }
 
   getState() { return { cx: Math.round(this.cx * 100) / 100, cy: Math.round(this.cy * 100) / 100, z: Math.round(this.z * 1000) / 1000 }; }

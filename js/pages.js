@@ -7,8 +7,8 @@ import * as Life from './life.js';
 import { huntStatus } from './hunt.js';
 import { larderSlot } from './geometry.js';
 import { drawNestPreview } from './render.js';
-import { drawLeafNest } from './leafdraw.js';
-import { LEAF_BOX, leafCap, planLeaf } from './leafnest.js';
+import { drawLeafNest, drawLid } from './leafdraw.js';
+import { LEAF_BOX, SIDE_NAME, SLOT, leafCap, nestCap, placed, planLeaf } from './leafnest.js';
 import { h, kv } from './ui.js';
 import { icon } from './icons.js';
 
@@ -79,8 +79,8 @@ export function makePages(state, act) {
   function leafNote(s) {
     const q = Life.sewInfo(s); const out = [];
     if (Life.leafMoving(s) && s.colony.nest.type !== 'leaf') out.push(`${s.colony.ants.filter((a) => a.base === 'leaf').length} 隻已搬進葉巢`);
-    if (q) out.push(q.stopped ? '沒有幼蟲吐絲，先停工' : `正在縫第 ${q.i + 1} 間，${q.left < 90 ? '快好了' : `約 ${lasting(q.left / 3600)}`}`);
-    else if (!out.length) out.push(`葉巢有 ${s.leaf.built} 間房`);
+    if (q) out.push(q.stopped ? '沒有幼蟲吐絲，先停工' : `正在縫${s.leaf.nests[q.n].kind === 'dark' ? '蟻后巢' : ''}第 ${q.i + 1} 間，${q.left < 90 ? '快好了' : `約 ${lasting(q.left / 3600)}`}`);
+    else if (!out.length) out.push(`${placed(s.leaf).length > 1 ? `${placed(s.leaf).length} 座巢，` : '葉巢'}有 ${placed(s.leaf).reduce((n, x) => n + x.nest.built, 0)} 間房`);
     return h('small', { id: 'leafNote' }, out.join('・'));
   }
   function annexNote(s) {
@@ -96,10 +96,15 @@ export function makePages(state, act) {
   // ---------- 商店 ----------
   const art = {};
   function nestArt(type) {
+    if (type === 'dark' && !art.dark) {
+      // 蓋子半開：看得出有蓋子，也看得到裡面
+      const cv = h('canvas', { class: 'nest-preview', id: 'darkPreview', width: 480, height: 360 }); const B = LEAF_BOX.e; const g = cv.getContext('2d'); const k = 480 / (B.x1 - B.x0 + 4);
+      g.fillStyle = '#dcac6d'; g.fillRect(0, 0, 480, 360); g.setTransform(k, 0, 0, k, -(B.x0 - 2) * k, -(B.y0 + 14) * k); drawLeafNest(g, { id: 'shop-dark', kind: 'dark', side: 'e', sig: 'shopd', ...planLeaf('shop', 'e', 'dark'), built: 0, site: false }, k, 1, { mini: true }); drawLid(g, 'e', 0.62); art.dark = cv;
+    }
     if (type === 'leaf' && !art.leaf) {
       // 買來的樣子：空的盒子，只有枝條和葉子
       const cv = h('canvas', { class: 'nest-preview', id: 'leafPreview', width: 480, height: 360 }); const B = LEAF_BOX.e; const g = cv.getContext('2d'); const k = 480 / (B.x1 - B.x0 + 4);
-      g.fillStyle = '#dcac6d'; g.fillRect(0, 0, 480, 360); g.setTransform(k, 0, 0, k, -(B.x0 - 2) * k, -(B.y0 + 14) * k); drawLeafNest(g, { side: 'e', sig: 'shop', ...planLeaf('shop', 'e'), built: 0, site: false, queen: null, next: null }, k, 1, { mini: true }); art.leaf = cv;
+      g.fillStyle = '#dcac6d'; g.fillRect(0, 0, 480, 360); g.setTransform(k, 0, 0, k, -(B.x0 - 2) * k, -(B.y0 + 14) * k); drawLeafNest(g, { id: 'shop', kind: 'open', side: 'e', sig: 'shop', ...planLeaf('shop', 'e'), built: 0, site: false }, k, 1, { mini: true }); art.leaf = cv;
     }
     if (!art[type]) { const cv = h('canvas', { class: 'nest-preview', id: type === 'acrylic' ? 'nestPreview' : 'annexPreview' }); drawNestPreview(cv, type, false); cv.style.height = ''; art[type] = cv; }
     return art[type];
@@ -112,13 +117,14 @@ export function makePages(state, act) {
     if (s.move) {
       const m = Life.moveCensus(s); const all = s.colony.ants.length; const inNest = m.nest.queens + m.nest.workers;
       top.push(h('div', { class: 'box wide' }, h('div', { class: 'feed-name' }, h('b', {}, '搬家中'), h('span', {}, `${inNest}／${all}`)), bar('ok', inNest / all), moveNote(s)));
-    } else if (!s.leaf) {
-      const why = Life.leafBlocks(s);
-      cards.push(card({ pic: nestArt('leaf'), name: NESTS.leaf.name, noteId: 'leafHint', warn: why.length > 0, note: why.length ? first(why) : '空的，工蟻自己縫房間',
-        buttons: [btn('main', { id: 'btnLeaf', disabled: state.readOnly || why.length > 0, onclick: act.beginLeaf }, ...price(NESTS.leaf.price))] }));
     } else {
-      const q = Life.sewInfo(s); const n = s.leaf.rooms.length;
-      cards.push(card({ pic: icon('leaf', 62), name: NESTS.leaf.name, noteId: 'leafState', note: q ? (q.stopped ? '沒有幼蟲吐絲，先停工' : `正在縫第 ${q.i + 1} 間`) : `縫好 ${s.leaf.built} 間，住得下 ${leafCap(s.leaf)} 隻`, buttons: [bar('ok', (s.leaf.built + (q ? q.share : 0)) / n)] }));
+      // 沒有蓋子的葉巢可以重複買；有蓋子的蟻后巢一窩一座
+      const why = Life.leafBlocks(s);
+      cards.push(card({ pic: nestArt('leaf'), name: NESTS.leaf.name, noteId: 'leafHint', warn: why.length > 0, note: why.length ? first(why) : s.leaf ? '再接一座，工蟻自己縫' : '空的，工蟻自己縫房間',
+        buttons: [btn('main', { id: 'btnLeaf', disabled: state.readOnly || why.length > 0, onclick: () => act.beginLeaf('open') }, ...price(NESTS.leaf.price))] }));
+      const no = Life.leafBlocks(s, 'dark'); const have = s.leaf && s.leaf.nests.some((q) => q.kind === 'dark');
+      const dark = card({ pic: nestArt('dark'), name: NESTS.dark.name, noteId: 'darkHint', locked: !s.leaf, warn: !!s.leaf && !have && no.length > 0, note: no.length ? first(no) : '有蓋子，給蟻后和卵住', buttons: [btn('main', { id: 'btnDark', disabled: state.readOnly || no.length > 0, onclick: () => act.beginLeaf('dark') }, ...(have ? ['已經有了'] : price(NESTS.dark.price)))] });
+      if (s.leaf) cards.push(dark); else later.push(dark);
     }
     // 舊的兩種巢不再販售；只有自動測試會打開，用來確認舊存檔搬到一半也能接著搬
     const oldShop = !s.move && !s.leaf && window.__ANTARIUM_OLD_SHOP;
@@ -136,18 +142,33 @@ export function makePages(state, act) {
     // 工蟻：住試管時先算好還差幾隻才能搬家
     const lack = tube && !s.move ? w.lack : 0; const why1 = Life.buyBlock(s, 1); const whyN = lack > 1 ? Life.buyBlock(s, lack) : why1;
     const wait = tube && !s.move && !lack && w.adapting > 0 && w.missing > 0;
-    cards.push(card({ pic: icon('ant', 62), name: '工蟻', noteId: wait ? 'lackOk' : null, warn: !!why1, note: wait ? `${w.adapting} 隻適應完就夠了` : why1 || (w.adapting ? `${w.adapting} 隻適應中` : `${Life.fmtDur(ECON.adaptSeconds)}後開始工作`),
+    cards.push(card({ pic: icon('ant', 62), name: '工蟻', noteId: wait ? 'lackOk' : null, warn: !!why1, note: wait ? `${w.adapting} 隻適應完就夠了` : why1 || (w.adapting ? `${w.adapting} 隻適應中` : `${Life.fmtDur(ECON.adaptSeconds)}後上工`),
       buttons: [lack > 0 ? btn('main', { id: 'btnBuyLack', disabled: state.readOnly || !!whyN, onclick: () => act.buyAnts(lack, true) }, `補 ${lack} 隻`, ...price(lack * p)) : null,
         lack === 1 ? null : btn(lack > 0 ? 'ghost' : 'main', { id: 'btnBuy1', disabled: state.readOnly || !!why1, onclick: () => act.buyAnts(1) }, lack > 0 ? '1 隻' : null, ...price(p))] }));
     const prey = Life.preyBlock(s); const M = HUNT.mealworm;
     cards.push(card({ pic: icon('worm', 66), name: M.name, warn: !!prey, note: prey || `${M.meat.reduce((a, b) => a + b, 0)} 份蛋白質`, buttons: [btn('main', { id: 'btnShopPrey', disabled: state.readOnly || !!prey, onclick: () => act.startPlacing('prey') }, ...price(M.price))] }));
     if (!tube) cards.push(card({ pic: icon('lock', 52), name: '第二種螞蟻', note: '還沒開放', locked: true, buttons: [btn('main', { disabled: true }, '敬請期待')] }));
-    return { title: '商店', kind: 'sheet', coins: s.economy.coins, body: h('div', {}, ...top, h('div', { class: 'cards' }, ...cards, ...later)), help: [
+    return { title: '商店', kind: 'sheet', coins: s.economy.coins, body: h('div', {}, ...top, h('div', { class: 'cards' }, ...cards, ...later), s.leaf ? myNests(s) : null), help: [
       `金幣來自螞蟻：搬回 1 滴食物 +${ECON.income.delivery}、產下 1 顆卵 +${ECON.income.egg}、搬回 1 份獵物 +${ECON.income.meat}。`,
       `有 ${ECON.moveWorkers} 隻適應好的工蟻，就能買葉巢。裡面是空的，工蟻會用幼蟲吐的絲把葉子縫成房間。`,
       '買來的工蟻會從餵食區自己走回巢。自己羽化的不用適應。',
       '每一窩縫出來的房間和通道都不一樣。離開遊戲也會繼續縫，但一定要有幼蟲才有絲。',
+      '巢可以接在餵食區的上下左右。相鄰的兩座縫好後會打通。蟻后巢有蓋子，在房間裡蓋著，走近看才會打開。',
+      '暫時不用的巢可以收進倉庫，縫好的房間會留著，之後擺出來不用重買。',
     ] };
+  }
+
+  // 桌上的每一座巢和倉庫
+  function myNests(s) {
+    const q = Life.sewInfo(s); const rows = []; const alone = s.leaf.nests.length < 2;
+    const row = (nest, n) => {
+      const doing = q && q.n === n; const out = !!nest.out; const why = nest.side ? Life.storeBlocks(s, n) : Life.placeBlocks(s, n); const home = s.leaf.queen !== null && Math.floor(s.leaf.queen / SLOT) === n;
+      const note = !nest.side ? `縫好 ${nest.built} 間` : out ? '裡面的螞蟻正在搬出來' : doing ? (q.stopped ? '沒有幼蟲吐絲，先停工' : `正在縫第 ${q.i + 1} 間`) : `縫好 ${nest.built} 間，住得下 ${nestCap(nest)} 隻`;
+      return h('div', { class: 'nest-row' }, icon(nest.kind === 'dark' ? 'home' : 'leaf', 26), h('div', { class: 'grow' }, h('b', {}, nest.side ? `${SIDE_NAME[nest.side]}的${Life.nestTitle(nest)}` : Life.nestTitle(nest), home && nest.side ? h('span', { class: 'tag' }, '蟻后在這') : null), h('small', { id: n ? null : 'leafState' }, note, !alone && !out && why.length ? `（${why[0]}，還不能${nest.side ? '收' : '擺'}）` : null), nest.side && !out ? bar('ok', (nest.built + (doing ? q.share : 0)) / nest.rooms.length) : null),
+        alone ? null : btn('ghost nest-act', { 'data-nest': n, disabled: state.readOnly || why.length > 0, title: why[0] || null, onclick: () => (nest.side ? act.beginStore(n) : act.beginPlace(n)) }, out ? '搬出中' : nest.side ? '收起來' : '擺出來'));
+    };
+    s.leaf.nests.forEach((nest, n) => { if (nest.side) rows.push(row(nest, n)); }); const kept = s.leaf.nests.map((nest, n) => [nest, n]).filter(([nest]) => !nest.side);
+    return h('div', { class: 'my-nests' }, h('h3', {}, '桌上的巢'), ...rows, kept.length ? h('h3', { id: 'storeTitle' }, '倉庫') : null, ...kept.map(([nest, n]) => row(nest, n)));
   }
 
   // ---------- 設定 ----------
@@ -184,7 +205,7 @@ export function makePages(state, act) {
     wrap.append(h('div', { class: 'btn-row' }, small('btnRecache', '重新準備離線', act.recache)));
     if (s) {
       const L = s.life; const c = countAnts(s); const wf = Life.workforce(s); const use = Life.hourlyUse(s); const cap = Life.storeCap(s); const E = s.economy; const R = L.stats.hunts;
-      wrap.append(h('h3', {}, '族群'), kv([['編號', s.colonyId], ['巢', NESTS[s.colony.nest.type].name + (s.annex ? `＋${NESTS[s.annex.type].name}` : '') + (s.leaf && s.colony.nest.type !== 'leaf' ? '＋葉巢' : '')], ...(s.leaf ? [['葉巢', `縫好 ${s.leaf.built}／${s.leaf.rooms.length} 間，住得下 ${leafCap(s.leaf)} 隻，蟻后在第 ${s.leaf.queen === null ? '—' : s.leaf.queen + 1} 間`]] : []), ['工蟻', `${c.workers}（已適應 ${wf.adapted}・適應中 ${wf.adapting}）`], ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
+      wrap.append(h('h3', {}, '族群'), kv([['編號', s.colonyId], ['巢', NESTS[s.colony.nest.type].name + (s.annex ? `＋${NESTS[s.annex.type].name}` : '') + (s.leaf && s.colony.nest.type !== 'leaf' ? '＋葉巢' : '')], ...(s.leaf ? [['葉巢', `${s.leaf.nests.map((q) => `${q.side ? SIDE_NAME[q.side] : '倉庫'}${q.kind === 'dark' ? '（蟻后巢）' : ''} ${q.built}／${q.rooms.length} 間`).join('、')}；住得下 ${leafCap(s.leaf)} 隻，蟻后在 ${s.leaf.queen === null ? '—' : `第 ${Math.floor(s.leaf.queen / SLOT) + 1} 座第 ${(s.leaf.queen % SLOT) + 1} 間`}`]] : []), ['工蟻', `${c.workers}（已適應 ${wf.adapted}・適應中 ${wf.adapting}）`], ['卵／幼蟲／蛹', `${c.eggs}／${c.larvae}／${c.pupae}`],
         ['累計', `產卵 ${L.stats.laid}・羽化 ${L.stats.eclosed}・死亡 ${L.stats.diedWorkers + L.stats.diedBrood}`], ['建立時間', fmtDateTime(s.createdAt)], ['最後結算', fmtDateTime(s.lastSettledAt)], ['上次儲存', fmtDateTime(s.savedAt)], ['存檔序號', String(s.revision)]]));
       wrap.append(h('h3', {}, '食物'), kv([['巢內糖／水', `${s.colony.store.sugar.toFixed(1)}／${s.colony.store.water.toFixed(1)}，上限 ${cap}`], ['每小時消耗', `糖 ${use.sugar.toFixed(1)}・水 ${use.water.toFixed(1)} 滴`], ['獵物放在', larderText(s) || '—'], ['外出覓食', `${L.trips.length} 隻`],
         ['累計搬回', `糖 ${L.stats.delivered.sugar.toFixed(0)}・水 ${L.stats.delivered.water.toFixed(0)} 滴`], ['狩獵', `成功 ${R.won}・搬回 ${R.meat} 份・損失 ${R.lost} 隻`]]));
@@ -199,7 +220,7 @@ export function makePages(state, act) {
     }
     const link = (id, kind, text) => h('a', { class: 'btn ghost linkbtn', id, href: `${BASE_PATH}?sandbox=${kind}` }, text);
     wrap.append(h('h3', {}, '測試存檔'), h('p', { class: 'small muted' }, '使用另外的資料庫，不會動到正式族群。'),
-      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
+      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), link('goB0', 'b0', '巢：買第二座'), link('goB1', 'b1', '巢：蟻后巢快縫好'), link('goB4', 'b4', '巢：四個方向'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
     return { title: '開發者資料', kind: 'sheet', back: 'settings', body: wrap };
   }
   function larderText(s) {

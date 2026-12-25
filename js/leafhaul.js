@@ -42,8 +42,8 @@ export class LeafHaul {
 
   // 每 0.25 秒：派工、換班。on 為 false 時全部放手（狩獵、停工）
   tick(info, on, ok, pick, workers, sewAt) {
-    const { save, sim } = this.dir; const leaf = save.leaf;
-    if (!info || info.i !== this.room) { this.reset(); this.room = info ? info.i : -1; if (!info) return; this.last = info.share; }
+    const { save, sim } = this.dir; const leaf = info && save.leaf.nests[info.n];
+    if (!info || info.R !== this.room) { this.reset(); this.room = info ? info.R : -1; if (!info) return; this.last = info.share; this.nest = leaf; this.i = info.i; }
     for (const q of this.jobs.values()) for (const id of [...q.team]) if (!on || !ok.has(id) || this.dir.busy(id) || this.dir.weave.has(id)) this.leave(id);
     const D = detailOf(leaf); const wall = D.rooms[info.i].wall; const open = leaf.floor && info.i === 0;
     for (const q of [...this.jobs.values()]) {
@@ -97,9 +97,9 @@ export class LeafHaul {
 
   // 走過去咬住
   gather(q, p) {
-    const { sim, save } = this.dir; q.p = p; let ready = 0;
+    const { sim } = this.dir; q.p = p; let ready = 0;
     if (q.inside) {
-      const [x, y, t] = this.wallAt(save.leaf, this.room, p); const id = q.team[0]; const ag = sim.agents.get(id); if (!ag) return;
+      const [x, y, t] = this.wallAt(this.nest, this.i, p); const id = q.team[0]; const ag = sim.agents.get(id); if (!ag) return;
       sim.setDishTask(id, { x, y }, `leaf:pull:${this.room}:${q.j}`, [x - cos(t) * 9, y - sin(t) * 9], { stand: ag.plan.shape.mandible * ag.plan.L + 0.1, narrow: true, free: () => true });
       if (ag.task && ag.task.docked) { q.s = 'pull'; q.t = 0; q.at = [x, y]; q.pos = null; } else if (q.t > 40) this.end(q);
       return;
@@ -119,7 +119,7 @@ export class LeafHaul {
 
   // 沿著房間外圍走到對面，最後直直靠上去；不會踩過還沒縫好的房間和入口
   route(q, p) {
-    const { save } = this.dir; const leaf = save.leaf; const r = leaf.rooms[0]; const D = detailOf(leaf); const B = LEAF_BOX[leaf.side]; const M = 11;
+    const leaf = this.nest; const r = leaf.rooms[0]; const D = detailOf(leaf); const B = LEAF_BOX[leaf.side]; const M = 11;
     const rel = (x, y) => wrap(Math.atan2(y - r.c[1], x - r.c[0]) - D.from0); const a0 = rel(q.pos.x, q.pos.y); const a1 = rel(p.x, p.y); const r0 = hypot(q.pos.x - r.c[0], q.pos.y - r.c[1]);
     const far = (d) => reach(r, D.from0 + d) + 13; const pts = [[q.pos.x, q.pos.y]];
     for (let k = 1; k <= 36; k++) {
@@ -148,8 +148,8 @@ export class LeafHaul {
 
   // 拉好一片：旁邊還有沒拉的，不用換位置就接著拉；沒有就咬著等同伴縫過來
   next(q, ag) {
-    this.placed.add(q.j); const { save } = this.dir; const wall = detailOf(save.leaf).rooms[this.room].wall; let to = -1; let bd = 4.6;
-    wall.forEach((p, j) => { if (p.covered || p.at <= this.last || this.placed.has(j) || this.jobs.has(j) || (save.leaf.floor && detailOf(save.leaf).plan[j])) return; const d = hypot(p.x - q.at[0], p.y - q.at[1]) - 3.2; if (d < bd) { bd = d; to = j; } });
+    this.placed.add(q.j); const leaf = this.nest; const wall = detailOf(leaf).rooms[this.i].wall; let to = -1; let bd = 4.6;
+    wall.forEach((p, j) => { if (p.covered || p.at <= this.last || this.placed.has(j) || this.jobs.has(j) || (leaf.floor && detailOf(leaf).plan[j])) return; const d = hypot(p.x - q.at[0], p.y - q.at[1]) - 3.2; if (d < bd) { bd = d; to = j; } });
     q.t = 0; if (to < 0) { q.s = 'hold'; return; }
     this.jobs.delete(q.j); q.j = to; q.p = wall[to]; q.k = 0; this.jobs.set(to, q); ag.task.key = `leaf:pull:${this.room}:${to}`;
   }

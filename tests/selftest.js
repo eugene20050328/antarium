@@ -5,7 +5,7 @@ import { buildExport, parseImport } from '../js/backup.js';
 import { SaveStore, ConflictError } from '../js/storage.js';
 import { cleanName, deepClone, checksumOf } from '../js/util.js';
 import { WORLD } from '../js/config.js';
-import { tubeGeometry, testMazeGeometry, inWalkable, regionAt, bodyPlan, bodyCircles, isHeadPart, dishObstacles, blocksGate, pilePoint } from '../js/geometry.js';
+import { tubeGeometry, testMazeGeometry, inWalkable, regionAt, bodyPlan, bodyCircles, isHeadPart, dishObstacles, freeFeeders, blocksGate, pilePoint } from '../js/geometry.js';
 import { NavField, routeLength } from '../js/nav.js';
 import * as Life from '../js/life.js';
 import { LIFE, DISH, ANT_MOTION } from '../js/config.js';
@@ -26,7 +26,7 @@ import { ROOM, PACE } from '../js/config.js';
 import { Renderer } from '../js/render.js';
 import { Camera } from '../js/camera.js';
 import { LEAF } from '../js/config.js';
-import { LEAF_BOX, planLeaf, bestRoom, leafCap, roomRole } from '../js/leafnest.js';
+import { LEAF_BOX, SLOT, planLeaf, bestRoom, leafCap, roomRole, roomAt, planDoor, openDoors, placed, isDark, nestAtPoint } from '../js/leafnest.js';
 import { LeafDirector, tidyFloor } from '../js/weave.js';
 import { ChoreDirector, choreText } from '../js/chores.js';
 import { detailOf, leafEdge } from '../js/leafdraw.js';
@@ -1159,10 +1159,10 @@ async function run() {
     const seen = new Set(); let slow = 0;
     for (const side of ['e', 's']) for (let k = 0; k < 25; k++) {
       const t0 = performance.now(); const L = planLeaf('col-t' + k, side); slow = Math.max(slow, performance.now() - t0); const B = LEAF_BOX[side]; seen.add(JSON.stringify(L.rooms));
-      expect(L.rooms.length === LEAF.sizes.length && L.rooms.every((q) => q.c[0] - q.rx > B.x0 + 5 && q.c[0] + q.rx < B.x1 - 5 && q.c[1] - q.ry > B.y0 + 5 && q.c[1] + q.ry < B.y1 - 5), `${side}${k} 超出盒子`);
+      expect(L.rooms.length === LEAF.kinds.open.sizes.length && L.rooms.every((q) => q.c[0] - q.rx > B.x0 + 5 && q.c[0] + q.rx < B.x1 - 5 && q.c[1] - q.ry > B.y0 + 5 && q.c[1] + q.ry < B.y1 - 5), `${side}${k} 超出盒子`);
       expect(JSON.stringify(planLeaf('col-t' + k, side)) === JSON.stringify(L), '同一窩兩次算出來不同');
       if (k % 6 === 0) {
-        const s = makeSandboxSave('w20', T0); Object.assign(s, { leaf: { side, ...L, sig: 'x' + side + k, built: L.rooms.length, site: false, floor: false, work: 0, queen: 0, next: null, go: false, escort: [], meat: 0 } }); s.colony.nest = { type: 'leaf', id: 'leaf-1' };
+        const s = makeSandboxSave('w20', T0); Object.assign(s, { leaf: { nests: [{ id: 'leaf-1', kind: 'open', side, home: side, ...L, sig: 'x' + side + k, built: L.rooms.length, site: false, floor: false, work: 0, out: null, seen: null }], doors: [], on: null, queen: 0, next: null, go: false, escort: [], meat: 0 } }); s.colony.nest = { type: 'leaf', id: 'leaf-1' };
         const g = sceneGeometry(sceneOf(s), s); const f = new NavField(g); const need = bodyPlan({ size: 11, caste: 'queen' }).pathRadius + ANT_MOTION.margin;
         L.rooms.forEach((q, i) => expect(routeLength(f, 389, 58, q.c[0], q.c[1], need) > 0, `${side}${k} 第 ${i + 1} 間走不到`)); await yieldUI();
       }
@@ -1172,26 +1172,26 @@ async function run() {
   const leafSave = (kind) => { const s = makeSandboxSave(kind, T0); s.colonyId = 'col-00000000-0000-4000-8000-000000000001'; s.colony.ants.forEach((q, i) => { q.id = 'ant-leaf' + String(i).padStart(3, '0'); }); s.feeders = clone(base.feeders); return s; };
   await t('買葉巢：要 20 隻、金幣夠、沒有在狩獵或休假；只扣一次款；住試管接右邊，住壓克力巢接下方', () => {
     expect(Life.leafBlocks(leafSave('w19')).some((q) => q.includes('19 / 20')), '19 隻可以買'); const poor = leafSave('w20'); poor.economy = Life.newEconomy(100); expect(Life.leafBlocks(poor).join() === '金幣還差 140', Life.leafBlocks(poor).join());
-    const s = leafSave('w20'); expect(Life.buyLeaf(s, T0) && !Life.buyLeaf(s, T0) && s.economy.coins === 160 && balanced(s) && s.leaf.side === 'e' && validateSave(s).ok, validateSave(s).errors.join());
+    const s = leafSave('w20'); expect(Life.buyLeaf(s, T0) && !Life.buyLeaf(s, T0) && s.economy.coins === 160 && balanced(s) && s.leaf.nests[0].side === 'e' && validateSave(s).ok, validateSave(s).errors.join());
     const m = leafSave('x60'); const w1 = m.colony.ants[5]; const l1 = m.colony.brood.find((q) => q.stage === 'larva'); m.tend.carry[w1.id] = { b: l1.id, to: 'south' }; Life.buyLeaf(m, T0); expect(!Object.keys(m.tend.carry).length && Math.abs(l1.drop[0] - w1.x) < 0.01 && validateSave(m).ok, '搬到一半的幼蟲沒有放好');
-    const b = leafSave('x60'); expect(Life.buyLeaf(b, T0) && b.leaf.side === 's' && validateSave(b).ok && Life.annexBlocks(b).length && Life.moveBlocks(b).length, '接錯邊或還能買舊的巢');
+    const b = leafSave('x60'); expect(Life.buyLeaf(b, T0) && b.leaf.nests[0].side === 's' && validateSave(b).ok && Life.annexBlocks(b).length && Life.moveBlocks(b).length, '接錯邊或還能買舊的巢');
   });
   await t('縫葉巢的進度：一次、分段、存檔重開三種結算完全相同；關著也會繼續縫', () => {
     const mk = () => { const s = leafSave('x60'); Life.buyLeaf(s, T0); return s; }; const feed = (s) => { s.food.sugarWater = s.food.water = 60; s.colony.store = { sugar: 60, water: 60, protein: 0 }; };
     const H = 3600e3; const a = mk(); feed(a); Life.settle(a, T0 + 3 * H); const b = mk(); feed(b); for (let k = 1; k <= 36; k++) Life.settle(b, T0 + k * H / 12); let c = mk(); feed(c); for (let k = 1; k <= 9; k++) { Life.settle(c, T0 + k * H / 3); const p = prepareSave(clone(c)); expect(p.ok, p.errors.join()); c = p.save; }
-    const key = (s) => JSON.stringify([s.leaf, s.colony, s.economy, s.life.trips]); expect(key(a) === key(b) && key(a) === key(c), '三種結算不同'); expect(a.leaf.built >= 4 && leafCap(a.leaf) > 100, `只縫了 ${a.leaf.built} 間`);
+    const key = (s) => JSON.stringify([s.leaf, s.colony, s.economy, s.life.trips]); expect(key(a) === key(b) && key(a) === key(c), '三種結算不同'); expect(a.leaf.nests[0].built >= 4 && leafCap(a.leaf) > 100, `只縫了 ${a.leaf.nests[0].built} 間`);
   });
   await t('沒有幼蟲就停工，有幼蟲就接著縫；縫到夠住就休息', () => {
-    const s = leafSave('w20'); Life.buyLeaf(s, T0); s.colony.brood = []; s.life.layAcc = 0; Life.settle(s, T0 + 60e3); expect(s.leaf.work === 0 && Life.sewInfo(s).stopped && Life.needs(s).some((q) => q.key === 'silk'), '沒有停工');
-    s.colony.brood.push({ id: 'zz', stage: 'larva', age: 0, dur: 9000, hungry: 0 }); Life.settle(s, T0 + 120e3); expect(s.leaf.work > 0 && !Life.sewInfo(s).stopped, '沒有接著縫');
-    s.leaf.built = 6; s.leaf.site = false; s.leaf.work = 0; s.leaf.floor = false; Life.settle(s, T0 + 180e3); expect(!s.leaf.site, '20 隻縫了 6 間還在縫');
+    const s = leafSave('w20'); Life.buyLeaf(s, T0); s.colony.brood = []; s.life.layAcc = 0; Life.settle(s, T0 + 60e3); expect(s.leaf.nests[0].work === 0 && Life.sewInfo(s).stopped && Life.needs(s).some((q) => q.key === 'silk'), '沒有停工');
+    s.colony.brood.push({ id: 'zz', stage: 'larva', age: 0, dur: 9000, hungry: 0 }); Life.settle(s, T0 + 120e3); expect(s.leaf.nests[0].work > 0 && !Life.sewInfo(s).stopped, '沒有接著縫');
+    Object.assign(s.leaf.nests[0], { built: 6, site: false, work: 0, floor: false }); s.leaf.on = null; Life.settle(s, T0 + 180e3); expect(!s.leaf.nests[0].site, '20 隻縫了 6 間還在縫');
   });
   await t('蟻后挑房間：先住第一間，縫出又深又大的才換；儲藏室和獵物室不會變成蟻后室', () => {
     let hop = 0;
     for (let k = 0; k < 20; k++) {
-      const leaf = { side: k % 2 ? 'e' : 's', ...planLeaf('q' + k, k % 2 ? 'e' : 's'), built: 0, queen: null, next: null }; const path = [];
-      for (leaf.built = 1; leaf.built <= leaf.rooms.length; leaf.built++) { const to = bestRoom(leaf); if (to !== leaf.queen) { expect(!LEAF.fixed[to], '搬進儲藏室'); path.push(to); leaf.queen = to; } }
-      leaf.built = leaf.rooms.length; expect(path[0] === 0 && path.length >= 2 && path[1] === 3 && roomRole(leaf, leaf.queen) === 'queen', path.join('→')); hop += path.length;
+      const nest = { kind: 'open', side: k % 2 ? 'e' : 's', ...planLeaf('q' + k, k % 2 ? 'e' : 's'), built: 0 }; const leaf = { nests: [nest], doors: [], on: null, queen: null, next: null }; const path = [];
+      for (nest.built = 1; nest.built <= nest.rooms.length; nest.built++) { const to = bestRoom(leaf); if (to !== leaf.queen) { expect(!LEAF.kinds.open.fixed[to], '搬進儲藏室'); path.push(to); leaf.queen = to; } }
+      nest.built = nest.rooms.length; expect(path[0] === 0 && path.length >= 2 && path[1] === 3 && roomRole(leaf, leaf.queen) === 'queen', path.join('→')); hop += path.length;
     }
     nests.push(`蟻后平均住過 ${(hop / 20).toFixed(1)} 間`);
   });
@@ -1219,7 +1219,7 @@ async function run() {
   });
   await t('縫好更深的房間：蟻后由工蟻陪著搬過去，卵跟著搬，原本那間變休息室', async () => {
     const r = await runLeaf(leafSave('n3'), 300, { until: (s) => s.leaf.queen === 3 }); const s = r.save; expect(s.leaf.queen === 3 && s.leaf.next === null && !s.leaf.escort.length && roomRole(s.leaf, 0) === 'rest' && r.pen === 0 && r.teleports === 0, r.log.join());
-    const q = s.colony.ants.find((a) => a.caste === 'queen'); const m = s.leaf.rooms[3]; expect(((q.x - m.c[0]) / m.rx) ** 2 + ((q.y - m.c[1]) / m.ry) ** 2 < 1, '蟻后不在新房間');
+    const q = s.colony.ants.find((a) => a.caste === 'queen'); const m = s.leaf.nests[0].rooms[3]; expect(((q.x - m.c[0]) / m.rx) ** 2 + ((q.y - m.c[1]) / m.ry) ** 2 < 1, '蟻后不在新房間');
     const e = s.colony.brood.filter((b) => b.stage === 'egg'); expect(e.filter((b) => b.at === 'L3').length * 2 >= e.length, '卵沒有跟著搬'); expect(!Life.preyBlock(s) && !Life.leafMoving(s), '搬完還說在搬家');
   });
   await t('在葉巢裡狩獵：叫得到人，12 份全部放進獵物室，不穿牆', async () => {
@@ -1227,21 +1227,21 @@ async function run() {
     const r = await runHunt(s0, 'n3', [385, 52], { limit: 500 }); expect(r.ended && r.delivered === 12 && r.pen === 0, `${r.secs} 秒、搬回 ${r.delivered}、穿牆 ${r.pen}`); const p = larderSlot(r.save, 0); expect(p.id === 'L2', p.name); nests.push(`葉巢狩獵 ${Math.round(r.secs)} 秒、最多 ${r.maxGrip} 隻咬住`);
   });
   await t('關閉期間縫好第一間：再開啟時在外面地上的工蟻排進房間，不卡在牆裡', () => {
-    const s = leafSave('n1'); const B = LEAF_BOX.e; s.colony.ants.slice(1, 10).forEach((a, i) => { a.x = B.x0 + 30 + i * 13; a.y = B.y0 + 100 + (i % 3) * 12; }); Life.settle(s, T0 + 20 * 60e3); expect(s.leaf.built >= 1 && s.leaf.floor, '沒有縫好');
-    const n = tidyFloor(s); const g = sceneGeometry(sceneOf(s), s); const sim = new AntSim(g, s.colony.ants, { seed: 'tidy', field: new NavField(g) }); expect(n >= 7 && !s.leaf.floor && sim.stats.repairs === 0 && s.colony.ants.every((a) => !sim.outsideParts(a.id).length), `排了 ${n} 隻、修正 ${sim.stats.repairs}`);
+    const s = leafSave('n1'); const B = LEAF_BOX.e; s.colony.ants.slice(1, 10).forEach((a, i) => { a.x = B.x0 + 30 + i * 13; a.y = B.y0 + 100 + (i % 3) * 12; }); Life.settle(s, T0 + 20 * 60e3); expect(s.leaf.nests[0].built >= 1 && s.leaf.nests[0].floor, '沒有縫好');
+    const n = tidyFloor(s); const g = sceneGeometry(sceneOf(s), s); const sim = new AntSim(g, s.colony.ants, { seed: 'tidy', field: new NavField(g) }); expect(n >= 7 && !s.leaf.nests[0].floor && sim.stats.repairs === 0 && s.colony.ants.every((a) => !sim.outsideParts(a.id).length), `排了 ${n} 隻、修正 ${sim.stats.repairs}`);
   });
   await t('葉巢資料的檢查：房間超出盒子、蟻后住進沒縫好的房間、缺資料都會被拒絕；v5 可以升級', () => {
     const bad2 = (fn) => { const s = clone(leafSave('n3')); fn(s); return !validateSave(s).ok; };
-    expect(validateSave(leafSave('n3')).ok && bad2((s) => { s.leaf.rooms[1].c[0] = 9; }) && bad2((s) => { s.leaf.queen = 5; }) && bad2((s) => { s.leaf = null; }) && bad2((s) => { s.colony.brood[0].at = 'L7'; }) && bad2((s) => { s.leaf.escort = ['ant-none']; }) && bad2((s) => { s.life.diary = [[2, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1, 1]]; }), '有壞資料沒被擋下');
+    expect(validateSave(leafSave('n3')).ok && bad2((s) => { s.leaf.nests[0].rooms[1].c[0] = 9; }) && bad2((s) => { s.leaf.queen = 5; }) && bad2((s) => { s.leaf = null; }) && bad2((s) => { s.colony.brood[0].at = 'L7'; }) && bad2((s) => { s.leaf.escort = ['ant-none']; }) && bad2((s) => { s.life.diary = [[2, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1, 1]]; }), '有壞資料沒被擋下');
     const old = clone(leafSave('x280')); old.formatVersion = 5; delete old.leaf; delete old.life.diary; const p = prepareSave(old); expect(p.ok && p.migrated && p.save.leaf === null && p.save.life.diary.length === 0 && JSON.stringify(p.save.colony) === JSON.stringify(old.colony), p.errors.join());
   });
   // 拉葉子、閒著的工蟻、休息時不重疊（0.9.8）
   await t('拉葉子的工蟻真的咬著葉緣，把散落的葉子拖到牆邊；狩獵或停工就放手，不穿牆、不瞬移', async () => {
     const s = leafSave('x280'); const keep = new Set(s.colony.ants.filter((a) => a.caste === 'worker').slice(0, 120).map((a) => a.id)); s.colony.ants = s.colony.ants.filter((a) => a.caste === 'queen' || keep.has(a.id)); s.economy = Life.newEconomy(400); s.life.trips = []; expect(!Life.leafBlocks(s).length, Life.leafBlocks(s).join());
-    Life.buyLeaf(s, T0); const D = detailOf(s.leaf); const g = sceneGeometry(sceneOf(s), s); const f = new NavField(g); f.setObstacles(dishObstacles(s.feeders)); const sim = new AntSim(g, s.colony.ants, { seed: 'haul', field: f }); const dir = new LeafDirector(s, sim); const L = dir.leaves; let far = 0; let drag = 0; let most = 0; let pen = 0; let empty = 0; const moved = new Set(); const start = new Map(s.colony.ants.map((a) => [a.id, [a.x, a.y]])); let jump = 0;
+    Life.buyLeaf(s, T0); const D = detailOf(s.leaf.nests[0]); const g = sceneGeometry(sceneOf(s), s); const f = new NavField(g); f.setObstacles(dishObstacles(s.feeders)); const sim = new AntSim(g, s.colony.ants, { seed: 'haul', field: f }); const dir = new LeafDirector(s, sim); const L = dir.leaves; let far = 0; let drag = 0; let most = 0; let pen = 0; let empty = 0; const moved = new Set(); const start = new Map(s.colony.ants.map((a) => [a.id, [a.x, a.y]])); let jump = 0;
     for (let k = 1; k <= 150 * 30; k++) {
       sim.step(1 / 30); for (const a of s.colony.ants) { const p = start.get(a.id); jump = Math.max(jump, Math.hypot(a.x - p[0], a.y - p[1])); p[0] = a.x; p[1] = a.y; }
-      if (k % 8 === 0) { s.leaf.work += 100 / (240 * 30 / 8); dir.tick(T0 + k * 33); }
+      if (k % 8 === 0) { s.leaf.nests[0].work += 100 / (240 * 30 / 8); dir.tick(T0 + k * 33); }
       if (k % 30 === 0) for (const q of L.jobs.values()) { if (q.s !== 'drag') continue; moved.add(q.j); most = Math.max(most, q.team.length); q.team.forEach((id, n) => { const a = s.colony.ants.find((x) => x.id === id); drag++; const m = 0.455 * a.size; const x = a.x + Math.cos(a.a) * m - q.pos.x; const y = a.y + Math.sin(a.a) * m - q.pos.y; const u = x * Math.cos(q.pos.a) + y * Math.sin(q.pos.a); const v = Math.abs(-x * Math.sin(q.pos.a) + y * Math.cos(q.pos.a)); far = Math.max(far, v - leafEdge(q.p, u, q.side)); if (sim.outsideParts(id).length) pen++; }); }
       if (k % 30 === 0) for (const a of s.colony.ants) { const tk = sim.taskOf(a.id); if (tk && /^leaf:(get|drag|hold|pull)/.test(tk.key) && !L.has(a.id)) empty++; }
       if (k % 900 === 0) await yieldUI();
@@ -1259,6 +1259,66 @@ async function run() {
     const share = busy / n; expect(share > 0.36 && share < 0.58 && kinds.size >= 5 && pen === 0 && sim.stats.teleports === 0, `${Math.round(share * 100)}%、${[...kinds].join()}、穿牆 ${pen}`); expect(over / still < 0.1, `休息的 ${still} 次裡有 ${over} 次疊著`);
     const j = C.jobs.find((q) => q.kind === 'feed'); const id = j.ids[1]; sim.setTask(id, ...duoG.home, 'sugar:out'); C.tick(sceneOf(s)); expect(!C.jobs.includes(j) && sim.taskOf(id).key === 'sugar:out' && !(sim.taskOf(j.ids[0]) || { key: '' }).key.startsWith('chore'), '叫不走'); s.move = {}; C.tick(sceneOf(s)); expect(!C.jobs.length && ![...sim.agents.values()].some((ag) => ag.task && ag.task.key.startsWith('chore')), '搬家時沒有放手');
     nests.push(`有事做 ${Math.round(share * 100)}%，休息時重疊 ${Math.round(over / still * 100)}%`);
+  });
+  // 好幾座巢（0.10.8）
+  await t('四個方向、兩種巢的配置都排得下；相鄰的兩座接得起短管，蟻后每一間都走得到', async () => {
+    const need = bodyPlan({ size: 11, caste: 'queen' }).pathRadius + ANT_MOTION.margin; let doors = 0; let far = 0;
+    for (let k = 0; k < 6; k++) {
+      const kinds = ['open', 'dark', 'open', 'open']; const nests = ['s', 'e', 'w', 'n'].map((side, i) => { const L = planLeaf(`m${k}-${i}`, side, kinds[i]); const B = LEAF_BOX[side]; expect(L.rooms.every((q) => q.c[0] - q.rx > B.x0 && q.c[0] + q.rx < B.x1 && q.c[1] - q.ry > B.y0 && q.c[1] + q.ry < B.y1), `${side} 超出盒子`); return { id: 'leaf-' + (i + 1), kind: kinds[i], side, home: side, ...L, sig: `m${k}${i}`, built: L.rooms.length, site: false, floor: false, work: 0, out: null, seen: null }; });
+      const s = makeSandboxSave('w20', T0); s.leaf = { nests, doors: [], on: null, queen: 0, next: null, go: false, escort: [], meat: 0 }; s.colony.nest = { type: 'leaf', id: 'leaf-1' }; Life.arrangeDoors(s.leaf); doors += openDoors(s.leaf).length;
+      const g = sceneGeometry(sceneOf(s), s); const f = new NavField(g); expect(new Set(g.regions.map((q) => q.id)).size === g.regions.length, '區域代號重複');
+      nests.forEach((q, n) => q.rooms.forEach((m, i) => { const d = routeLength(f, 389, 58, m.c[0], m.c[1], need); expect(d > 0, `第 ${k} 組 ${q.side} 第 ${i + 1} 間走不到`); far = Math.max(far, d); }));
+      for (const d of openDoors(s.leaf)) { const p = roomAt(s.leaf, d.a).c; const q = roomAt(s.leaf, d.b).c; const straight = Math.hypot(p[0] - q[0], p[1] - q[1]); const len = routeLength(f, p[0], p[1], q[0], q[1], need); expect(len > 0 && len < straight * 1.7 + 30, `短管沒有比較近：${len}／${straight}`); }
+      await yieldUI();
+    }
+    expect(doors >= 22, `24 個相鄰的位置只接起 ${doors} 個`); nests.push(`打通 ${doors}／24，最遠的房間 ${far.toFixed(0)} mm`);
+  });
+  await t('買第二座：要先全群住進來、縫好 4 間；四邊各一座；蟻后巢只有一座；扣款正確', () => {
+    const early = leafSave('n3'); early.economy = Life.newEconomy(2000); expect(Life.leafBlocks(early, 'dark').join().includes('再縫 1 間'), Life.leafBlocks(early, 'dark').join());
+    const s = leafSave('b0'); s.economy = Life.newEconomy(2000); expect(Life.freeSides(s).join() === 'n,w,e' && !Life.buyLeaf(s, T0, { kind: 'dark', side: 's' }), '同一側可以擺兩座');
+    expect(Life.buyLeaf(s, T0, { kind: 'dark', side: 'e' }) && s.economy.coins === 1700 && s.leaf.on === 1 && s.leaf.doors.length === 1 && validateSave(s).ok, validateSave(s).errors.join());
+    expect(Life.leafBlocks(s, 'dark').join() === '已經有蟻后巢了' && Life.leafBlocks(s).join().includes('還沒縫好第一間'), Life.leafBlocks(s).join()); Object.assign(s.leaf.nests[1], { built: 1, site: false, floor: false, work: 0 }); s.leaf.on = null;
+    expect(Life.buyLeaf(s, T0, { side: 'w' }) && Object.assign(s.leaf.nests[2], { built: 1, site: false, floor: false }) && Life.buyLeaf(s, T0, { side: 'n' }) && s.economy.coins === 1220 && balanced(s) && validateSave(s).ok, validateSave(s).errors.join()); Object.assign(s.leaf.nests[3], { built: 1, floor: false, site: false });
+    expect(Life.leafBlocks(s).join() === '四個方向都擺滿了', Life.leafBlocks(s).join()); expect(new Set(s.leaf.nests.map((q) => JSON.stringify(q.rooms))).size === 4, '有兩座長得一樣');
+    const two = leafSave('w20'); expect(Life.freeSides(two).join() === 'n,e,s' && leafSave('x60') && Life.freeSides(leafSave('x60')).join() === 'n,w,s', Life.freeSides(two).join());
+  });
+  const runMany = async (s0, secs, { until = null, at = {}, reopen = 0 } = {}) => {
+    // 照遊戲的做法跑好幾座巢：移動、縫葉子、結算、換場景、中途重開
+    let s = s0; const o = { pen: 0, teleports: 0, repairs: 0, log: [] }; let geom; let field; let sim; let dir; let ch; let scene; const ids = s.colony.ants.map((a) => a.id);
+    const set = () => { scene = sceneOf(s); geom = sceneGeometry(scene, s); field = new NavField(geom); field.setObstacles(dishObstacles(s.feeders)); if (sim) { const n = sim.stats.repairs; sim.setScene(geom, field); if (sim.stats.repairs > n) o.log.push(`${scene.slice(0, 40)} 挪動 ${sim.stats.repairs - n} 隻`); dir.refresh(true); } };
+    const open = () => { if (sim) { o.teleports += sim.stats.teleports; o.repairs += sim.stats.repairs; } sim = null; tidyFloor(s); set(); sim = new AntSim(geom, s.colony.ants, { seed: 'many', field }); dir = new LeafDirector(s, sim); ch = new ChoreDirector(s, sim); };
+    open();
+    for (let k = 1; k <= secs * 30; k++) {
+      sim.step(1 / 30); const now = T0 + Math.round(k * 1000 / 30);
+      if (k % 30 === 0) { s.colony.store.sugar = s.colony.store.water = 200; Life.settle(s, now); Life.markActive(s, now); if (sim.ants !== s.colony.ants || sim.agents.size !== s.colony.ants.length) sim.setAnts(s.colony.ants); for (const a of s.colony.ants) if (sim.outsideQuick(a.id).length) o.pen++; if (at[k / 30]) { at[k / 30](s, now); if (sceneOf(s) !== scene) set(); } }
+      if (k % 8 === 0) { const r = dir.tick(now); if (r.room) o.log.push(`${r.room.s}${r.room.i}`); if (r.stored !== undefined) { o.log.push('stored'); o.stored = k / 30; } if (sceneOf(s) !== scene) set(); ch.tick(scene); }
+      if (reopen && k % (reopen * 30) === 0) { const p = prepareSave(clone(s)); expect(p.ok, `第 ${k / 30} 秒的存檔無效：${p.errors.join('；')}`); s = p.save; open(); }
+      if (until && until(s, o)) { o.done = k / 30; break; }
+      if (k % 900 === 0) await yieldUI();
+    }
+    o.teleports += sim.stats.teleports; o.repairs += sim.stats.repairs; expect(ids.every((id) => s.colony.ants.some((a) => a.id === id)), '有螞蟻不見了'); return { ...o, save: s, sim, geom };
+  };
+  for (const reopen of [0, 9]) await t(`蟻后巢第一間縫好：蟻后由短管走過去，卵跟著搬；幼蟲室縫好後幼蟲也過去${reopen ? `（每 ${reopen} 秒關掉重開）` : ''}`, async () => {
+    const s0 = makeSandboxSave('b1', T0); const r = await runMany(s0, 330, { reopen, at: reopen ? {} : { 200: (s) => { const q = s.leaf.nests[1]; if (q.site) q.work = 1e4; } }, until: (s) => isDark(s.leaf, s.leaf.queen) && s.leaf.next === null && (reopen || s.colony.brood.filter((b) => b.stage === 'larva').every((b) => b.at === 'L21')) });
+    const s = r.save; const q = s.colony.ants.find((a) => a.caste === 'queen'); expect(r.done && isDark(s.leaf, s.leaf.queen) && nestAtPoint(s.leaf, q.x, q.y).n === 1 && s.colony.brood.filter((b) => b.stage === 'egg').some((b) => b.at === 'L' + s.leaf.queen), `${r.log.join()}；蟻后在 ${s.leaf.queen}`);
+    expect(r.pen === 0 && r.teleports === 0 && r.repairs === 0 && validateSave(s).ok, `穿牆 ${r.pen}、瞬移 ${r.teleports}、修正 ${r.repairs}；${r.log.join()}`); nests.push(`搬進蟻后巢${reopen ? '（重開）' : ''} ${Math.round(r.done)} 秒`);
+  });
+  await t('收進倉庫：裡面的先搬到別座、都空了才收；擺到對面形狀不變、不用再付錢；住不下時不能收', async () => {
+    const s0 = makeSandboxSave('b4', T0); const cap = leafCap(s0.leaf); const w = Life.counts(s0).workers; expect(Life.storeBlocks(s0, 0).join().includes('只住得下') === (cap - 323 < w), Life.storeBlocks(s0, 0).join()); expect(!Life.storeBlocks(s0, 3).length, Life.storeBlocks(s0, 3).join());
+    const coins = s0.economy.coins; const rooms = JSON.stringify(s0.leaf.nests[3].rooms.map((q) => [q.rx, q.ry]));
+    const r = await runMany(s0, 260, { at: { 3: (s, now) => Life.storeNest(s, 3, now) }, until: (s, o) => o.stored }); const s = r.save; expect(r.stored && s.leaf.nests[3].side === null && placed(s.leaf).length === 3 && r.repairs === 0 && r.pen === 0 && r.teleports === 0 && validateSave(s).ok, `${r.log.join()}；修正 ${r.repairs}、穿牆 ${r.pen}；${validateSave(s).errors.join()}`);
+    expect(Life.placeSides(s, 3).join() === 'n' && Life.placeNest(s, 3, 'n', T0 + 3e5) && s.leaf.nests[3].built === 3 && validateSave(s).ok, '擺不回來');
+    const a = leafSave('b0'); a.economy = Life.newEconomy(3000); Life.buyLeaf(a, T0, { side: 'w' }); Object.assign(a.leaf.nests[1], { built: 2, site: false, floor: false }); a.leaf.on = null; Life.finishStore(a, 1, T0); expect(Life.placeSides(a, 1).join() === 'w,e' && Life.placeNest(a, 1, 'e', T0) && a.leaf.nests[1].side === 'e' && a.leaf.nests[1].built === 2 && validateSave(a).ok, validateSave(a).errors.join());
+    const g = sceneGeometry(sceneOf(a), a); const f = new NavField(g); expect(a.leaf.nests[1].rooms.slice(0, 2).every((q) => routeLength(f, 389, 58, q.c[0], q.c[1], 2.3) > 0), '換到對面後走不進去'); expect(s.economy.coins >= coins && JSON.stringify(s.leaf.nests[3].rooms.map((q) => [q.rx, q.ry])) === rooms, '大小變了'); nests.push(`收進倉庫 ${Math.round(r.stored)} 秒`);
+  });
+  await t('四邊都接了巢：擋到出入口的盤子會移到旁邊，兩個盤子都走得到，沒擋到的不動', () => {
+    const s = makeSandboxSave('b4', T0); const sc = sceneOf(s); const g = sceneGeometry(sc, s); const f = new NavField(g); const gates = [[389, 26], [389, 92], [348, 43], [430, 58]];
+    for (const [x, y] of gates) for (const k of ['sugar', 'water']) { const from = { sugar: { x: 366, y: 70, dist: 1 }, water: { x: 410, y: 76, dist: 1 }, [k]: { x, y, dist: 1 } }; const q = freeFeeders(from, sc, s.colony.ants); expect(q && !freeFeeders(q, sc) && !blocksGate(q[k].x, q[k].y, sc), `${k} ${x},${y} 沒有移開`); f.setObstacles(dishObstacles(q)); for (const w of ['sugar', 'water']) expect(routeLength(f, ...g.home, q[w].x, q[w].y, 2) > 0, `${k} ${x},${y} 之後 ${w} 走不到`); }
+    expect(freeFeeders(freeFeeders(Life.defaultFeeders(), sc) || Life.defaultFeeders(), sc) === null && freeFeeders(Life.defaultFeeders(), 'tube') === null, '沒擋到也移動了');
+  });
+  await t('v6（0.9.8）的存檔升級：第一座葉巢、蟻后的房間、卵和幼蟲的位置都不變', () => {
+    const s = clone(leafSave('n3')); const q = s.leaf.nests[0]; const v6 = clone(s); v6.formatVersion = 6; v6.leaf = { id: q.id, boughtAt: q.boughtAt, side: q.side, rooms: q.rooms, pipes: q.pipes, sig: q.sig, built: q.built, site: q.site, work: q.work, floor: q.floor, seen: q.seen, queen: 0, next: null, go: false, escort: [], meat: 0 };
+    const p = prepareSave(v6); expect(p.ok && p.migrated && p.save.formatVersion === FORMAT_VERSION && JSON.stringify(p.save.leaf) === JSON.stringify(s.leaf) && JSON.stringify(p.save.colony) === JSON.stringify(s.colony), p.errors.join() || JSON.stringify(p.save.leaf).slice(0, 300));
   });
   await t('每天記一筆數量：一次結算和分段結算相同；兩年後不再變大', () => {
     const a = leafSave('w20'); const b = clone(a); const D = 86400e3; Life.settle(a, T0 + 5 * D); for (let k = 1; k <= 60; k++) Life.settle(b, T0 + k * D / 12); expect(a.life.diary.length === 5 && JSON.stringify(a.life.diary) === JSON.stringify(b.life.diary) && a.life.diary[0][0] === 1, JSON.stringify(a.life.diary));

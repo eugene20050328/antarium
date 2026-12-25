@@ -1,7 +1,7 @@
 // 共用幾何：可走區域與螞蟻身體尺寸
 // 繪圖（render.js）、移動（sim.js）與測試都讀這一份資料，不各自寫死數字。
 import { WORLD, DISH, HUNT, LEAF } from './config.js';
-import { LEAF_BOX, PIPE_HALF, ROLE_NAME, leafDepth, pipeLine, pipePoly, roomFor, roomPoly as leafRoomPoly, roomRole } from './leafnest.js';
+import { LEAF_BOX, PIPE_HALF, ROLE_NAME, SLOT, builtRefs, doorLine, isDark, leafDepth, nestCap, nestOf, openDoors, pipeLine, pipePoly, placed, refOf, roomAt, roomFor, roomPoly as leafRoomPoly, roomRole, roomsFor } from './leafnest.js';
 
 const T = WORLD.tube;
 
@@ -73,11 +73,11 @@ const SOUTH_ROOM = { name: '蛹室', broodPile: { x0: 572, x1: 591, y0: 90, y1: 
 export const SITES = { old: TUBE_HOME, nest: ACRYLIC_HOME, east: EAST_ROOM, south: SOUTH_ROOM, annex: PLASTER_HOME };
 
 // ---------- 葉巢 ----------
-// 住處代號：L0、L1… 是葉巢的第幾間
-export const isLeafRoom = (key) => /^L\d$/.test(key || '');
+// 住處代號：L 加上房間代號（第幾座 × 20 ＋ 第幾間）
+export const isLeafRoom = (key) => /^L\d{1,3}$/.test(key || '');
 export function siteInfo(save, key) {
   if (!isLeafRoom(key)) return SITES[key];
-  const i = +key.slice(1); const leaf = save.leaf; const { c: [x, y], rx, ry } = leaf.rooms[i]; const role = roomRole(leaf, i); const solo = role === 'pupa' || role === 'larva' ? role : undefined;
+  const R = +key.slice(1); const leaf = save.leaf; const { c: [x, y], rx, ry } = roomAt(leaf, R); const role = roomRole(leaf, R); const solo = role === 'pupa' || role === 'larva' ? role : undefined;
   return {
     name: ROLE_NAME[role],
     queenZone: { x0: x - rx * 0.5, x1: x + rx * 0.5, y0: y - ry * 0.5, y1: y - ry * 0.02 },
@@ -89,7 +89,7 @@ export function siteInfo(save, key) {
 export function leafHome(save) {
   const leaf = save.leaf; const q = leaf.next === null ? leaf.queen : leaf.next; const main = siteInfo(save, 'L' + (q === null ? 0 : q)); const store = roomFor(leaf, 'store');
   const now = leaf.go || leaf.queen === null ? main : siteInfo(save, 'L' + leaf.queen);      // 還沒出發時，蟻后待在原本的房間
-  return { ...main, queenZone: now.queenZone, home: store === null ? main.home : [leaf.rooms[store].c[0], leaf.rooms[store].c[1] + 2] };
+  const c = store !== null && roomAt(leaf, store).c; return { ...main, queenZone: now.queenZone, home: store === null ? main.home : [c[0], c[1] + 2] };
 }
 
 // 位置屬於哪裡：試管內 old／壓克力巢內 nest／兩者之間（管口、覓食區、連接管）between
@@ -210,19 +210,21 @@ export const tubeOut = (save) => !(save && save.colony.equipment.some((q) => q.t
 
 // 目前這份存檔使用哪個場景：
 // tube 住試管｜acrylic 壓克力巢＋試管（搬家中、還沒收走）｜nest 壓克力巢｜duo 再加石膏巢｜duo-tube 石膏巢已接上但試管還沒收走
-// 接上葉巢後，在後面加上「+接在哪一側、縫好幾間、有沒有正在縫、這一窩的代號」；tubes 是拔掉棉塞的試管，bare 是只剩葉巢
+// 接上葉巢後，每一座在後面加上「+接在哪一側、第幾座.縫好幾間、有沒有正在縫@這一座的代號」；tubes 是拔掉棉塞的試管，bare 是只剩葉巢
 export function sceneOf(save) {
   const out = tubeOut(save); const leaf = save && save.leaf;
   if (save && !leaf && save.annex) return out ? 'duo-tube' : 'duo';
   if (!leaf) return save && (save.move || save.colony.nest.type === 'acrylic') ? (out ? 'acrylic' : 'nest') : 'tube';
   const base = save.colony.nest.type === 'leaf' ? 'bare' : save.annex ? (out ? 'duo-tube' : 'duo') : save.colony.nest.type === 'acrylic' ? (out ? 'acrylic' : 'nest') : 'tubes';
-  return `${base}+${leaf.side}${leaf.built}${leaf.floor ? 'f' : ''}${leaf.site ? 's' : ''}@${leaf.sig}`;
+  return `${base}+${placed(leaf).map(({ nest: q, n }) => `${q.side}${n}${q.kind === 'dark' ? 'd' : ''}.${q.built}${q.floor ? 'f' : ''}${q.site ? 's' : ''}@${q.sig}`).join('/')}`;
 }
 // 這個場景擺了哪些東西
 export function partsOf(scene) {
   const [base, extra] = scene.split('+');
-  return { base, tube: ['tube', 'tubes', 'acrylic', 'duo-tube'].includes(base), plug: base === 'tube', acrylic: ['acrylic', 'nest', 'duo', 'duo-tube'].includes(base), plaster: base.startsWith('duo'), leaf: extra ? extra[0] : null };
+  return { base, tube: ['tube', 'tubes', 'acrylic', 'duo-tube'].includes(base), plug: base === 'tube', acrylic: ['acrylic', 'nest', 'duo', 'duo-tube'].includes(base), plaster: base.startsWith('duo'), leaf: extra ? extra.split('/').map((q) => q[0]).join('') : null };      // leaf：葉巢接在哪幾側，例如 'es'
 }
+// 桌面後緣在哪裡：左邊或上方有巢時，桌子要往後延伸
+export const deskTop = (scene) => (/[wn]/.test(partsOf(scene).leaf || '') ? -188 : 0);
 const oldGeometry = (scene) => (scene === 'duo' || scene === 'duo-tube' ? duoGeometry(scene === 'duo-tube') : scene === 'acrylic' || scene === 'nest' ? acrylicGeometry(scene === 'acrylic') : tubeGeometry());
 // save 只有葉巢的場景才需要
 export function sceneGeometry(scene, save = null) {
@@ -234,43 +236,67 @@ export function sceneGeometry(scene, save = null) {
     const a = acrylicGeometry(p.tube); const keep = new Set(['tube-dry', 'tube-mouth', 'outworld', 'tube']);
     g = { ...a, regions: a.regions.filter((r) => keep.has(r.id)), portals: a.portals.filter((q) => keep.has(q.id)), homes: p.tube ? { old: TUBE_HOME } : {}, ...(p.tube ? TUBE_HOME : {}), approach: [WORLD.outworld.x0 + 9, T.cy] };
   }
-  const leaf = save.leaf; const L = leafParts(leaf); const home = leafHome(save); const moved = leaf.queen !== null;
+  const leaf = save.leaf; const L = leafParts(leaf); const home = leafHome(save); const moved = leaf.queen !== null; const store = roomFor(leaf, 'store');
   return {
-    ...g, id: scene, name: '葉巢＋覓食區', regions: [...g.regions, ...L.regions], portals: [...g.portals, ...L.portals], homes: { ...g.homes, leaf: home },
-    ...(moved ? { queenZone: home.queenZone, broodPile: home.broodPile, home: home.home, spawn: home.spawn, approach: L.approach } : {}),
+    ...g, id: scene, name: '葉巢＋覓食區', regions: [...g.regions, ...L.regions], portals: [...g.portals, ...L.portals], homes: { ...g.homes, leaf: home }, nests: L.nests,
+    ...(moved ? { queenZone: home.queenZone, broodPile: home.broodPile, home: home.home, spawn: home.spawn, approach: L.approach[store === null ? Math.floor((leaf.queen || 0) / SLOT) : Math.floor(store / SLOT)] || L.approach.find(Boolean) } : {}),
   };
 }
 
-// 葉巢的可走範圍：縫好的房間與通道，加上正在縫的那一間（site：可以進去施工，但不在那裡休息）。
-// 第一間還沒縫好時（floor），整個盒子的地面都能走
+// 覓食區的牆上，通往某一側的開口
+export function gateOf(side) { const { gate, dir: [dx, dy] } = LEAF_BOX[side]; const O = WORLD.outworld; return { x: dx ? (dx > 0 ? O.x1 : O.x0) : gate[0], y: dx ? gate[1] : dy > 0 ? O.y1 : O.y0, dx, dy }; }
+
+// 葉巢的可走範圍：每一座縫好的房間與通道，加上正在縫的那一間（site：可以進去施工，但不在那裡休息），以及相鄰兩座打通的短管。
+// 一座巢的第一間還沒縫好時（floor），整個盒子的地面都能走
 function leafParts(leaf) {
-  const B = LEAF_BOX[leaf.side]; const [dx, dy] = B.dir; const O = WORLD.outworld; const n = leaf.built + (leaf.site ? 1 : 0); const regions = []; const portals = [];
-  const usable = leaf.pipes.map((p, i) => [p, i]).filter(([p]) => p.b < n);
-  // 入口：從覓食區的牆進到第一間
-  const gx = dx ? O.x1 : B.gate[0]; const gy = dx ? B.gate[1] : O.y1;
-  for (let i = 0; i < n; i++) regions.push({ id: 'L' + i, zone: 'leaf', name: ROLE_NAME[roomRole(leaf, i)], poly: leafRoomPoly(leaf.rooms[i]), ...(i >= leaf.built ? { corridor: true, site: true } : {}) });
-  for (const [p, i] of usable) {
-    const L = pipeLine(leaf, p); const c = Math.cos(L.t); const s = Math.sin(L.t);
-    if (p.a < 0) {
-      const Z = [L.mouth[0] + dx * 3, L.mouth[1] + dy * 3]; const h = PIPE_HALF;
-      regions.push({ id: 'leaf-in', zone: 'passage', corridor: true, name: '透明管', poly: dx ? rectPoly(gx - 2, gy - h, Z[0], gy + h) : rectPoly(gx - h, gy - 2, gx + h, Z[1]) });
-      portals.push({ id: 'leaf-in', axis: dx ? 'h' : 'v', half: PIPE_HALF, a: 'outworld', b: 'L0', pa: [gx - dx * (PORTAL_IN + 1), gy - dy * (PORTAL_IN + 1)], pb: L.to });
-      continue;
-    }
-    regions.push({ id: 'LP' + i, zone: 'leaf', corridor: true, name: '通道', poly: pipePoly(leaf, p), ...(p.b >= leaf.built ? { site: true } : {}) });
-    portals.push({ id: 'LP' + i, axis: 'n', nx: -s, ny: c, half: PIPE_HALF, a: 'L' + p.a, b: 'L' + p.b, pa: L.from, pb: L.to });
+  const regions = []; const portals = []; const approach = []; const nests = [];
+  for (const { nest, n: k } of placed(leaf)) {
+    const B = LEAF_BOX[nest.side]; const n = nest.built + (nest.site ? 1 : 0); const id = (i) => 'L' + refOf(k, i);
+    const { x: gx, y: gy, dx, dy } = gateOf(nest.side); approach[k] = [gx - dx * 8, gy - dy * 8]; nests.push({ n: k, box: B, dark: nest.kind === 'dark', weight: nest.out ? 0 : nestCap(nest) });
+    for (let i = 0; i < n; i++) regions.push({ id: id(i), zone: 'leaf', name: ROLE_NAME[roomRole(leaf, refOf(k, i))], poly: leafRoomPoly(nest.rooms[i]), ...(i >= nest.built ? { corridor: true, site: true } : {}) });
+    nest.pipes.forEach((p, i) => {
+      if (p.b >= n) return;
+      const L = pipeLine(nest, p); const c = Math.cos(L.t); const s = Math.sin(L.t); const h = PIPE_HALF;
+      if (p.a < 0) {
+        const Z = [L.mouth[0] + dx * 3, L.mouth[1] + dy * 3]; const A = [gx - dx * 2, gy - dy * 2]; const [x0, x1] = dx ? [Math.min(A[0], Z[0]), Math.max(A[0], Z[0])] : [gx - h, gx + h]; const [y0, y1] = dx ? [gy - h, gy + h] : [Math.min(A[1], Z[1]), Math.max(A[1], Z[1])];
+        regions.push({ id: 'leaf-in' + k, zone: 'passage', corridor: true, name: '透明管', poly: rectPoly(x0, y0, x1, y1) });
+        portals.push({ id: 'leaf-in' + k, axis: dx ? 'h' : 'v', half: h, a: 'outworld', b: id(0), pa: [gx - dx * (PORTAL_IN + 1), gy - dy * (PORTAL_IN + 1)], pb: L.to });
+        return;
+      }
+      regions.push({ id: `LP${k}.${i}`, zone: 'leaf', corridor: true, name: '通道', poly: pipePoly(nest, p), ...(p.b >= nest.built ? { site: true } : {}) });
+      portals.push({ id: `LP${k}.${i}`, axis: 'n', nx: -s, ny: c, half: h, a: id(p.a), b: id(p.b), pa: L.from, pb: L.to });
+    });
+    if (nest.floor) regions.push({ id: 'leaf-floor' + k, room: id(0), zone: 'leaf', corridor: true, site: true, name: '巢的地面', poly: rectPoly(B.x0 + 2, B.y0 + 2, B.x1 - 2, B.y1 - 2) });
   }
-  if (leaf.floor) regions.push({ id: 'leaf-floor', room: 'L0', zone: 'leaf', corridor: true, site: true, name: '巢的地面', poly: rectPoly(B.x0 + 2, B.y0 + 2, B.x1 - 2, B.y1 - 2) });
-  return { regions, portals, approach: [gx - dx * 8, gy - dy * 8] };
+  // 相鄰的巢打通：短管兩端各有一個轉彎的地方，再接通道到房間
+  openDoors(leaf).forEach((d, k) => {
+    const L = doorLine(leaf, d); const h = PIPE_HALF; const [p, q] = [L.a, L.b];
+    for (const [e, tag] of [[p, 'a'], [q, 'b']]) {
+      const c = Math.cos(e.t); const s = Math.sin(e.t); const A = [e.m[0] - c * 3, e.m[1] - s * 3]; const id = `LD${k}${tag}`;
+      regions.push({ id, zone: 'leaf', corridor: true, name: '通道', poly: turnPoly(e.P) });
+      regions.push({ id: id + 'p', zone: 'leaf', corridor: true, name: '通道', poly: [[A[0] + s * h, A[1] - c * h], [e.P[0] + s * h, e.P[1] - c * h], [e.P[0] - s * h, e.P[1] + c * h], [A[0] - s * h, A[1] + c * h]] });
+      portals.push({ id: id + 'p', axis: 'n', nx: -s, ny: c, half: h, a: 'L' + e.R, b: id, pa: e.to, pb: e.P });
+    }
+    const x0 = Math.min(p.P[0], q.P[0]); const x1 = Math.max(p.P[0], q.P[0]); const y0 = Math.min(p.P[1], q.P[1]); const y1 = Math.max(p.P[1], q.P[1]);
+    regions.push({ id: 'LD' + k, zone: 'leaf', corridor: true, name: '透明管', poly: L.axis === 'h' ? rectPoly(x0, y0 - h, x1, y1 + h) : rectPoly(x0 - h, y0, x1 + h, y1) });
+    portals.push({ id: 'LD' + k, axis: L.axis, half: h, a: `LD${k}a`, b: `LD${k}b`, pa: p.P, pb: q.P });
+  });
+  return { regions, portals, approach, nests };
 }
+// 轉彎的地方：一個小圓，蟻后也轉得過去
+export const TURN_R = 7.6;
+export const turnPoly = ([x, y], r = TURN_R) => Array.from({ length: 20 }, (_, i) => [x + Math.cos((i / 20) * Math.PI * 2) * r, y + Math.sin((i / 20) * Math.PI * 2) * r]);
 
 // 有任何螞蟻還在舊的巢（試管、壓克力巢、石膏巢或它們的管子）裡嗎
-export function outsideLeaf(a, side) {
-  const O = WORLD.outworld; const B = LEAF_BOX[side]; const m = a.size * 0.62 + 0.5;
-  if (a.x > B.x0 - 1 && a.x < B.x1 + 1 && a.y > B.y0 - 1 && a.y < B.y1 + 1) return false;                         // 葉巢裡
-  const inTube = side === 'e' ? a.y > O.y0 && a.y < O.y1 && a.x >= O.x1 - 1 && a.x <= B.x0 + 1 : a.x > B.gate[0] - 8 && a.x < B.gate[0] + 8 && a.y >= O.y1 - 1 && a.y <= B.y0 + 1;
-  if (inTube) return false;
-  return !(a.x > O.x0 + m && a.x < O.x1 - (side === 'e' ? 0 : m) && a.y > O.y0 && a.y < O.y1 + (side === 's' ? 1 : 0));   // 覓食區裡，而且身體沒有卡在別的管口
+export function outsideLeaf(a, leaf) {
+  const O = WORLD.outworld; const m = a.size * 0.62 + 0.5; const on = placed(leaf).map((q) => q.nest.side);
+  for (const side of on) {
+    const B = LEAF_BOX[side]; if (a.x > B.x0 - 1 && a.x < B.x1 + 1 && a.y > B.y0 - 1 && a.y < B.y1 + 1) return false;                         // 葉巢裡
+    const { x, y, dx, dy } = gateOf(side); const u = (a.x - x) * dx + (a.y - y) * dy; const v = Math.abs((a.x - x) * dy) + Math.abs((a.y - y) * dx); const len = Math.abs((B.gate[0] - x) * dx + (B.gate[1] - y) * dy);
+    if (u >= -1 && u <= len + 1 && v < (dx ? (side === 'e' ? 40 : 8) : 8)) return false;
+  }
+  // 覓食區裡，而且身體沒有卡在別的管口
+  return !(a.x > O.x0 + (on.includes('w') ? 0 : m) && a.x < O.x1 - (on.includes('e') ? 0 : m) && a.y > O.y0 && a.y < O.y1 + (on.includes('s') ? 1 : 0));
 }
 
 // 試管可以收走了嗎：全群已住進新巢，而且沒有任何螞蟻的身體還在試管或管口
@@ -293,11 +319,14 @@ export function zoneAt(geom, x, y) {
 // 盤子會不會擋住棉塞縫隙的出口（對正線附近要留空）
 export function blocksGate(x, y, scene = 'tube') {
   const O = WORLD.outworld; const parts = partsOf(scene);
-  if (parts.leaf === 's' && Math.hypot(x - LEAF_BOX.s.gate[0], Math.max(0, O.y1 - 8 - y)) < DISH.r + 6) return true;   // 下方通往葉巢的開口
+  for (const side of parts.leaf || '') {      // 通往葉巢的開口
+    const g = gateOf(side); if (g.dy && Math.hypot(x - g.x, Math.max(0, g.dy > 0 ? O.y1 - 8 - y : y - O.y0 - 8)) < DISH.r + 6) return true;
+    if (side === 'w' && Math.hypot(Math.max(0, x - (O.x0 + 8)), y - g.y) < DISH.r + 6) return true;
+  }
   if (scene !== 'tube') {
     // 右牆的透明管口要留給蟻后通過；試管還在時，左邊的試管口也要留
     const cy = (N.link[1] + N.link[3]) / 2;
-    return ((parts.acrylic || parts.leaf === 'e') && Math.hypot(Math.max(0, O.x1 - 8 - x), y - cy) < DISH.r + 6) || (parts.tube && Math.hypot(Math.max(0, x - (O.x0 + 8)), y - T.cy) < DISH.r + 6);
+    return ((parts.acrylic || (parts.leaf || '').includes('e')) && Math.hypot(Math.max(0, O.x1 - 8 - x), y - cy) < DISH.r + 6) || (parts.tube && Math.hypot(Math.max(0, x - (O.x0 + 8)), y - T.cy) < DISH.r + 6);
   }
   const g = tubeGeometry().gate.outworld;
   const dx = Math.max(0, x - g[0]);
@@ -308,6 +337,21 @@ export function blocksGate(x, y, scene = 'tube') {
 export function feederAllowed(x, y) {
   const O = WORLD.outworld;
   return x >= O.x0 + 6 && x <= O.x1 - 6 && y >= O.y0 + 6 && y <= O.y1 - 6;
+}
+
+// 盤子擋到出入口時，移到最近的空位（不擋任何出入口、離另一個盤子夠遠，盡量避開站著的螞蟻）。沒有擋到就回傳 null
+export function freeFeeders(feeders, scene, ants = []) {
+  const bad = (q) => !q || !feederAllowed(q.x, q.y) || blocksGate(q.x, q.y, scene); const O = WORLD.outworld; if (!bad(feeders.sugar) && !bad(feeders.water)) return null;
+  const out = { ...feeders };
+  for (const k of ['sugar', 'water']) {
+    if (!bad(out[k])) continue; const other = out[k === 'sugar' ? 'water' : 'sugar']; const keep = !bad(other); const from = out[k]; let best = null;
+    for (let y = O.y0 + 12; y <= O.y1 - 12; y += 2) for (let x = O.x0 + 12; x <= O.x1 - 12; x += 2) {
+      if (blocksGate(x, y, scene) || (keep && Math.hypot(x - other.x, y - other.y) < 20)) continue;
+      const near = ants.some((a) => Math.hypot(a.x - x, a.y - y) < DISH.r + a.size); const d = Math.hypot(x - from.x, y - from.y) + (near ? 60 : 0); if (!best || d < best.d) best = { x, y, d };
+    }
+    if (best) out[k] = { x: best.x, y: best.y, dist: null };
+  }
+  return out;
 }
 
 // 食物盤 → 障礙物。頭可以伸過盤緣喝，身體其他部位不行。
@@ -338,13 +382,13 @@ const LARDERS = {
 };
 LARDERS.duo = [...LARDERS.acrylic, { id: 'p-west', name: '西穴', at: [473, 214] }, { id: 'p-east', name: '東穴', at: [584, 202] }];
 const oldLarders = (save) => LARDERS[save.annex ? 'duo' : !save.move && save.colony.nest.type === 'acrylic' ? 'acrylic' : 'tube'];
-// 葉巢：先放獵物室，再放儲藏室，最後放休息室。只縫好一間時，放在那一間的角落
+// 葉巢：先放獵物室，再放儲藏室，最後放休息室。只縫好一間時，放在那一間的角落。蟻后巢不放獵物
 export function leafLarders(save) {
-  const leaf = save.leaf; const at = (i, dx, dy) => ({ id: 'L' + i, name: ROLE_NAME[roomRole(leaf, i)], at: [leaf.rooms[i].c[0] + leaf.rooms[i].rx * dx, leaf.rooms[i].c[1] + leaf.rooms[i].ry * dy] });
-  const D = leafDepth(leaf); const out = [];
-  for (const role of ['larder', 'store']) { const i = roomFor(leaf, role); if (i !== null) out.push(role === 'store' ? at(i, 0, -0.35) : at(i, 0, 0)); }
-  for (let i = 0; i < leaf.built; i++) if (roomRole(leaf, i) === 'rest' && D[i] < Infinity) out.push(at(i, 0.35, 0.1));
-  if (!out.length && leaf.built) out.push(at(0, 0.5, -0.38));
+  const leaf = save.leaf; const at = (R, dx, dy) => { const q = roomAt(leaf, R); return { id: 'L' + R, name: ROLE_NAME[roomRole(leaf, R)], at: [q.c[0] + q.rx * dx, q.c[1] + q.ry * dy] }; };
+  const out = []; const D = new Map(placed(leaf).map(({ nest, n }) => [n, leafDepth(nest)]));
+  for (const role of ['larder', 'store']) for (const R of roomsFor(leaf, role)) out.push(role === 'store' ? at(R, 0, -0.35) : at(R, 0, 0));
+  for (const R of builtRefs(leaf, 'open')) if (!nestOf(leaf, R).out && roomRole(leaf, R) === 'rest' && D.get(Math.floor(R / SLOT))[R % SLOT] < Infinity) out.push(at(R, 0.35, 0.1));
+  if (!out.length) { const R = builtRefs(leaf, 'open')[0]; if (R !== undefined) out.push(at(R, 0.5, -0.38)); }
   return out;
 }
 export const larders = (save) => (save.leaf && save.leaf.queen !== null ? leafLarders(save) : oldLarders(save));

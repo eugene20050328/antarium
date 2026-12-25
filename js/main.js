@@ -10,8 +10,8 @@ import { SaveStore, ConflictError } from './storage.js';
 import { buildExport, parseImport } from './backup.js';
 import { Camera, Gestures } from './camera.js';
 import { Renderer } from './render.js';
-import { sceneOf, partsOf, sceneGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, blocksGate, bodyCircles, nestAt, tubeOut, siteInfo } from './geometry.js';
-import { LEAF_BOX } from './leafnest.js';
+import { deskTop, sceneOf, partsOf, sceneGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, freeFeeders, blocksGate, bodyCircles, nestAt, tubeOut, siteInfo } from './geometry.js';
+import { LEAF_BOX, SIDE_NAME, openDoors, placed, roomAt, touching } from './leafnest.js';
 import { LeafDirector, tidyFloor } from './weave.js';
 import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
@@ -271,20 +271,21 @@ function stepNest() {
 // 葉巢：每 0.25 秒依現場位置決定下一步
 function stepLeaf() {
   const s = state.save; if (!s.leaf || !state.weaver || s.life.vacation) return;
-  const old = partsOf(state.scene); const r = state.weaver.tick(Date.now()); const L = Life.leafRoomName;
+  const old = partsOf(state.scene); const r = state.weaver.tick(Date.now());
   if (r.changed) touch();
-  if (r.seen) { addEvent(s, 'annex', '第一隻工蟻走進葉巢查看'); saveNow('leaf-seen'); }
-  if (r.room && r.room.s === 'start') { toast('工蟻縫好更好的房間，開始幫蟻后搬家', 3500); saveNow('leaf-shift'); }
+  if (r.seen) { addEvent(s, 'annex', '第一隻工蟻走進新的巢查看'); saveNow('leaf-seen'); }
+  if (r.room && r.room.s === 'start') { toast(r.room.dark ? '蟻后巢可以住了，開始幫蟻后搬家' : '工蟻縫好更好的房間，開始幫蟻后搬家', 3500); saveNow('leaf-shift'); }
   if (r.room && r.room.s === 'go') saveNow('leaf-go');
   if (r.room && r.room.s === 'done') {
-    const text = r.room.first ? '蟻后搬進葉巢了' : `蟻后搬到更深的房間了`; addEvent(s, 'move', text); toast(text, 4000);
+    const text = r.room.first ? '蟻后搬進葉巢了' : r.room.dark ? '蟻后搬進有蓋子的蟻后巢了' : '蟻后搬到更深的房間了'; addEvent(s, 'move', text); toast(text, 4000);
     updateHud(); saveNow('leaf-queen'); requestRender();
   }
   if (r.done) {
     state.leaving = old; state.putAway = performance.now(); touch(); updateHud(); saveNow('leaf-done'); toast('全群住進葉巢，舊的巢收起來了', 4000);
   }
-  if (sceneOf(s) !== state.scene) leafScene();
-  if ((r.done || r.room) && state.openPanelName) showPanel(state.openPanelName, true);
+  if (r.stored !== undefined) { const nest = s.leaf.nests[r.stored]; state.gone = { nest, side: nest.home }; state.leaving = {}; state.putAway = performance.now(); touch(); saveNow('leaf-stored'); toast(`${Life.nestTitle(nest)}收進倉庫了`, 3000); }
+  if (sceneOf(s) !== state.scene) { const doors = state.doors; leafScene(); if (state.doors > doors) toast('兩座巢打通了，螞蟻不用再繞過餵食區', 4000); }
+  if ((r.done || r.room || r.stored !== undefined) && state.openPanelName) showPanel(state.openPanelName, true);
 }
 
 // 縫好一間、開始縫下一間、收走舊巢之後：換成新的可走範圍。螞蟻留在原地
@@ -312,24 +313,26 @@ function followAll() {
   glideId = requestAnimationFrame(step);
 }
 
-// 「視角」要容納的範圍：覓食區加上縫好的房間；空盒子時看整個盒子
-function leafBox(leaf) {
-  const B = LEAF_BOX[leaf.side]; const n = leaf.built + (leaf.site ? 1 : 0); const m = 13;
-  if (!leaf.built) return [B.x0, B.y0, B.x1, B.y1];
-  const q = leaf.rooms.slice(0, n); return [Math.max(B.x0, Math.min(...q.map((r) => r.c[0] - r.rx)) - m), Math.max(B.y0, Math.min(...q.map((r) => r.c[1] - r.ry)) - m), Math.min(B.x1, Math.max(...q.map((r) => r.c[0] + r.rx)) + m), Math.min(B.y1, Math.max(...q.map((r) => r.c[1] + r.ry)) + m)];
+// 「視角」要容納的範圍：覓食區加上每一座縫好的房間；空盒子時看整個盒子
+function nestBox(nest) {
+  const B = LEAF_BOX[nest.side]; const n = nest.built + (nest.site ? 1 : 0); const m = 13;
+  if (!nest.built || nest.kind === 'dark') return [B.x0, B.y0, B.x1, B.y1];
+  const q = nest.rooms.slice(0, n); return [Math.max(B.x0, Math.min(...q.map((r) => r.c[0] - r.rx)) - m), Math.max(B.y0, Math.min(...q.map((r) => r.c[1] - r.ry)) - m), Math.min(B.x1, Math.max(...q.map((r) => r.c[0] + r.rx)) + m), Math.min(B.y1, Math.max(...q.map((r) => r.c[1] + r.ry)) + m)];
 }
+const leafBox = (leaf) => { const q = placed(leaf).map(({ nest }) => nestBox(nest)); return [Math.min(...q.map((b) => b[0])), Math.min(...q.map((b) => b[1])), Math.max(...q.map((b) => b[2])), Math.max(...q.map((b) => b[3]))]; };
 const fitBox = (x0, y0, x1, y1, pad = 9) => ({ x0: x0 - pad, x1: x1 + pad, h: y1 - y0 + 2 * pad, y: (y0 + y1) / 2 });
 function setLeafFit(keep) {
   const s = state.save; const O = WORLD.outworld; const p = partsOf(state.scene); const [x0, y0, x1, y1] = leafBox(s.leaf);
   const all = [Math.min(O.x0, x0, p.tube ? WORLD.tube.wetCottonEnd - 8 : O.x0), Math.min(O.y0, y0, p.acrylic ? WORLD.acrylic.y0 : O.y0), Math.max(O.x1, x1, p.acrylic ? WORLD.acrylic.x1 : 0, p.plaster ? WORLD.plaster.x1 : 0), Math.max(O.y1, y1, p.acrylic ? WORLD.acrylic.y1 : 0, p.plaster ? WORLD.plaster.y1 : 0)];
-  camera.setBox('leaf', fitBox(...all), keep);
+  camera.top = deskTop(state.scene); camera.setBox('leaf', fitBox(...all), keep);
 }
 // 按「視角」輪流看的地方
 function views() {
   const s = state.save; if (!s.leaf) return s.annex ? [['壓克力巢', 'nest'], ['石膏巢', 'annex'], ['全部', 'all']] : [];
-  const p = partsOf(state.scene); const leaf = s.leaf; const out = [['全部', 'leaf']]; if (p.base !== 'bare') out.push(['葉巢', fitBox(...leafBox(leaf), 5)]);
-  const room = (i) => { const q = leaf.rooms[i]; return fitBox(q.c[0] - q.rx, q.c[1] - q.ry, q.c[0] + q.rx, q.c[1] + q.ry, 14); };
-  if (leaf.site) out.push(['正在縫的房間', room(leaf.built)]);
+  const p = partsOf(state.scene); const leaf = s.leaf; const out = [['全部', 'leaf']]; const on = placed(leaf);
+  if (p.base !== 'bare' || on.length > 1) for (const { nest } of on) out.push([on.length > 1 ? `${SIDE_NAME[nest.side]}的${Life.nestTitle(nest)}` : '葉巢', fitBox(...nestBox(nest), 5)]);
+  const room = (R) => { const q = roomAt(leaf, R); return fitBox(q.c[0] - q.rx, q.c[1] - q.ry, q.c[0] + q.rx, q.c[1] + q.ry, 14); };
+  const sew = Life.sewInfo(s); if (sew) out.push(['正在縫的房間', room(sew.R)]);
   if (leaf.queen !== null) out.push(['蟻后的房間', room(leaf.queen)]);
   if (p.acrylic) out.push(['壓克力巢', 'nest']); if (p.plaster) out.push(['石膏巢', 'annex']);
   return out;
@@ -523,7 +526,7 @@ function markViewChanged() {
   }, 300);
 }
 // 葉巢會變大，「全部」的範圍也跟著變：記下當時縫到第幾間，再打開時不一樣就重新對準，不會偏到旁邊
-const viewKey = (s) => (s.leaf ? `${s.leaf.sig}${s.leaf.built}${s.leaf.site}${s.colony.nest.type}` : undefined);
+const viewKey = (s) => (s.leaf ? placed(s.leaf).map(({ nest: q }) => `${q.sig}${q.built}${q.site}`).join('/') + s.colony.nest.type : undefined);
 function syncView() { if (state.save) { const k = viewKey(state.save); state.save.view = { ...camera.getState(), ...(k ? { fit: k } : {}) }; } }
 function loadView(s) { if (s.view && s.view.fit === viewKey(s)) camera.setState(s.view); else camera.reset(); }
 
@@ -697,7 +700,7 @@ function getScene(name, save) {
   return scenes[name];
 }
 function setScene(save) {
-  state.scene = sceneOf(save);
+  state.scene = sceneOf(save); state.doors = save.leaf ? openDoors(save.leaf).length : 0;
   ({ geom: state.geom, field: state.field } = getScene(state.scene, save)); setPreyGates(save);
 }
 
@@ -719,14 +722,9 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   // 食物盤到巢的路線長度（結算模型用來決定往返時間）
   let distFixed = false;
   state.field.setObstacles(dishObstacles(save.feeders));
-  // 舊版可以把盤子放在縫隙出口正前方；現在盤子是障礙物，會擋住工蟻，因此移回預設位置
-  const defaults = Life.defaultFeeders();
-  if (['sugar', 'water'].some((k) => blocksGate(save.feeders[k].x, save.feeders[k].y, state.scene) || !feederDist(save.feeders[k].x, save.feeders[k].y))) {
-    save.feeders = defaults;
-    state.field.setObstacles(dishObstacles(save.feeders));
-    addEvent(save, 'feeder', '食物盤擋住了出入口，已移回預設位置');
-    distFixed = true;
-  }
+  // 盤子是障礙物，擋在出入口前面工蟻會走不到，所以往旁邊移開
+  if (['sugar', 'water'].some((k) => !feederDist(save.feeders[k].x, save.feeders[k].y))) save.feeders = { sugar: { ...Life.defaultFeeders().sugar }, water: { ...Life.defaultFeeders().water } };
+  distFixed = clearDishes(save, '食物盤擋住了出入口，已往旁邊移開');
   for (const kind of ['sugar', 'water']) {
     const f = save.feeders[kind];
     if (f.dist === null) { f.dist = feederDist(f.x, f.y); distFixed = true; }
@@ -804,10 +802,19 @@ function roomReady() {
 
 // 拉近桌子（或退回房間）：房間的圖放大、淡出，底下就是近看的畫面
 let roomTimer = 0;
+// 蟻后巢的蓋子：從房間進來時蓋著，停一下再掀開；回房間時又是蓋著的
+let lidId = 0;
+function openLid(instant) {
+  cancelAnimationFrame(lidId); state.lid = 1; if (instant || !state.save.leaf || !placed(state.save.leaf).some((q) => q.nest.kind === 'dark')) return;
+  state.lid = 0; const t0 = performance.now() + 420;
+  const step = () => { const u = Math.max(0, Math.min(1, (performance.now() - t0) / 850)); state.lid = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u); requestRender(); if (u < 1 && state.view === 'table' && state.phase === 'play') lidId = requestAnimationFrame(step); else { state.lid = 1; requestRender(); } };
+  lidId = requestAnimationFrame(step);
+}
+
 function goTable(instant = false) {
   if (state.phase !== 'play' || state.view === 'table') return;
   const el = $('#room');
-  state.view = 'table'; touchedAt = performance.now(); clearTimeout(roomTimer);
+  state.view = 'table'; touchedAt = performance.now(); clearTimeout(roomTimer); openLid(instant);
   if (instant) { el.hidden = true; el.classList.remove('moving', 'off'); }
   else { el.classList.add('moving'); room.zoom(true); setTimeout(() => { if (state.view === 'table') el.classList.add('off'); }, 200); roomTimer = setTimeout(() => { el.hidden = true; el.classList.remove('moving', 'off'); }, 520); }
   document.body.classList.remove('in-room');
@@ -840,7 +847,7 @@ function updateRoom() {
   if (state.readOnly) lines.push(['need', '唯讀：不會存檔']); else if (state.lastSaveError) lines.push(['need', '⚠ 存檔失敗']);
   if (s.life.vacation) lines.push(['', '休假中']);
   if (s.move || Life.leafMoving(s)) lines.push(['good', '搬家中']);
-  const sew = Life.sewInfo(s); if (sew && !sew.stopped) lines.push(['good', `正在縫葉巢的第 ${sew.i + 1} 間`]);
+  const sew = Life.sewInfo(s); if (sew && !sew.stopped) lines.push(['good', `正在縫${Life.nestTitle(s.leaf.nests[sew.n])}的第 ${sew.i + 1} 間`]);
   if (s.hunt) lines.push(['good', '狩獵先暫停，進去就繼續']);
   const rank = { bad: 0, good: 1, warn: 2 };
   for (const n of Life.needs(s).sort((a, b) => rank[a.level] - rank[b.level])) lines.push([n.level === 'good' ? 'good' : 'need', (n.level === 'good' ? '' : '⚠ ') + n.text]);
@@ -1429,34 +1436,69 @@ async function toggleVacation() {
 
 
 let leafPending = false;
-async function beginLeaf() {
+// 選要接在餵食區的哪一側。free：可以選的；why：不能選的原因
+function sidePicker(free, why, first) {
+  let side = first; const box = h('div', { class: 'side-pick' });
+  const draw = () => { box.innerHTML = ''; for (const k of ['n', 'w', 'e', 's']) { const ok = free.includes(k); box.append(h('button', { type: 'button', class: `side ${k}${side === k ? ' on' : ''}`, 'data-side': k, disabled: !ok, onclick: () => { side = k; draw(); } }, h('b', {}, SIDE_NAME[k]), ok ? null : h('small', {}, why[k] || '擺不下'))); } box.append(h('div', { class: 'side mid' }, '餵食區')); };
+  draw(); return { box, get: () => side };
+}
+function clearDishes(save, text) {
+  const next = freeFeeders(save.feeders, state.scene, save.colony.ants); if (next) { save.feeders = next; addEvent(save, 'feeder', text); }
+  state.field.setObstacles(dishObstacles(save.feeders)); return !!next;
+}
+// 擺法改變之後（買了新的、從倉庫拿出來）：重算可走範圍，盤子擋到出入口就移開
+function nestsChanged() {
+  const s = state.save; setScene(s);
+  state.field.setObstacles(dishObstacles(s.feeders));
+  clearDishes(s, '食物盤擋住了新巢的通道，已往旁邊移開');
+  for (const k of ['sugar', 'water']) s.feeders[k].dist = feederDist(s.feeders[k].x, s.feeders[k].y);
+  state.sim.setScene(state.geom, state.field); state.sim.setAnts(s.colony.ants);
+  if (state.weaver) state.weaver.leaves.reset(); state.keeper = null; state.weaver = new LeafDirector(s, state.sim);
+  setLeafFit(false); camera.reset(); state.viewAt = 0; syncView(); goTable();
+  touch(); syncTasks(); updateHud(); hidePanel(); requestRender(); startLoop();
+}
+async function beginLeaf(kind = 'open') {
   const s = state.save;
-  if (!s || state.readOnly || leafPending || Life.leafBlocks(s).length) return;
+  if (!s || state.readOnly || leafPending || Life.leafBlocks(s, kind).length) return;
   leafPending = true;
   try {
-    const nest = NESTS.leaf; const first = s.colony.nest.type === 'test-tube';
+    const dark = kind === 'dark'; const nest = NESTS[dark ? 'dark' : 'leaf']; const first = !s.leaf; const free = Life.freeSides(s); const why = Life.sideBlocks(s);
+    // 先建議和現在的巢相鄰的位置，之後可以打通
+    const on = s.leaf ? placed(s.leaf).map((q) => q.nest.side) : []; const near = free.find((k) => on.some((q) => touching(q, k))); const pick = sidePicker(free, why, first ? (s.colony.nest.type === 'test-tube' ? 'e' : 's') : near || free[0]);
+    const text = first ? `裡面只有枝條和葉子，工蟻會自己把葉子縫成房間。縫好第一間，蟻后就搬過去；${s.colony.nest.type === 'test-tube' ? '試管' : '現在的巢'}等全部搬完才收走。`
+      : dark ? '給蟻后、卵、幼蟲和蛹住，蓋著蓋子比較暗。縫好第一間，蟻后就會搬過去。' : '裡面是空的，工蟻會自己縫。相鄰的兩座縫好後會打通。';
     const ok = await modal({
-      title: '購買一座葉巢？', id: 'leafConfirm',
-      body: h('div', {}, h('p', {}, `花費 ${nest.price} 金幣，剩 ${s.economy.coins - nest.price} 金幣。`),
-        h('p', { class: 'small muted' }, `裡面只有枝條和葉子，工蟻會自己把葉子縫成房間。縫好第一間，蟻后就搬過去；${first ? '試管' : '現在的巢'}等全部搬完才收走。`)),
+      title: `購買一座${nest.name}？`, id: 'leafConfirm',
+      body: h('div', {}, h('p', {}, `花費 ${nest.price} 金幣，剩 ${s.economy.coins - nest.price} 金幣。接在餵食區的哪一邊？`), pick.box, h('p', { class: 'small muted' }, text)),
       buttons: [{ label: '取消', value: false }, { label: '購買', kind: 'primary', value: true }], dismissValue: false,
     });
     if (!ok || state.save !== s) return;
     try { await backupCurrent('before-leaf'); await refreshBackups(); } catch (err) { toast('備份失敗，先不購買：' + err.message); return; }
     Life.settle(s, Date.now());
-    if (state.save !== s || !Life.buyLeaf(s, Date.now())) { toast('條件已改變，沒有購買也沒有扣款'); return; }
-    setScene(s);
-    state.field.setObstacles(dishObstacles(s.feeders));
-    if (['sugar', 'water'].some((k) => blocksGate(s.feeders[k].x, s.feeders[k].y, state.scene))) {
-      s.feeders = Life.defaultFeeders(); state.field.setObstacles(dishObstacles(s.feeders)); addEvent(s, 'feeder', '食物盤擋住了新巢的通道，已移回預設位置');
-    }
-    for (const k of ['sugar', 'water']) s.feeders[k].dist = feederDist(s.feeders[k].x, s.feeders[k].y);
-    state.sim.setScene(state.geom, state.field); state.sim.setAnts(s.colony.ants);
-    state.keeper = null; state.weaver = new LeafDirector(s, state.sim);
-    setLeafFit(false); camera.reset(); state.viewAt = 0; syncView(); goTable();
-    touch(); syncTasks(); updateHud(); hidePanel(); requestRender(); startLoop();
+    if (state.save !== s || !Life.buyLeaf(s, Date.now(), { kind, side: pick.get() })) { toast('條件已改變，沒有購買也沒有扣款'); return; }
+    nestsChanged();
     await saveNow('leaf');
-    toast('葉巢接好了，工蟻出發去縫第一間', 4000);
+    toast(`${nest.name}接好了，工蟻出發去縫第一間`, 4000);
+  } finally { leafPending = false; }
+}
+// 收進倉庫：裡面的螞蟻先搬到別座
+async function beginStore(n) {
+  const s = state.save; if (!s || state.readOnly || leafPending || Life.storeBlocks(s, n).length) return; leafPending = true;
+  try {
+    const nest = s.leaf.nests[n];
+    const ok = await modal({ title: `把${SIDE_NAME[nest.side]}的${Life.nestTitle(nest)}收進倉庫？`, id: 'storeConfirm', body: h('p', {}, '裡面的螞蟻、卵、幼蟲和蛹會先搬到別座，都搬走後才收起來。縫好的房間會留著，之後擺出來不用重買。'), buttons: [{ label: '取消', value: false }, { label: '收起來', kind: 'primary', value: true }], dismissValue: false });
+    if (!ok || state.save !== s || !Life.storeNest(s, n, Date.now())) return;
+    state.weaver.refresh(true); touch(); hidePanel(); updateHud(); requestRender(); await saveNow('leaf-store'); toast('開始搬了，都走空後就收起來', 3500);
+  } finally { leafPending = false; }
+}
+// 從倉庫拿出來
+async function beginPlace(n) {
+  const s = state.save; if (!s || state.readOnly || leafPending || Life.placeBlocks(s, n).length) return; leafPending = true;
+  try {
+    const nest = s.leaf.nests[n]; const free = Life.placeSides(s, n); const why = Life.sideBlocks(s); for (const k of ['n', 'w', 'e', 's']) if (!why[k] && !free.includes(k)) why[k] = '形狀接不上'; const pick = sidePicker(free, why, free[0]);
+    const ok = await modal({ title: `擺出${Life.nestTitle(nest)}`, id: 'placeConfirm', body: h('div', {}, h('p', {}, '接在餵食區的哪一邊？'), pick.box), buttons: [{ label: '取消', value: false }, { label: '擺出來', kind: 'primary', value: true }], dismissValue: false });
+    if (!ok || state.save !== s || !Life.placeNest(s, n, pick.get(), Date.now())) return;
+    nestsChanged(); await saveNow('leaf-place'); toast(`${Life.nestTitle(nest)}擺好了`, 3000);
   } finally { leafPending = false; }
 }
 
@@ -1557,11 +1599,7 @@ async function beginMove() {
     // 換成拔掉棉塞、接上新巢的場景；螞蟻留在原地
     setScene(s);
     state.field.setObstacles(dishObstacles(s.feeders));
-    if (['sugar', 'water'].some((k) => blocksGate(s.feeders[k].x, s.feeders[k].y, state.scene))) {
-      s.feeders = Life.defaultFeeders();
-      state.field.setObstacles(dishObstacles(s.feeders));
-      addEvent(s, 'feeder', '食物盤擋住了新巢的通道，已移回預設位置');
-    }
+    clearDishes(s, '食物盤擋住了新巢的通道，已往旁邊移開');
     for (const k of ['sugar', 'water']) s.feeders[k].dist = feederDist(s.feeders[k].x, s.feeders[k].y);
     state.sim.setScene(state.geom, state.field);
     state.sim.setAnts(s.colony.ants);
@@ -1587,7 +1625,7 @@ async function manualBackup() {
   showPanel('backup');
 }
 const pages = makePages(state, {
-  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, buyAnts, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
+  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, beginStore, beginPlace, buyAnts, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
   backupButtons: (list) => backupButtons(list, confirmLocalRestore), offlineText: () => (OFFLINE_TEXT[state.offline.state] || ['—'])[0], recache: () => pwa.recache(),
   toggleDebug: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status', true); },
 });

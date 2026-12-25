@@ -421,7 +421,10 @@ export class AntSim {
     const piles = this.nursePiles && this.geom.homes && this.nursePiles[site];
     const pile = piles ? piles[Math.floor(this.rnd() * piles.length)] : H.broodPile;
     const share = Math.min(0.4, NURSES / (this.ants.length / (this.geom.homes && this.geom.homes.annex ? 2 : 1)));
-    const nurse = !zone && pile && this.rnd() < share;
+    // 有好幾座葉巢：多半留在原來那一座，偶爾才換；本來就在卵和幼蟲那一座的，比較常去照顧
+    const nests = site === 'leaf' && !zone && this.geom.nests && this.geom.nests.length > 1 ? this.geom.nests : null; const within = (q, x, y) => x > q.box.x0 && x < q.box.x1 && y > q.box.y0 && y < q.box.y1;
+    const here = nests && nests.find((q) => within(q, ant.x, ant.y)); const close = !nests || (here && pile && within(here, pile.x0, pile.y0));
+    const nurse = !zone && pile && this.rnd() < (nests ? (close ? 0.45 : share * 0.4) : share);
     const inY = (q, y) => q.y0 === undefined || !this.geom.homes || (y >= q.y0 - 6 && y <= q.y1 + 3);
     const filter = zone ? (x, y) => x >= zone.x0 && x <= zone.x1 && inY(zone, y) && inNest(x, y)
       : nurse ? (x, y) => x >= pile.x0 && x <= pile.x1 + 12 && inY(pile, y) && inNest(x, y)
@@ -430,6 +433,8 @@ export class AntSim {
     let box = null;
     if (hasZones) {
       box = { ...this.siteBox(site) };
+      // 有好幾座葉巢：依住得下多少挑一座，再在那一座裡挑位置。weight 是 0 的不去（正要收起來）
+      if (nests && !nurse) { let u = this.rnd() * nests.reduce((n, q) => n + q.weight, 0); const q = here && here.weight && this.rnd() < 0.9 ? here : nests.find((k) => (u -= k.weight) < 0); if (q) box = { ...q.box }; }
       if (zone) { box.x0 = Math.max(box.x0, zone.x0); box.x1 = Math.min(box.x1, zone.x1); }
       if (nurse) { box.x0 = Math.max(box.x0, pile.x0); box.x1 = Math.min(box.x1, pile.x1 + 12); }
     }

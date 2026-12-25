@@ -7,7 +7,7 @@ import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './uti
 import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
 import { LIFE, NESTS, ECON, HUNT, LEAF } from './config.js';
-import { LEAF_BOX } from './leafnest.js';
+import { LEAF_BOX, SLOT } from './leafnest.js';
 
 const T = WORLD.tube;
 
@@ -124,7 +124,7 @@ export function validateSave(save) {
   if (!nm.ok || nm.name !== c.name) e.push('族群名稱無效');
   if (c.species !== SPECIES.id) e.push('物種不符');
   if (!c.nest || !NESTS[c.nest.type] || typeof c.nest.id !== 'string') e.push('巢位資料無效');
-  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && q.type !== 'leaf')))
+  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && q.type !== 'leaf' && q.type !== 'dark')))
     || new Set(c.equipment.map((q) => q.id)).size !== c.equipment.length || (c.nest && !c.equipment.some((q) => q.id === c.nest.id && q.type === c.nest.type))) e.push('設備資料無效');
 
   if (!Array.isArray(c.ants)) e.push('個體清單無效');
@@ -141,7 +141,7 @@ export function validateSave(save) {
       if (a.caste === 'queen') queens++;
       else if (a.caste !== 'worker') { e.push(`第 ${i + 1} 隻個體階級無效`); break; }
       if (!isNum(a.size) || a.size < 2 || a.size > 20) { e.push(`第 ${i + 1} 隻個體大小無效`); break; }
-      if (!isNum(a.x) || !isNum(a.y) || a.x < 0 || a.y < 0 || a.x > WORLD.w || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
+      if (!isNum(a.x) || !isNum(a.y) || a.x < 0 || a.y < -200 || a.x > WORLD.w || a.y > WORLD.h) { e.push(`第 ${i + 1} 隻個體位置超出範圍`); break; }
       if (!isNum(a.a)) { e.push(`第 ${i + 1} 隻個體方向無效`); break; }
       if (a.adaptTick !== undefined && (a.caste !== 'worker' || !isCount(a.adaptTick, 1e10) || a.adaptTick < 1)) { e.push(`第 ${i + 1} 隻個體適應時間無效`); break; }
       if (a.base !== undefined && (a.caste !== 'worker' || !((a.base === 'annex' && save.annex) || (a.base === 'leaf' && save.leaf && c.nest && c.nest.type !== 'leaf')))) { e.push(`第 ${i + 1} 隻個體住處無效`); break; }
@@ -280,23 +280,29 @@ function validateAnnex(save, e) {
   if (!Object.keys(nx.scouts).every((id) => workers.has(id))) e.push('探路的工蟻不存在');
 }
 
-// 葉巢：房間都在盒子裡，縫好的才住得進去
-const leafRoom = (save, key) => /^L\d$/.test(key || '') && !!save.leaf && +key.slice(1) < save.leaf.built;
+// 葉巢：房間都在盒子裡，縫好的才住得進去。房間代號＝第幾座 × 20 ＋ 第幾間
+const leafRef = (save, R) => { const q = save.leaf && Array.isArray(save.leaf.nests) && save.leaf.nests[Math.floor(R / SLOT)]; return !!q && !!q.side && R % SLOT < q.built; };
+const leafRoom = (save, key) => /^L\d{1,3}$/.test(key || '') && leafRef(save, +key.slice(1));
+function validNest(q) {
+  const K = q && LEAF.kinds[q.kind]; const B = q && LEAF_BOX[q.home]; if (!K || !B || !(q.side === null || q.side === q.home)) return false;
+  const n = K.sizes.length;
+  return typeof q.id === 'string' && isTime(q.boughtAt) && typeof q.sig === 'string' && (q.seen === null || isTime(q.seen)) && (q.out === null || isTime(q.out))
+    && Array.isArray(q.rooms) && q.rooms.length === n && q.rooms.every((r) => r && Array.isArray(r.c) && isNum(r.c[0]) && isNum(r.c[1]) && isNum(r.rx) && isNum(r.ry) && isNum(r.k) && r.rx > 8 && r.ry > 8 && r.c[0] - r.rx > B.x0 && r.c[0] + r.rx < B.x1 && r.c[1] - r.ry > B.y0 && r.c[1] + r.ry < B.y1)
+    && Array.isArray(q.pipes) && q.pipes.every((p) => p && Number.isInteger(p.a) && Number.isInteger(p.b) && p.a >= -1 && p.a < p.b && p.b < n) && q.pipes.some((p) => p.a === -1 && p.b === 0)
+    && isCount(q.built, n) && typeof q.site === 'boolean' && typeof q.floor === 'boolean' && isNum(q.work) && q.work >= 0 && !(q.site && q.built >= n);
+}
 function validateLeaf(save, e) {
   const leaf = save.leaf; const c = save.colony;
   if (leaf === null) { if (c.nest && c.nest.type === 'leaf') e.push('缺少葉巢資料'); return; }
-  const n = LEAF.sizes.length; const B = leaf && LEAF_BOX[leaf.side];
-  if (!leaf || typeof leaf !== 'object' || !B || typeof leaf.id !== 'string' || !isTime(leaf.boughtAt) || typeof leaf.sig !== 'string' || !(leaf.seen === null || isTime(leaf.seen))
-    || !Array.isArray(leaf.rooms) || leaf.rooms.length !== n || !leaf.rooms.every((q) => q && Array.isArray(q.c) && isNum(q.c[0]) && isNum(q.c[1]) && isNum(q.rx) && isNum(q.ry) && isNum(q.k) && q.rx > 8 && q.ry > 8 && q.c[0] - q.rx > B.x0 && q.c[0] + q.rx < B.x1 && q.c[1] - q.ry > B.y0 && q.c[1] + q.ry < B.y1)
-    || !Array.isArray(leaf.pipes) || !leaf.pipes.every((p) => p && Number.isInteger(p.a) && Number.isInteger(p.b) && p.a >= -1 && p.a < p.b && p.b < n) || !leaf.pipes.some((p) => p.a === -1 && p.b === 0)
-    || !isCount(leaf.built, n) || typeof leaf.site !== 'boolean' || typeof leaf.floor !== 'boolean' || !isNum(leaf.work) || leaf.work < 0 || !isCount(leaf.meat, 1e6)
-    || typeof leaf.go !== 'boolean' || !Array.isArray(leaf.escort) || ![leaf.queen, leaf.next].every((v) => v === null || isCount(v, n - 1))) { e.push('葉巢資料無效'); return; }
-  if (leaf.site && leaf.built >= n) e.push('葉巢已經縫滿，不應該還在施工');
-  if ([leaf.queen, leaf.next].some((v) => v !== null && v >= leaf.built)) e.push('蟻后的房間還沒縫好');
+  if (!leaf || typeof leaf !== 'object' || !Array.isArray(leaf.nests) || !leaf.nests.length || leaf.nests.length > 12 || !leaf.nests.every(validNest) || !isCount(leaf.meat, 1e6) || !(leaf.on === null || (isCount(leaf.on, leaf.nests.length - 1) && leaf.nests[leaf.on].side))
+    || typeof leaf.go !== 'boolean' || !Array.isArray(leaf.escort) || ![leaf.queen, leaf.next].every((v) => v === null || isCount(v, SLOT * 12))
+    || !Array.isArray(leaf.doors) || !leaf.doors.every((d) => d && isNum(d.t) && typeof d.s === 'string' && [d.a, d.b].every((R) => Number.isInteger(R) && leaf.nests[Math.floor(R / SLOT)] && leaf.nests[Math.floor(R / SLOT)].side && R % SLOT < leaf.nests[Math.floor(R / SLOT)].rooms.length))) { e.push('葉巢資料無效'); return; }
+  const on = leaf.nests.filter((q) => q.side); if (!on.length || new Set(on.map((q) => q.side)).size !== on.length) e.push('葉巢的位置重複');
+  if ([leaf.queen, leaf.next].some((v) => v !== null && !leafRef(save, v))) e.push('蟻后的房間還沒縫好');
   if (leaf.go && leaf.next === null) e.push('蟻后換房間的資料無效');
   if (c.nest && c.nest.type === 'leaf' && (leaf.queen === null || save.annex)) e.push('葉巢的住處資料無效');
   if (save.move) e.push('搬家與葉巢施工不能同時進行');
-  if (Array.isArray(c.equipment) && !c.equipment.some((q) => q && q.id === leaf.id && q.type === 'leaf')) e.push('葉巢不在設備清單');
+  if (Array.isArray(c.equipment) && !leaf.nests.every((n) => c.equipment.some((q) => q && q.id === n.id && q.type === (n.kind === 'dark' ? 'dark' : 'leaf')))) e.push('葉巢不在設備清單');
   if (Array.isArray(c.ants)) { const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id)); if (!leaf.escort.every((id) => workers.has(id))) e.push('陪同蟻后的工蟻不存在'); }
 }
 
@@ -361,6 +367,18 @@ export const MIGRATIONS = {
     s.leaf = null;
     s.life.diary = [];               // 每天的數量從更新後開始記
     s.formatVersion = 6;
+    return s;
+  },
+  // v6 → v7（0.10.8）：可以有好幾座葉巢。原本那一座變成第一座，房間代號不變
+  6: (s) => {
+    const q = s.leaf;
+    if (q) {
+      s.leaf = {
+        nests: [{ id: q.id, kind: 'open', side: q.side, home: q.side, boughtAt: q.boughtAt, rooms: q.rooms, pipes: q.pipes, sig: q.sig, built: q.built, site: q.site, work: q.work, floor: q.floor, seen: q.seen, out: null }],
+        doors: [], on: q.site ? 0 : null, queen: q.queen, next: q.next, go: q.go, escort: q.escort, meat: q.meat,
+      };
+    }
+    s.formatVersion = 7;
     return s;
   },
 };
