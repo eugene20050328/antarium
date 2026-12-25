@@ -2,7 +2,8 @@
 // 使用另一個資料庫（config.js 的 SANDBOX），不會讀寫正式族群。
 import { WORLD, LIFE } from './config.js';
 import { createNewSave } from './schema.js';
-import { newEconomy, rand, buyLeaf, sewInfo } from './life.js';
+import { newEconomy, rand, buyLeaf, sewInfo, dishCap } from './life.js';
+import { addWaste, ensurePlace, putIn } from './refuse.js';
 import { bestRoom, builtRefs, roomAt, roomCap, roomFor } from './leafnest.js';
 
 export const SANDBOX_KINDS = {
@@ -16,6 +17,7 @@ export const SANDBOX_KINDS = {
   b0: { workers: 170, coins: 2000, name: '巢：買第二座', nests: [['s', 'open', 8]] },
   b1: { workers: 170, coins: 2000, name: '巢：蟻后巢第一間快好', nests: [['s', 'open', 8], ['e', 'dark', 0]] },
   b4: { workers: 300, coins: 2000, name: '巢：四個方向', nests: [['s', 'open', 10], ['e', 'dark', 5], ['w', 'open', 6], ['n', 'open', 3]] },
+  c1: { workers: 90, coins: 900, name: '垃圾堆和屍體', nests: [['s', 'open', 7], ['e', 'dark', 4]], waste: true },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
 };
 
@@ -53,12 +55,13 @@ export function makeSandboxSave(kind, now = Date.now()) {
   if (K.nest === 'acrylic') for (const b of s.colony.brood) if (b.stage !== 'egg') b.at = b.stage === 'larva' ? 'east' : K.annex ? 'annex' : 'south';
   const stock = Math.max(20, Math.round(K.workers * 0.8));
   s.colony.store = { sugar: stock, water: stock, protein: 0 };
-  if (K.workers > 60) { s.food.sugarWater = s.food.water = Math.ceil(K.workers / 10) * 10; }
+  if (K.workers > 30) s.food.sugarWater = s.food.water = dishCap(s);
   s.economy = newEconomy(K.coins);
   s.life.firstEggLaid = true;
   for (const m of ['firstEgg', 'firstLarva', 'firstPupa', 'firstWorker', 'firstDelivery']) s.life.milestones[m] = now;
   if (K.leaf !== undefined) sewnNest(s, K.leaf, now);
   if (K.nests) manyNests(s, kind, K, now);
+  if (K.waste) messy(s, now);
   s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' });
   return s;
 }
@@ -106,6 +109,15 @@ function sewnNest(s, n, now) {
 }
 
 // 好幾座巢的測試存檔。nests：[哪一側, 哪一種, 縫好幾間]；0 間的那一座再一分鐘左右就縫好第一間
+// 垃圾堆的測試存檔：角落已經有一小堆；巢裡掉著空繭和獵物殼，餵食區和休息的房間各有死掉的工蟻，還有一隻蛹半分鐘後羽化
+function messy(s, now) {
+  const leaf = s.leaf; const O = WORLD.outworld; s.colony.store.protein = 9; ensurePlace(s); for (let i = 0; i < 26; i++) { const k = i % 9 === 4 ? 'ant' : i % 3 === 1 ? 'husk' : 'cocoon'; putIn(s, addWaste(s, k, s.refuse.at[0], s.refuse.at[1], now, k === 'ant' ? { L: 6.6 } : {})); }
+  const pupae = s.colony.brood.filter((b) => b.stage === 'pupa'); pupae[0].age = pupae[0].dur - 30; const p = roomAt(leaf, +pupae[0].at.slice(1)); const old = now - 3600e3;
+  for (let i = 0; i < 4; i++) addWaste(s, 'cocoon', p.c[0] + Math.cos(i * 1.7) * p.rx * 0.5, p.c[1] + Math.sin(i * 1.7) * p.ry * 0.5, old + i);
+  const d = roomAt(leaf, 2); for (let i = 0; i < 3; i++) addWaste(s, 'husk', d.c[0] + (i - 1) * 6, d.c[1] + 4, old + 10 + i);
+  const r = roomAt(leaf, 5); addWaste(s, 'ant', O.x0 + 44, O.y0 + 40, old - 2, { L: 6.8 }); addWaste(s, 'ant', r.c[0] + 5, r.c[1] + 3, old - 1, { L: 6.4 });
+}
+
 function manyNests(s, kind, K, now) {
   s.colonyId = 'col-00000000-0000-4000-8000-0000000000' + kind; s.economy = newEconomy(9000); s.colony.nest = { type: 'leaf', id: 'leaf-1' }; for (const q of s.colony.equipment) q.stored = now;
   let last = -1;

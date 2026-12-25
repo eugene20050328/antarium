@@ -1,10 +1,11 @@
 // 內頁：餵食、族群、商店、設定，以及收在設定裡的備份與開發者資料。
 // 平常只放圖示、量表和按鈕；說明收在標題旁的「？」，除錯用的數字收在「開發者資料」。
-import { ECON, NESTS, HUNT, LIFE, SPECIES, MAX_LOCAL_BACKUPS, APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH } from './config.js';
+import { ECON, NESTS, HUNT, LIFE, REFUSE, SPECIES, MAX_LOCAL_BACKUPS, APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH } from './config.js';
 import { fmtDateTime, fmtTime } from './util.js';
 import { countAnts } from './schema.js';
 import * as Life from './life.js';
 import { huntStatus } from './hunt.js';
+import { WASTE_NAME, wasteCount } from './refuse.js';
 import { larderSlot } from './geometry.js';
 import { drawNestPreview } from './render.js';
 import { drawLeafNest, drawLid } from './leafdraw.js';
@@ -34,22 +35,26 @@ export function makePages(state, act) {
     for (const kind of ['sugar', 'water']) {
       const amt = kind === 'sugar' ? s.food.sugarWater : s.food.water; const cap = Life.dishCap(s); const q = Life.fillQuote(s, kind); const hungry = L.hunger[kind] > 0; const k = kind === 'sugar' ? 'sug' : 'wat';
       const label = amt >= cap ? ['已經滿了'] : q.aid ? [`免費領 ${q.add} 滴`] : q.add <= 0 ? ['金幣不夠'] : q.full ? ['加滿', ...price(q.cost)] : [`補 ${Math.round(q.add)} 滴`, ...price(q.cost)];
-      body.append(row(kind === 'sugar' ? 'honey' : 'water', Life.KIND_NAME[kind], `${Math.floor(amt)}／${cap}`, amt / cap, k,
-        h('small', { class: hungry ? 'bad-text' : '' }, amt <= 0 ? h('b', { class: 'bad-text' }, '盤子空了・') : null, hungry ? '巢裡沒有了' : `巢裡還有 ${Math.floor(s.colony.store[kind])}`),
+      const S = Life.supplyInfo(s, kind);
+      body.append(row(kind === 'sugar' ? 'honey' : 'water', Life.KIND_NAME[kind], hungry ? '沒有了' : `還能撐 ${lasting(S.hours)}`, S.share, k,
+        h('small', { class: hungry ? 'bad-text' : '' }, `盤子 ${Math.floor(amt)}／${cap}・巢裡 ${Math.floor(S.nest)}`),
         btn(k, { id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => act.fill(kind) }, ...label)));
     }
+    // 垃圾堆：有東西才出現
+    const W = wasteCount(s); if (W.all) body.append(row('broom', '垃圾堆', `${W.all} 件`, W.all / REFUSE.max, 'bin', h('small', { id: 'wasteLine' }, Object.entries(WASTE_NAME).filter(([k]) => W[k]).map(([k, name]) => `${name} ${W[k]}`).join('・')), btn('ghost', { id: 'btnClean', disabled: state.readOnly, onclick: () => act.cleanWaste() }, '清理')));
     const lock = state.readOnly || !!s.move || !!s.hunt;
     body.append(h('div', { class: 'ghost-row' }, ...['sugar', 'water'].map((k) => btn('ghost', { id: `btnMove-${k}`, disabled: lock, onclick: () => act.startPlacing(k) }, icon('move', 16), `移動${Life.KIND_NAME[k]}盤`))));
     return { title: '餵食', kind: 'side', body, help: [
       `只有幼蟲吃蛋白質：現在 ${c.larvae} 隻，每隻每小時吃 ${LIFE.eat.larva.protein} 份。一隻${P.name}是 ${full} 份。`,
-      '工蟻會自己出門，把糖水和水搬回巢裡。',
+      '工蟻會自己出門，把糖水和水搬回巢裡存著，所以盤子空了不代表斷糧。',
       `金幣不夠時，每小時可以免費領一次 ${ECON.aid.drops} 滴。`,
+      '空繭、獵物殼和死掉的螞蟻，工蟻會自己堆到離巢口最遠的角落。',
       '工蟻太少時圍不住獵物，掙扎時也可能有工蟻死掉。',
     ] };
   }
 
   // ---------- 族群 ----------
-  const EVENT_ICON = { egg: 'egg', larva: 'larva', pupa: 'pupa', worker: 'ant', milestone: 'ant', buy: 'ant', adapted: 'ant', death: 'cross', hunt: 'hunt', protein: 'worm', space: 'home', move: 'home', annex: 'home', delivery: 'honey', vacation: 'moon', leaf: 'leaf' };
+  const EVENT_ICON = { egg: 'egg', larva: 'larva', pupa: 'pupa', worker: 'ant', milestone: 'ant', buy: 'ant', adapted: 'ant', death: 'cross', hunt: 'hunt', protein: 'worm', space: 'home', move: 'home', annex: 'home', delivery: 'honey', vacation: 'moon', leaf: 'leaf', waste: 'broom' };
   // 舊版寫進存檔的紀錄也不顯示放慢的說明
   const plain = (text) => text.replace(/，(蟻后產卵變慢|幼蟲會長得比較慢)/, '');
   const news = (n) => state.save.events.filter((e) => EVENT_ICON[e.type]).slice(-n).reverse();
@@ -220,7 +225,7 @@ export function makePages(state, act) {
     }
     const link = (id, kind, text) => h('a', { class: 'btn ghost linkbtn', id, href: `${BASE_PATH}?sandbox=${kind}` }, text);
     wrap.append(h('h3', {}, '測試存檔'), h('p', { class: 'small muted' }, '使用另外的資料庫，不會動到正式族群。'),
-      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), link('goB0', 'b0', '巢：買第二座'), link('goB1', 'b1', '巢：蟻后巢快縫好'), link('goB4', 'b4', '巢：四個方向'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
+      h('div', { class: 'btn-row' }, link('goW19', 'w19', '搬家：19 隻'), link('goW20', 'w20', '搬家：20 隻'), link('goH5', 'h5', '狩獵：5 隻'), link('goH24', 'h24', '狩獵：24 隻'), link('goX60', 'x60', '擴建：60 隻'), link('goX280', 'x280', '大族群：280 隻'), link('goN1', 'n1', '葉巢：第一間快縫好'), link('goN3', 'n3', '葉巢：蟻后快換房間'), link('goB0', 'b0', '巢：買第二座'), link('goB1', 'b1', '巢：蟻后巢快縫好'), link('goB4', 'b4', '巢：四個方向'), link('goC1', 'c1', '垃圾堆和屍體'), h('a', { class: 'btn ghost linkbtn', href: 'tests/index.html' }, '自我測試頁')));
     return { title: '開發者資料', kind: 'sheet', back: 'settings', body: wrap };
   }
   function larderText(s) {

@@ -8,6 +8,7 @@ import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
 import { LIFE, NESTS, ECON, HUNT, LEAF } from './config.js';
 import { LEAF_BOX, SLOT } from './leafnest.js';
+import { newRefuse, validRefuse } from './refuse.js';
 
 const T = WORLD.tube;
 
@@ -61,6 +62,7 @@ export function createNewSave(name, now = Date.now()) {
     annex: null,                       // v5：接上的第二座巢
     leaf: null,                        // v6：葉巢（房間配置、縫到第幾間、蟻后住哪一間）
     tend: { carry: {} },               // v5：正在搬幼蟲或蛹的工蟻 → { b 編號, to 要搬去的房間 }
+    refuse: newRefuse(),               // v8：垃圾堆（空繭、獵物殼、屍體）
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
     life: newLife(now),
@@ -172,6 +174,7 @@ export function validateSave(save) {
   validateTend(save, e);
   validateAnnex(save, e);
   validateLeaf(save, e);
+  if (!validRefuse(save.refuse)) e.push('垃圾堆資料無效');
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
@@ -379,6 +382,12 @@ export const MIGRATIONS = {
       };
     }
     s.formatVersion = 7;
+    return s;
+  },
+  // v7 → v8（0.11.8）：加入垃圾堆，一開始是空的
+  7: (s) => {
+    s.refuse = newRefuse();
+    s.formatVersion = 8;
     return s;
   },
 };

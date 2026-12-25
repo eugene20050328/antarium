@@ -4,9 +4,10 @@
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, NESTS, ECON, HUNT, ANNEX, PACE, LEAF } from './config.js';
+import { LIFE, NESTS, ECON, HUNT, ANNEX, PACE, LEAF, REFUSE } from './config.js';
 import { SITES, siteInfo, siteOf, nestAt, tubeClear, tubeOut } from './geometry.js';
 import { FACING, ROLE_NAME, SIDE_NAME, SLOT, areaOf, builtCount, capSoon, isDark, kindOf, leafCap, nestCap, nestOf, openDoors, placed, planDoor, planLeaf, refOf, roomRole, siteNest, touching, turnNest, unfinished } from './leafnest.js';
+import { addCrumbs, addWaste, dropCocoon, tidyAway, wasteCount } from './refuse.js';
 import { fnv1a, newAntId } from './util.js';
 
 const TICK_MS = LIFE.tick * 1000;
@@ -99,8 +100,8 @@ export const nestCapacity = (save) => Math.max(NESTS[nestType(save)].capacity + 
 export const nestName = (save) => (annexOpen(save) ? '兩座巢' : NESTS[nestType(save)].name);
 // 蟻后產卵時看的空間：葉巢會自己越縫越大，所以把接下來兩間也算進去
 const growCap = (save) => (save.leaf ? Math.max(nestCapacity(save), capSoon(save.leaf)) : nestCapacity(save));
-// 食物盤容量：基本 60 滴；工蟻多了就能多放一些，否則大族群很快就吃光
-export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.colony.ants.length - 1) / 10) * 10);
+// 食物盤容量：基本 60 滴；工蟻多了就能多放一些（每隻兩滴），否則大族群一下就搬光
+export const dishCap = (save) => Math.max(LIFE.dishCapacity, Math.ceil((save.colony.ants.length - 1) / 10) * 10 * LIFE.dishPerAnt);
 
 // 目前的成長速度：PACE 裡符合的最後一列
 export const paceOf = (workers) => PACE.reduce((a, q) => (workers >= q.from ? q : a));
@@ -224,7 +225,7 @@ function step(save, k) {
           b.age += dt;
           // 有獵物的蛋白質可吃時長得快一點
           const meat = LIFE.eat.larva.protein * dt / 3600 * eatF;
-          if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; } else if (store.protein > 0) store.protein = 0;   // 剩下的渣不夠一口
+          if (store.protein >= meat) { store.protein = round3(store.protein - meat); b.age += dt * LIFE.proteinBoost; addCrumbs(save, meat, t); } else if (store.protein > 0) store.protein = 0;   // 剩下的渣不夠一口
           if (hadMeat && store.protein <= 0) { hadMeat = false; event(save, 'protein', '蛋白質吃完了，該補充獵物了', t, away); }
         } else {
           b.hungry += dt;
@@ -275,6 +276,9 @@ function step(save, k) {
       if (rand(seed, 'worker-die', workers[i].id, k) < p) removeWorker(save, workers[i].id, t, away);
     }
   }
+
+  // 空繭、獵物殼和屍體：離開畫面時視為慢慢搬好了
+  if (away && save.refuse.items.length) tidyAway(save, t);
 
   // 5. 縫葉巢
   if (save.leaf) sew(save, t, away);
@@ -345,7 +349,7 @@ function eclose(save, b, t, away) {
   const ids = new Set(C.ants.map((a) => a.id));
   let id = 'ant-' + fnv1a(seed + '|ant|' + b.id).slice(0, 8) + b.id.slice(1);
   while (ids.has(id)) id += 'x';
-  const sp = spawnPoint(save, b);
+  const sp = spawnPoint(save, b); dropCocoon(save, b, sp, t);
   C.ants.push({
     id, caste: 'worker',
     size: Math.round(between(LIFE.workerSize, rand(seed, 'size', b.id)) * 10) / 10,
@@ -374,7 +378,7 @@ export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時
   if (save.leaf) save.leaf.escort = save.leaf.escort.filter((x) => x !== id);
   const load = save.tend.carry[id];
   if (load) { const b = save.colony.brood.find((q) => q.id === load.b); if (b) b.drop = [round3(dead.x), round3(dead.y)]; delete save.tend.carry[id]; }   // 幼蟲或蛹留在原地，等別隻來搬
-  save.colony.ants = save.colony.ants.filter((a) => a.id !== id);
+  save.colony.ants = save.colony.ants.filter((a) => a.id !== id); addWaste(save, 'ant', dead.x, dead.y, t, { r: dead.a, L: dead.size });
   L.stats.diedWorkers++;
   if (save.hunt) { const q = save.hunt.roles[id]; if (q && q.r === 'carry') save.hunt.dropped++; delete save.hunt.roles[id]; }
   event(save, 'death', text, t, away);
@@ -544,6 +548,8 @@ export function finishHunt(save, now) {
   if (H.state === 'dead') S.won++; else S.removed++;
   S.meat += H.delivered; S.lost += H.lost;
   if (H.state === 'dead' || H.delivered) event(save, 'hunt', `狩獵結束：搬回 ${H.delivered} 份食物${H.lost ? `，損失 ${H.lost} 隻工蟻` : '，沒有損失'}`, now, false);
+  // 制伏並分解完的獵物，留下頭和幾片外殼
+  if (H.state === 'dead') for (const i of [0, 4, H.seg.length - 1]) addWaste(save, 'husk', H.seg[i][0], H.seg[i][1], now);
   save.hunt = null;
 }
 
@@ -868,10 +874,8 @@ export function tripPhase(save, trip, now) {
 export function needs(save) {
   const out = [];
   const L = save.life; const c = counts(save);
-  if (save.food.sugarWater <= 0) out.push({ key: 'sugar-dish', level: 'bad', text: '糖水盤空了', where: 'feed' });
-  else if (save.food.sugarWater < dishCap(save) * 0.2) out.push({ key: 'sugar-dish', level: 'warn', text: '糖水盤快空了', where: 'feed' });
-  if (save.food.water <= 0) out.push({ key: 'water-dish', level: 'bad', text: '飲水盤空了', where: 'feed' });
-  else if (save.food.water < dishCap(save) * 0.2) out.push({ key: 'water-dish', level: 'warn', text: '飲水盤快空了', where: 'feed' });
+  // 盤子空了不代表斷糧：工蟻會先搬回巢裡存著。連巢裡的一起算，撐不到一小時才提醒
+  for (const kind of KINDS) { const q = supplyInfo(save, kind); if (q.hours < 1 && L.hunger[kind] <= 0) out.push({ key: `${kind}-dish`, level: q.dish <= 0 ? 'bad' : 'warn', text: `${KIND_NAME[kind]}快沒了`, where: 'feed' }); }
   if (L.hunger.sugar > 0) out.push({ key: 'hungry', level: 'bad', text: '巢內沒有糖了，幼蟲停止發育', where: 'feed' });
   if (L.hunger.water > 0) out.push({ key: 'thirsty', level: 'bad', text: '巢內沒有水了', where: 'feed' });
   // 蛋白質：工蟻多到能自己狩獵之後才提醒，正在狩獵時不提醒
@@ -879,6 +883,7 @@ export function needs(save) {
   if (!save.hunt && c.larvae && c.workers >= HUNT.remindFrom && meat.hours < 1) out.push({ key: 'protein', level: 'warn', text: meat.left > 0 ? '蛋白質快吃完了' : '蛋白質吃完了', where: 'feed' });
   if (crowded(save)) out.push({ key: 'space', level: 'warn', text: `${nestName(save)}快住滿了`, where: !save.leaf || placed(save.leaf).length < 4 ? 'shop' : 'colony' });
   if (save.leaf && siteNest(save.leaf) && !c.larvae) out.push({ key: 'silk', level: 'warn', text: '沒有幼蟲吐絲，葉巢先停工', where: 'colony' });
+  if (wasteCount(save).all >= REFUSE.full) out.push({ key: 'waste', level: 'warn', text: '垃圾堆滿了，可以清理', where: 'feed' });
   if (save.colony.nest.type === 'test-tube' && !leafBlocks(save).length) out.push({ key: 'move', level: 'good', text: '可以買葉巢了', where: 'shop' });
   return out;
 }
@@ -889,6 +894,12 @@ export function hourlyUse(save) {
     sugar: round3(c.workers * LIFE.eat.worker.sugar + c.queens * LIFE.eat.queen.sugar + c.larvae * LIFE.eat.larva.sugar),
     water: round3(c.workers * LIFE.eat.worker.water + c.queens * LIFE.eat.queen.water + c.larvae * LIFE.eat.larva.water),
   };
+}
+
+// 糖水或飲水：盤子裡、巢裡（連正在搬回來的）各有多少，總共還能撐幾小時；share 是量表的長度
+export function supplyInfo(save, kind) {
+  const dish = save.food[DISH_KEY[kind]]; const nest = save.colony.store[kind] + save.life.trips.reduce((n, t) => n + (t.kind === kind && t.taken > 0 ? t.taken : 0), 0);
+  return { dish, nest, hours: (dish + nest) / Math.max(1e-6, hourlyUse(save)[kind]), share: Math.min(1, (dish + nest) / (dishCap(save) + storeCap(save))) };
 }
 
 // 蛋白質還剩幾份、每小時吃多少、大約還能撐幾小時（沒有幼蟲時不會消耗，hours 為 Infinity）

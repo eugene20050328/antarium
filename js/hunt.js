@@ -50,6 +50,8 @@ export function layPrey(feeders, x, y, ok = () => true) {
 }
 
 // 最多幾隻一起參與
+// 手上有工作的：縫巢（拿葉子、拉葉子、吐絲、帶幼蟲、搬卵）、分房照顧、探路、咬著東西去丟、照顧蟻后和卵
+const WORKING = /^(leaf:(get|pull|drag|hold|larva|sew|back|pick|put|escort)|tend:|annex:|waste:put|chore:(queen|brood))/;
 export const huntQuota = (n) => clamp(Math.floor(Math.min(n, HUNT.shareTo) * HUNT.share + Math.max(0, n - HUNT.shareTo) / HUNT.moreEvery), 2, HUNT.maxHunters);
 
 export class HuntDirector {
@@ -341,7 +343,9 @@ export class HuntDirector {
     const { save, sim, geom } = this; const H = save.hunt;
     const trips = new Map(save.life.trips.map((t) => [t.antId, t]));
     const off = new Set(Life.nestBusy(save));      // 正在探路或搬幼蟲、蛹的不參與
-    const workers = save.colony.ants.filter((a) => a.caste === 'worker' && !a.adaptTick && !off.has(a.id));
+    let workers = save.colony.ants.filter((a) => a.caste === 'worker' && !a.adaptTick && !off.has(a.id));
+    // 正在縫葉子、搬卵和幼蟲、照顧蟻后的繼續做牠們的事，只叫休息和閒著的。閒著的太少時才全部一起來
+    const idle = workers.filter((a) => H.roles[a.id] || !WORKING.test(((sim.agents.get(a.id) || {}).task || {}).key || '')); if (idle.length >= HUNT.spare) workers = idle;
     const zone = (a) => zoneAt(geom, a.x, a.y);
     const avail = workers.length;
     const quota = this.quota = huntQuota(avail);

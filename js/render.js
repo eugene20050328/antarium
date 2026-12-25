@@ -2,10 +2,11 @@
 // 不動的背景（房間、桌面、試管後半）與前景（棉塞、玻璃反光）畫在離屏畫布上，
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
-import { WORLD, MAX_DPR, DISH, HUNT } from './config.js';
+import { WORLD, MAX_DPR, DISH, HUNT, REFUSE } from './config.js';
 import { deskTop, gateOf, siteInfo, sceneOf, partsOf, larders, leafLarders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
 import { dishCap, nestShare, sewInfo } from './life.js';
 import { LEAF_BOX, nestAtPoint, placed } from './leafnest.js';
+import { pileRadius, piled } from './refuse.js';
 import { drawDoors, drawShade, drawLeafNest, drawLeafLink, drawLid, drawSewing, drawSilk, leafKey, roomNames } from './leafdraw.js';
 // 每一座正在縫的房間縫了幾成
 export const sharesOf = (leaf) => Object.fromEntries(placed(leaf).filter((q) => q.nest.site).map((q) => [q.n, nestShare(q.nest)]));
@@ -125,6 +126,7 @@ export class Renderer {
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s, dishCap(state.save));
       if (save.leaf) for (const { nest, n } of placed(save.leaf)) if (nest.site) drawSewing(ctx, nest, nestShare(nest), sewn && sewn.n === n && weaver ? weaver.leaves : null, s * this.dpr);
       drawLarder(ctx, state.save, weaver);
+      const bin = state.refuse || null; const held = bin ? bin.carried() : new Map(); this.drawRefuse(ctx, state.save, s, bin, held);
       this.drawBrood(ctx, state.save, false, weaver);
       const H = state.save.hunt;
       if (H && state.hunter) drawScent(ctx, state.hunter, H.t);
@@ -142,6 +144,7 @@ export class Renderer {
         if (carry && carry.has(a.id)) drawDroplet(ctx, a, carry.get(a.id));
       }
       if (state.save.move || Object.keys(state.save.tend.carry).length || (weaver && weaver.weave.size)) this.drawBrood(ctx, state.save, true, weaver);   // 正在搬運、吐絲的畫在工蟻嘴邊
+      for (const w of state.save.refuse.items) if (held.has(w.id)) drawWaste(ctx, w, bin.spot(w, held.get(w.id)));      // 咬在嘴邊的
       // 互相餵食：嘴邊一小滴糖水
       if (state.chores) for (const j of state.chores.jobs) if (j.on && j.kind === 'feed') { const a = ants.find((q) => q.id === j.ids[1]); if (a && seen(a)) drawDroplet(ctx, a, 'sugar', 0.055); }
       if (weaver) for (const a of ants) {
@@ -155,6 +158,11 @@ export class Renderer {
       }
       // 蟻后巢的蓋子：近看時打開。lid：0 蓋著、1 打開（main.js 的 openLid）
       if (save.leaf) for (const { nest } of placed(save.leaf)) if (nest.kind === 'dark') drawLid(ctx, nest.side, state.lid === undefined ? 1 : state.lid);
+      if (state.swept) {
+        // 清理：整堆往上飄走並淡出，0.7 秒
+        const u = (performance.now() - state.swept.t0) / 700;
+        if (u >= 1) state.swept = null; else { ctx.save(); ctx.globalAlpha = 1 - u * u; ctx.translate(0, -12 * u * u); for (const w of state.swept.items) drawWaste(ctx, w, w); ctx.restore(); }
+      }
       if (state.lifted) {
         // 鑷子夾起來帶走：0.6 秒的收尾畫面，不影響任何資料
         const u = (performance.now() - state.lifted.t0) / 600;
@@ -250,6 +258,12 @@ export class Renderer {
       if (Math.hypot(f.x - wx, f.y - wy) * s <= Math.max(22, 5 * s)) return kind;
     }
     return null;
+  }
+
+  // 點到垃圾堆
+  hitPile(sx, sy, save) {
+    if (!save || !save.refuse.at) return false; const n = piled(save).length; if (!n) return false;
+    const [wx, wy] = this.cam.screenToWorld(sx, sy); const [x, y] = save.refuse.at; return Math.hypot(x - wx, y - wy) * this.cam.scale <= Math.max(22, pileRadius(n) * this.cam.scale);
   }
 
   // 依畫面距離找最近的個體；熱區半徑至少 22 CSS 像素（直徑 44）
@@ -1324,6 +1338,72 @@ function drawLarder(ctx, save, weaver = null) {
   const here = Math.min(all, save.leaf.meat); let held = 0; if (weaver) for (const h of weaver.haul.values()) if (h.s === 'back') held++;
   pile(larders({ ...save, leaf: null }), Math.max(0, all - here - held), true); if (here) pile(leafLarders(save), here, false);
 }
+
+// ---------- 垃圾堆 ----------
+// 整堆先畫在一張小圖上，有增減或換了縮放才重畫；還沒搬走的、剛放下的另外畫
+Renderer.prototype.drawRefuse = function drawRefuse(ctx, save, s, bin, held) {
+  const R = save.refuse; if (!R.items.length) return; const still = []; const now = [];
+  for (const w of R.items) if (!held.has(w.id)) (w.n !== null && !(bin && bin.ease.has(w.id)) ? still : now).push(w);
+  if (still.length) {
+    const r = pileRadius(REFUSE.max) + 4; const k = Math.min(24, Math.pow(1.5, Math.ceil(Math.log(s * this.dpr) / Math.log(1.5)))); const key = `${k.toFixed(2)}|${R.at}|${still.map((w) => w.id).join()}`;
+    if (!this.heap || this.heap.key !== key) {
+      const c = (this.heap && this.heap.c) || document.createElement('canvas'); c.width = c.height = Math.ceil(2 * r * k); const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, (r - R.at[0]) * k, (r - R.at[1]) * k); g.lineCap = 'round'; g.lineJoin = 'round';
+      drawHeap(g, R.at, still); this.heap = { key, c };
+    }
+    ctx.save(); ctx.beginPath(); ctx.rect(O.x0, O.y0, O.x1 - O.x0, O.y1 - O.y0); ctx.clip(); ctx.drawImage(this.heap.c, R.at[0] - r, R.at[1] - r, 2 * r, 2 * r); ctx.restore();
+  }
+  for (const w of now) drawWaste(ctx, w, bin ? bin.spot(w, null) : w);
+};
+
+// 底下先有一層碎屑，再把每一件由舊到新疊上去
+export function drawHeap(ctx, at, items) {
+  const rad = pileRadius(items.length); const g = ctx.createRadialGradient(at[0], at[1], 0, at[0], at[1], rad + 2.5);
+  g.addColorStop(0, 'rgba(74,50,26,0.42)'); g.addColorStop(0.7, 'rgba(74,50,26,0.24)'); g.addColorStop(1, 'rgba(74,50,26,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(at[0], at[1], rad + 2.5, 0, Math.PI * 2); ctx.fill();
+  const rnd = seededRandom('crumbs'); for (let i = 0; i < 24 + items.length * 3; i++) { const t = rnd() * 6.283; const d = Math.sqrt(rnd()) * (rad + 1.5); ctx.fillStyle = ['rgba(66,42,20,0.75)', 'rgba(188,142,86,0.85)', 'rgba(120,78,38,0.8)'][i % 3]; ctx.beginPath(); ctx.ellipse(at[0] + Math.cos(t) * d, at[1] + Math.sin(t) * d, 0.16 + rnd() * 0.3, 0.1 + rnd() * 0.16, t * 3, 0, Math.PI * 2); ctx.fill(); }
+  for (const w of [...items].sort((a, b) => +a.id.slice(1) - +b.id.slice(1))) drawWaste(ctx, w, w);
+}
+
+function drawWaste(ctx, w, p) {
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; const v = parseInt(w.id.slice(1), 10) || 0;
+  if (w.k === 'ant') drawDeadAnt(ctx, w.L); else if (w.k === 'cocoon') drawShell(ctx, v); else drawHusk(ctx, v);
+  ctx.restore();
+}
+// 空繭：一頭被咬開，看得到裡面是空的
+function drawShell(ctx, v) {
+  ctx.fillStyle = 'rgba(30,18,6,0.22)'; ctx.beginPath(); ctx.ellipse(0.2, 0.3, 2.05, 1.05, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = ['#d8c19c', '#cdb389', '#e0ccaa'][v % 3]; ctx.beginPath(); ctx.moveTo(1.15, -0.86); ctx.bezierCurveTo(-0.4, -1.25, -2.1, -0.9, -2.05, 0.05); ctx.bezierCurveTo(-2, 0.95, -0.3, 1.2, 1.2, 0.84); ctx.lineTo(0.95, 0.5); ctx.lineTo(1.5, 0.28); ctx.lineTo(1.05, 0); ctx.lineTo(1.55, -0.3); ctx.lineTo(0.95, -0.5); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(92,64,32,0.55)'; ctx.lineWidth = 0.12; ctx.stroke();
+  ctx.fillStyle = 'rgba(66,42,18,0.75)'; ctx.beginPath(); ctx.ellipse(0.78, 0, 0.36, 0.62, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,244,220,0.45)'; ctx.lineWidth = 0.12; ctx.beginPath(); ctx.ellipse(-0.35, 0, 1.45, 0.75, 0, -2.6, -1.1); ctx.stroke();
+}
+// 獵物殼：頭殼、一節一節的外殼、斷掉的腳
+function drawHusk(ctx, v) {
+  const kind = v % 3; ctx.fillStyle = 'rgba(30,18,6,0.2)'; ctx.beginPath(); ctx.ellipse(0.15, 0.25, 1.2, 0.95, 0, 0, Math.PI * 2); ctx.fill();
+  if (kind === 0) {
+    ctx.fillStyle = '#9a5a24'; ctx.beginPath(); ctx.ellipse(0, 0, 1.05, 1.15, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#5e3412'; ctx.beginPath(); ctx.ellipse(-0.45, 0, 0.45, 0.72, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,222,170,0.5)'; ctx.lineWidth = 0.14; ctx.beginPath(); ctx.arc(0.1, 0, 0.8, -2, -0.7); ctx.stroke();
+  } else if (kind === 1) {
+    for (const [d, c] of [[-0.62, '#b9772f'], [0.05, '#c98c42'], [0.72, '#a9652a']]) { ctx.strokeStyle = c; ctx.lineWidth = 0.62; ctx.beginPath(); ctx.arc(d - 0.9, 0, 1.25, -0.85, 0.85); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(80,44,14,0.5)'; ctx.lineWidth = 0.1; for (const d of [-0.3, 0.38]) { ctx.beginPath(); ctx.arc(d - 0.9, 0, 1.25, -0.85, 0.85); ctx.stroke(); }
+  } else {
+    ctx.strokeStyle = '#b06c2a'; ctx.lineWidth = 0.75; ctx.beginPath(); ctx.arc(-0.7, 0.1, 1.2, -1, 0.7); ctx.stroke(); ctx.strokeStyle = '#6e3f16'; ctx.lineWidth = 0.2; ctx.beginPath(); ctx.moveTo(-0.9, -0.7); ctx.lineTo(-0.1, 0.25); ctx.lineTo(-0.9, 0.9); ctx.moveTo(1.1, -0.9); ctx.lineTo(0.95, 0); ctx.lineTo(1.4, 0.5); ctx.stroke();
+  }
+}
+// 死去的螞蟻：側躺、腳縮起來、身體蜷著，顏色比較灰
+const deadCache = new Map();
+function drawDeadAnt(ctx, L) {
+  const key = Math.round(L * 5); let c = deadCache.get(key);
+  if (!c) {
+    c = document.createElement('canvas'); c.width = c.height = 220; const g = c.getContext('2d'); const k = 200 / L; g.setTransform(k, 0, 0, k, 110, 110); g.lineCap = 'round'; g.lineJoin = 'round'; const S = ANT_SHAPE.worker;
+    g.fillStyle = 'rgba(20,10,0,0.22)'; g.beginPath(); g.ellipse(0.02 * L, 0.05 * L, 0.42 * L, 0.2 * L, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#2f261d'; for (const [w, i] of [[0.045, 0], [0.026, 1]]) { g.lineWidth = w * L; g.beginPath(); for (const [bx, kx, ky, tx, ty] of [[0.13, 0.2, 0.2, 0.05, 0.13], [0.09, 0.07, 0.23, -0.04, 0.12], [0.05, -0.08, 0.21, -0.02, 0.07], [0.14, 0.24, -0.17, 0.1, -0.13], [0.09, 0.05, -0.2, 0.0, -0.09], [0.05, -0.1, -0.17, -0.06, -0.06]]) { if (i) { g.moveTo(kx * L, ky * L); g.lineTo(tx * L, ty * L); } else { g.moveTo(bx * L, 0); g.lineTo(kx * L, ky * L); } } g.stroke(); }
+    g.save(); g.rotate(0.62); g.translate(-S.gaster.c * L * 0.94, 0); drawGaster(g, L, false, S.gaster.rx * L, S.gaster.ry * L * 0.92, false, 10); g.restore();
+    g.save(); g.rotate(-0.34); drawFrontBody(g, L, false, S); g.strokeStyle = '#2f261d'; g.lineWidth = 0.02 * L; g.beginPath(); g.moveTo(0.36 * L, 0.05 * L); g.quadraticCurveTo(0.44 * L, 0.18 * L, 0.3 * L, 0.2 * L); g.moveTo(0.36 * L, -0.05 * L); g.quadraticCurveTo(0.46 * L, -0.12 * L, 0.38 * L, -0.2 * L); g.stroke(); g.restore();
+    g.globalCompositeOperation = 'source-atop'; g.fillStyle = 'rgba(150,132,108,0.4)'; g.fillRect(-L, -L, 2 * L, 2 * L); deadCache.set(key, c);
+  }
+  ctx.drawImage(c, -0.55 * L, -0.55 * L, 1.1 * L, 1.1 * L);
+}
+export function drawMiniHeap(ctx, save) { const P = piled(save); if (P.length) drawHeap(ctx, save.refuse.at, P); }
 
 // 工蟻嘴上的一份獵物
 function drawMeat(ctx, a) {

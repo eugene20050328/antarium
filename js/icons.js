@@ -22,6 +22,7 @@ const G = {
   pause: ['0 0 40 40', '<rect x="10" y="8" width="7" height="24" rx="2.500" fill="#7d6a4b"/><rect x="23" y="8" width="7" height="24" rx="2.500" fill="#7d6a4b"/>'],
   play: ['0 0 40 40', '<path d="M12 7l20 13-20 13z" fill="#6da24e" stroke="#6da24e" stroke-width="3" stroke-linejoin="round"/>'],
   clamp: ['0 0 40 40', '<path d="M18 5c-6 9-8 19-3 30M22 5c6 9 8 19 3 30" fill="none" stroke="#8e98a0" stroke-width="4" stroke-linecap="round"/><path d="M17 6h6" stroke="#6b747b" stroke-width="5" stroke-linecap="round"/>'],
+  broom: ['0 0 40 40', '<path d="M31 6L20 20" stroke="#a65c24" stroke-width="4.500" stroke-linecap="round"/><path d="M14 17l10 9-7 9-13-1c4-3 6-10 10-17z" fill="#eaa935" stroke="#a37014" stroke-width="2" stroke-linejoin="round"/><path d="M15 24l-5 9M20 27l-5 7" stroke="#a37014" stroke-width="1.800" stroke-linecap="round"/>'],
   cross: ['0 0 40 40', '<path d="M11 11l18 18M29 11L11 29" stroke="#c2512f" stroke-width="5" stroke-linecap="round"/>'],
   out: ['0 0 40 40', '<path d="M8 24v8a2 2 0 0 0 2 2h20a2 2 0 0 0 2-2v-8" fill="none" stroke="#8e8474" stroke-width="4" stroke-linecap="round"/><path d="M20 26V7M12 14l8-8 8 8" fill="none" stroke="#6da24e" stroke-width="4.500" stroke-linecap="round" stroke-linejoin="round"/>'],
   box: ['0 0 40 40', '<path d="M5 13h30v20a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="#dcb880"/><path d="M7 5h26l2 9H5z" fill="#c59a5c"/><path d="M15 20h10" stroke="#8a6430" stroke-width="3.500" stroke-linecap="round"/>'],

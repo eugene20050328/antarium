@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.10.8';
-export const FORMAT_VERSION = 7;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫）
+export const APP_VERSION = '0.11.8';
+export const FORMAT_VERSION = 8;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,9 +10,9 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1 或 b4）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4 或 c1）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -151,7 +151,8 @@ export const LIFE = {
   eat: { worker: { sugar: 0.2, water: 0.2 }, queen: { sugar: 0.6, water: 0.3 }, larva: { sugar: 0.5, water: 0.1, protein: 0.25 } },
   proteinBoost: 0.25,          // 有蛋白質可吃時，幼蟲發育快 25%
   storeBase: 8,                // 巢內存糧上限 = storeBase + 每隻成蟲 1 滴
-  dishCapacity: 60,            // 糖水盤、飲水盤的基本容量；工蟻超過 60 隻時，每多 10 隻多 10 滴（見 life.js 的 dishCap）
+  dishCapacity: 60,            // 糖水盤、飲水盤的基本容量；工蟻多了之後改成每隻 dishPerAnt 滴（見 life.js 的 dishCap）
+  dishPerAnt: 2,
   load: 1,                     // 每趟搬運的量
   forageShare: 0.25,           // 最多幾成工蟻同時外出覓食（至少 1 隻）
   forageMax: 16,               // 同時外出覓食的上限：再多也只會擠在盤子旁邊
@@ -216,6 +217,7 @@ export const HUNT = {
   plans: 6,            // 每 0.2 秒最多替幾隻找路
   patience: 20,        // 小群體連續幾秒都咬不到，就一起撤退
   giveUp: 3,           // 同伴不夠時，被甩開幾次就撤退
+  spare: 20,           // 閒著的工蟻至少幾隻時，狩獵就不叫走正在縫巢、照顧卵和幼蟲的
   maxTries: 2,         // 人手不夠時最多回巢召集幾次，再不夠就放棄
   ring: [9, 13],       // 沒有空位可咬的工蟻，在離獵物這麼遠的地方圍著等（mm）
   gate: 6,             // 獵物不會停在出入口這麼近的地方（mm）
@@ -278,6 +280,21 @@ export const LEAF = {
   openFrom: 4,                            // 第一座葉巢縫好幾間、全群都住進來之後，才能再買別的巢
   carriers: 10,                           // 搬家時同時最多幾隻在搬卵、幼蟲、蛹
   pile: 26,                               // 一間最多放幾顆幼蟲或蛹
+};
+
+// ---------- 0.11.8：垃圾堆和屍體 ----------
+export const REFUSE = {
+  gap: 1.12,                     // 垃圾堆裡一件和一件隔多遠（mm），數量越多堆越大
+  max: 70,                       // 垃圾堆最多畫幾件；再多就把最舊的壓到底下
+  full: 50,                      // 幾件以上提醒可以清理
+  loose: 40,                     // 還沒搬走的最多幾件
+  husk: 3,                       // 幼蟲每吃掉幾份獵物，剩下一片外殼
+  wait: { cocoon: 25, husk: 15, ant: 60 },   // 出現幾秒後才會有工蟻去搬
+  carriers: 4,                   // 同時最多幾隻在搬
+  giveUp: 60,                    // 走這麼久還到不了就先放下（秒）
+  away: 600,                     // 離開畫面時，放這麼久的視為已經搬好（秒）
+  inset: 11,                     // 垃圾堆的中心離盒壁多遠（mm）
+  offGate: 17, offDish: 9,       // 離出入口、盤緣至少多遠（mm）
 };
 
 // 族群變大時，大部分工蟻多半在休息：工蟻超過這個數字後，休息時間依比例拉長，

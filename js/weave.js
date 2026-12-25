@@ -58,7 +58,7 @@ export class LeafDirector {
     this.beat++;
     this.refresh();
     const hunting = save.hunt ? save.hunt.roles : {}; const trips = new Set(save.life.trips.map((t) => t.antId));
-    const free = save.colony.ants.filter((a) => a.caste === 'worker' && !a.adaptTick && !trips.has(a.id) && !hunting[a.id]);
+    const free = save.colony.ants.filter((a) => a.caste === 'worker' && !a.adaptTick && !trips.has(a.id) && !hunting[a.id] && !((sim.taskOf(a.id) || {}).key || '').startsWith('waste:put'));      // 正咬著空繭或屍體的，先讓牠搬完
     const ok = new Set(free.map((a) => a.id));
     for (const { nest } of placed(leaf)) if (!nest.seen) { const B = LEAF_BOX[nest.side]; if (save.colony.ants.some((a) => a.x > B.x0 && a.x < B.x1 && a.y > B.y0 && a.y < B.y1)) { nest.seen = now; out.seen = true; out.changed = true; } }
     this.shift(free, now, out);
@@ -77,7 +77,7 @@ export class LeafDirector {
   // ---------- 縫葉子 ----------
   sewers(free, ok) {
     const { save, sim } = this; const info = sewInfo(save); const nest = info && save.leaf.nests[info.n];
-    const on = info && !info.stopped && !save.hunt;
+    const on = info && !info.stopped;       // 狩獵時照樣縫，狩獵只叫閒著的工蟻（hunt.js）
     for (const id of [...this.look.keys()]) if (!on || !ok.has(id) || this.busy(id)) { this.look.delete(id); this.drop(id); }
     for (const [id, w] of this.weave) {
       const b = save.colony.brood.find((q) => q.id === w.b);

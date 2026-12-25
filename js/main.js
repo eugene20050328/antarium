@@ -18,6 +18,7 @@ import { AntSim } from './sim.js';
 import { MoveDirector, tripHome } from './move.js';
 import { NestDirector } from './annex.js';
 import { ChoreDirector, choreText } from './chores.js';
+import { RefuseDirector, cleanPile, ensurePlace, pileRadius, sweepLost, wasteCount, wasteText } from './refuse.js';
 import { makeSandboxSave } from './sandbox.js';
 import { HuntDirector, huntStatus, layPrey, setPreyGates } from './hunt.js';
 import { makePages } from './pages.js';
@@ -84,6 +85,8 @@ const state = {
   sim: null,               // 螞蟻移動模擬（不存檔，存檔只記位置與方向）
   debugNav: false,         // 顯示可走範圍與路線（開發驗收用，不存檔）
   placing: null,           // 正在放置的食物盤：'sugar' | 'water'
+  refuse: null,            // 搬空繭、獵物殼和屍體的指揮
+  swept: null,             // 清理垃圾堆的短動畫（只在畫面上）
   carry: new Map(),        // 正在搬運的工蟻 → 'sugar' | 'water'（畫面用）
   frozen: false,           // 只給自動測試使用：暫停結算與移動
   draws: 0,                // 實際重畫的次數（測試用）
@@ -149,7 +152,7 @@ function syncTasks() {
   }
   if (save.move) return;          // 搬家時其他螞蟻由 stepMove 指揮
   const hunting = save.hunt ? save.hunt.roles : {};   // 參與狩獵的由 hunt.js 指揮
-  for (const a of save.colony.ants) if (!active.has(a.id) && !hunting[a.id]) { const tk = sim.taskOf(a.id); if (tk && !/^(annex|tend|leaf|chore):/.test(tk.key)) sim.clearTask(a.id); }   // annex:、tend: 由 annex.js 指揮，leaf: 由 weave.js 指揮
+  for (const a of save.colony.ants) if (!active.has(a.id) && !hunting[a.id]) { const tk = sim.taskOf(a.id); if (tk && !/^(annex|tend|leaf|chore|waste):/.test(tk.key)) sim.clearTask(a.id); }   // annex:、tend: 由 annex.js 指揮，leaf: 由 weave.js 指揮，waste: 由 refuse.js 指揮
 }
 
 // ---------- 狩獵 ----------
@@ -367,7 +370,7 @@ function frame(t) {
   lifeTick += dt;
   if (lifeTick >= 1) { lifeTick = 0; if (!state.frozen) runLife(); }
   moveTick += dt;
-  if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); stepLeaf(); state.chores.tick(state.scene, !!state.placing); } }
+  if (moveTick >= 0.25) { moveTick = 0; if (!state.frozen) { stepMove(); stepNest(); stepLeaf(); state.chores.tick(state.scene, !!state.placing); stepRefuse(); } }
   // 螞蟻每秒移動 30 次，螢幕每秒更新 60 次。畫面沒有變化的那一次不重畫，減少發熱；
   // 拖曳、縮放時 requestRender 會標記需要重畫，仍然每次都畫。
   // 房間裡的巢很小，每秒畫 10 次就夠（沒碰螢幕時 5 次）；內頁蓋住大半畫面時也是 10 次；近看時一陣子沒有碰螢幕，改成每秒 20 次。
@@ -496,6 +499,8 @@ const gestures = new Gestures(canvas, camera, {
     const dish = renderer.hitDish(x, y, state.save);
     if (dish) { showPanel('feed'); return; }
     const ant = renderer.hitTest(x, y, state.save, state.sim);
+    // 點在垃圾堆上：手指正下方就是螞蟻才選螞蟻，不然打開清理
+    if (renderer.hitPile(x, y, state.save)) { const [ax, ay] = ant ? camera.worldToScreen(ant.x, ant.y) : [1e9, 0]; if (Math.hypot(ax - x, ay - y) > Math.max(9, ant ? ant.size * 0.22 * camera.scale : 0)) { showPanel('feed'); return; } }
     state.selectedId = ant ? ant.id : null;
     updateSelCard();
     requestRender();
@@ -699,9 +704,15 @@ function getScene(name, save) {
   }
   return scenes[name];
 }
+function stepRefuse() {
+  const r = state.refuse.tick(Date.now()); if (r.changed) touch();
+  if (r.first) { addEvent(state.save, 'waste', '工蟻開始把空繭和吃剩的外殼，堆到覓食區的角落'); saveNow('waste'); }
+}
 function setScene(save) {
   state.scene = sceneOf(save); state.doors = save.leaf ? openDoors(save.leaf).length : 0;
   ({ geom: state.geom, field: state.field } = getScene(state.scene, save)); setPreyGates(save);
+  // 收走的巢裡掉的東西直接算在垃圾堆；垃圾堆擋到新的出入口時，工蟻會換一個角落重新堆
+  const lost = sweepLost(save, state.geom); const moved = wasteCount(save).all > 0 && ensurePlace(save, state.scene); if (lost || moved) touch();
 }
 
 async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
@@ -743,7 +754,7 @@ async function enterPlay(save, { fromDisk = false, toastMsg = '' } = {}) {
   if (clock.ticks > 0 || distFixed) touch();
   state.sim = new AntSim(state.geom, save.colony.ants, { seed: save.colonyId + ':' + Date.now(), field: state.field });
   state.mover = save.move ? new MoveDirector(save, state.sim) : null;
-  state.chores = new ChoreDirector(save, state.sim);
+  state.chores = new ChoreDirector(save, state.sim); state.refuse = new RefuseDirector(save, state.sim); state.swept = null;
   state.keeper = save.colony.nest.type === 'acrylic' && !save.move && !save.leaf ? new NestDirector(save, state.sim) : null;
   state.weaver = save.leaf ? new LeafDirector(save, state.sim) : null; state.leaving = null; renderer.fast = false;
   state.hunter = save.hunt ? new HuntDirector(save, state.sim, state.geom) : null;
@@ -1177,13 +1188,13 @@ function updateHud() {
   const L = state.save.life; const P = Life.proteinInfo(state.save); const wf = Life.workforce(state.save);
   $('#hudName').textContent = state.save.colony.name;
   $('#hudCoins').textContent = String(state.save.economy.coins);
-  $('#hudCounts').textContent = `${c.workers} 隻`;
+  const cap = Life.nestCapacity(state.save); $('#hudCounts').textContent = `${c.workers}／${cap} 隻`;
   $('#hudDoing').textContent = L.vacation ? '休假中' : state.save.move || Life.leafMoving(state.save) ? '搬家中' : state.save.hunt ? '狩獵中' : wf.adapting ? `${wf.adapting} 隻適應中` : '';
-  // 三條量表和「餵食」那一頁完全相同：糖水盤、飲水盤、蛋白質。見底了就變紅閃爍
-  const F = state.save.food; const dish = Life.dishCap(state.save);
-  meter('#mSugar', F.sugarWater / dish, F.sugarWater <= 0 || L.hunger.sugar > 0, `糖水 ${Math.floor(F.sugarWater)}／${dish}`);
-  meter('#mWater', F.water / dish, F.water <= 0 || L.hunger.water > 0, `飲水 ${Math.floor(F.water)}／${dish}`);
+  // 三條量表和「餵食」那一頁完全相同：糖水、飲水（盤子加巢裡）、蛋白質。撐不到一小時就變紅閃爍
+  for (const [id, k] of [['#mSugar', 'sugar'], ['#mWater', 'water']]) { const q = Life.supplyInfo(state.save, k); meter(id, q.share, q.hours < 1 || L.hunger[k] > 0, `${Life.KIND_NAME[k]}還能撐 ${q.hours.toFixed(1)} 小時`); }
   meter('#mProtein', P.left / HUNT.barFull, c.larvae > 0 && c.workers >= HUNT.remindFrom && P.hours < 1, `蛋白質 ${Math.ceil(P.left - 1e-6)}`);
+  // 第四條：巢裡住了幾成。所有的巢加總，和「族群」裡的「巢裡的空位」相同；快住滿、又沒有房間可以再縫時變色
+  meter('#mSpace', c.workers / cap, Life.crowded(state.save), `巢裡住了 ${c.workers} 隻，住得下 ${cap} 隻`);
   updateNeedsChip();
   updateRoom();
   // 存檔正常時不顯示，出問題才跳出來
@@ -1228,6 +1239,7 @@ function updateSelCard() {
     else if (m) doing = m.s === 'back' ? '把獵物搬到葉巢' : '回去拿獵物'; else if (p && p.moving && a.base === 'leaf' && zoneAt(state.geom, a.x, a.y) !== 'leaf') doing = '搬進葉巢';
   }
   const job = !trip && state.chores.of.get(a.id); if (job) doing = choreText(((state.sim && state.sim.taskOf(a.id)) || {}).key || '', job.stage) || doing;
+  const bin = !trip && state.refuse.jobs.get(a.id); if (bin) doing = wasteText(((state.sim && state.sim.taskOf(a.id)) || {}).key || '', bin.w.k) || doing;
   const mv = state.save.move;
   if (mv && !trip) {
     const task = state.sim && state.sim.taskOf(a.id);
@@ -1326,6 +1338,13 @@ async function fill(kind) {
   if (state.openPanelName === 'feed') showPanel('feed', true);
 }
 
+// 用小刷子把垃圾堆清掉
+async function cleanWaste() {
+  const s = state.save; const gone = cleanPile(s); if (!gone.length) return;
+  state.swept = { items: gone, t0: performance.now() }; addEvent(s, 'waste', `清理了垃圾堆，拿走 ${gone.length} 件`); touch();
+  goTable(); hidePanel(); updateHud(); requestRender(); startLoop(); toast('垃圾堆清乾淨了'); await saveNow('clean');
+}
+
 function startPlacing(kind) {
   goTable();
   state.placing = kind; document.body.classList.add('placing');
@@ -1371,6 +1390,7 @@ async function placeAt(wx, wy) {
   const other = state.save.feeders[kind === 'sugar' ? 'water' : 'sugar'];
   if (Math.hypot(other.x - wx, other.y - wy) < 11) { toast('離另一個盤子太近了'); return; }
   if (blocksGate(wx, wy, state.scene)) { toast('會擋住工蟻的出入口，請放遠一點'); return; }
+  const R = state.save.refuse; const n = wasteCount(state.save).all; if (n && Math.hypot(R.at[0] - wx, R.at[1] - wy) < DISH.r + pileRadius(n)) { toast('那裡是垃圾堆，換個位置或先清理'); return; }
   const under = state.save.colony.ants.some((a) => bodyCircles(a, a.a, state.sim.backFn(state.sim.agents.get(a.id)))
     .some((c) => Math.hypot(c.x - wx, c.y - wy) < DISH.r + c.r + 0.3));
   if (under) { toast('那裡有螞蟻，等牠走開再放'); return; }
@@ -1625,7 +1645,7 @@ async function manualBackup() {
   showPanel('backup');
 }
 const pages = makePages(state, {
-  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, beginStore, beginPlace, buyAnts, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
+  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, beginStore, beginPlace, buyAnts, cleanWaste, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
   backupButtons: (list) => backupButtons(list, confirmLocalRestore), offlineText: () => (OFFLINE_TEXT[state.offline.state] || ['—'])[0], recache: () => pwa.recache(),
   toggleDebug: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status', true); },
 });

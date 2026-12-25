@@ -4,8 +4,9 @@ import { WORLD, ROOM, MAX_DPR } from './config.js';
 import { gateOf, sceneOf, partsOf } from './geometry.js';
 import { LEAF_BOX, doorLine, nestAtPoint, openDoors, placed } from './leafnest.js';
 import { leafKey } from './leafdraw.js';
-import { drawPiece, drawMiniDish, sharesOf } from './render.js';
+import { drawPiece, drawMiniDish, drawMiniHeap, sharesOf } from './render.js';
 import { dishCap } from './life.js';
+import { piled } from './refuse.js';
 import { Room3D, perspective, lookAt, mul } from './room3d.js';
 
 const T = WORLD.tube; const O = WORLD.outworld; const N = WORLD.acrylic; const PL = WORLD.plaster;
@@ -180,6 +181,7 @@ export class RoomView {
       g.fillStyle = p.id === 'plug' ? '#eee8db' : '#d3a263'; g.fillRect(x0, y0, x1 - x0, y1 - y0);      // 透明的地方看得到桌面
       drawPiece(g, p.id, q, pieces.length > 2, save, p.n);
       if (p.id === 'out') for (const kind of ['sugar', 'water']) drawMiniDish(g, kind, save.feeders[kind], save.food, dishCap(save));
+      if (p.id === 'out') drawMiniHeap(g, save);
       g.restore();
     }
     // 影子：窗戶在左邊，落在右側與前方
@@ -241,7 +243,7 @@ export class RoomView {
 
   // brood：[個體, 位置]，由 render.js 的 broodSpots 提供，和近看時放在同一個地方
   draw(save, brood = []) {
-    const f = save.food; const key = [sceneOf(save), save.leaf ? leafKey(save.leaf, Object.fromEntries(Object.entries(sharesOf(save.leaf)).map(([n, v]) => [n, Math.floor(v * 8) / 8]))) : '', Math.round(f.sugarWater / 6), Math.round(f.water / 6), save.feeders.sugar.x, save.feeders.sugar.y, save.feeders.water.x, save.feeders.water.y].join();
+    const f = save.food; const key = [sceneOf(save), save.leaf ? leafKey(save.leaf, Object.fromEntries(Object.entries(sharesOf(save.leaf)).map(([n, v]) => [n, Math.floor(v * 8) / 8]))) : '', Math.round(f.sugarWater / 6), Math.round(f.water / 6), save.feeders.sugar.x, save.feeders.sugar.y, save.feeders.water.x, save.feeders.water.y, save.refuse.at, piled(save).map((w) => w.id).join('.')].join();
     if (key !== this.key) { this.key = key; this.build(save); }
     this.paintLive(save, brood); this.g3.upload('live', this.live); this.render();
   }
