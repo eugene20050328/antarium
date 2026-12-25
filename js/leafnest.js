@@ -154,6 +154,13 @@ function attempt(side, rnd, K) {
   return L;
 }
 
+// 現成的配置放到另一側合不合：每一間都在盒子裡，入口那一段接得到第一間、不會碰到別的房間和通道
+export function layoutFits(side, rooms, pipes) {
+  const B = LEAF_BOX[side]; const L = { side, rooms: rooms.map((q) => ({ ...q, rim: rim(q) })), pipes: pipes.filter((p) => p.a >= 0) };
+  if (!L.rooms.every((q) => q.c[0] - q.rx > B.x0 + EDGE - 1 && q.c[0] + q.rx < B.x1 - EDGE + 1 && q.c[1] - q.ry > B.y0 + EDGE - 1 && q.c[1] + q.ry < B.y1 - EDGE + 1)) return false;
+  if (isOuter(side)) return true; const c = L.rooms[0].c; const [dx] = B.dir; return Math.abs(dx ? c[1] - B.gate[1] : c[0] - B.gate[0]) <= 5 && pipeOk(L, { a: -1, b: 0 }, 60);
+}
+
 // 同一個 seed 一定得到同一份配置
 export function planLeaf(seed, side, kind = 'open') {
   const rnd = seededRandom(kind === 'open' ? `leaf|${seed}|${side}` : `leaf|${seed}|${side}|${kind}`); let L = null; let tries = 0;

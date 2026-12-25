@@ -230,7 +230,7 @@ export class RoomView {
     const dot = (x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, r, r * 0.75, 0, 0, TAU); g.fill(); };
     const lid = (x, y) => { const q = save.leaf && nestAtPoint(save.leaf, x, y); return !!q && q.nest.kind === 'dark'; };       // 蓋子底下的看不到
     for (const [b, p] of brood) if (!lid(p.x, p.y)) dot(p.x, p.y, b.stage === 'egg' ? 0.8 : b.stage === 'pupa' ? 1.9 : 1.5, b.stage === 'pupa' ? '#cfa56a' : '#fdf8ea');
-    if (save.hunt) for (const [i, p] of save.hunt.seg.entries()) if (save.hunt.state === 'alive' || save.hunt.meat[i] > 0) dot(p[0], p[1], 1.8, '#d9a544');
+    if (save.hunt) for (const [i, p] of save.hunt.seg.entries()) if (save.hunt.state === 'alive' || save.hunt.meat[i] > 0) dot(p[0], p[1], save.hunt.kind === 'mealworm' ? 1.8 : 2.6, { cricket: '#7a4e28', roach: '#9c4f25', hopper: '#8fb548', spider: '#6a4d30' }[save.hunt.kind] || '#d9a544');
     for (const a of save.colony.ants) {
       if (lid(a.x, a.y)) continue;
       const L = a.size * q * (a.caste === 'queen' ? 1.02 : 1.08); const c = Math.cos(a.a) * L; const s = Math.sin(a.a) * L; g.setTransform(c, s, -s, c, (a.x - bx0) * q, (a.y - liftAt(a.x, a.y) - by0) * q);

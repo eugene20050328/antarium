@@ -34,7 +34,8 @@ function tryPlan(rnd) {
   let open = 0; for (let i = 0; i < 80; i++) if (fit(rnd() * W, rnd() * H, 11, 0, 8)) open++; if (open < 3) return null;
   // 石頭：幾顆靠在水池邊，其餘散在各處，大小不一
   const stones = []; const n = floor(pick(Z.stones)); for (let i = 0; i < 40 && stones.length < 3; i++) { const t = rnd() * TAU; const r = 2.6 + rnd() * 1.8; const d = 15.2 + r + 0.8; const q = [pond[0] + cos(t) * d, pond[1] + sin(t) * d]; if (q[0] < r + 2 || q[0] > W - r - 2 || q[1] < r + 2 || q[1] > H - r - 2 || near(...q) < r + 14 || inHill(...q, r + 1) || segAt(...q, log.a, log.b)[0] < log.r + r + 6 || set.some((s) => s[0] !== pond[0] && hypot(s[0] - q[0], s[1] - q[1]) < s[2] + r + 5) || stones.some((s) => hypot(s[0] - q[0], s[1] - q[1]) < s[2] + r + 9)) continue; stones.push([...q, r]); }
-  for (const s of stones) set.push(s); while (stones.length < n) { const r = 2.2 + rnd() * rnd() * 3.6; const q = find(r, 6, 80); if (!q) break; stones.push([...q, r]); set.push([...q, r]); }
+  for (const s of stones) set.push(s); { const r = 6.4 + rnd(); const q = find(r, 6, 90, 16); if (q) { stones.push([...q, r]); set.push([...q, r]); } }      // 一顆扁平的大石頭：蟑螂躲得進去
+  while (stones.length < n) { const r = 2.2 + rnd() * rnd() * 3.6; const q = find(r, 6, 80); if (!q) break; stones.push([...q, r]); set.push([...q, r]); }
   const plants = []; const m = floor(pick(Z.plants)); while (plants.length < m) { const r = 1.9 + rnd() * 0.7; const q = find(r * 2.6, 3, 80, 12); if (!q) break; plants.push([...q, r]); set.push([...q, r * 2.6]); } if (stones.length < 5 || plants.length < 4) return null;
   const R = (q) => q.map(r1); return { hill: { c: R(hill.c), rx: r1(rx), ry: r1(ry), h: r1(hill.h) }, pond: R(pond), bowl: R(bowl), log: { a: R(log.a), b: R(log.b), r: r1(log.r) }, stones: stones.map(R), plants: plants.map(R) };
 }
@@ -108,11 +109,11 @@ const segAt = (x, y, [ax, ay], [bx, by]) => { const vx = bx - ax; const vy = by 
 // 離枯木中線多遠、在第幾成的位置（餵食區座標）
 export const logAt = (yard, u, v) => segAt(u, v, yard.at.log.a, yard.at.log.b);
 // 平地：可以放盤子、放麵包蟲的地方。r：要放的東西多大
-export function flatAt(x, y, r = 0) {
+export function flatAt(x, y, r = 0, skip = -1) {      // skip：第幾顆石頭不算（蟑螂鑽進去的那一顆）
   if (!live) return true; const u = x - O.x0; const v = y - O.y0;
   if (has(live, 'hill') && hillR(live, u, v, r) < 1.02) return false;
   if (has(live, 'log') && logAt(live, u, v)[0] < live.at.log.r + r + 0.6) return false;
-  return yardHoles(live).every(([a, b, q]) => hypot(a - x, b - y) > q + r + 0.4);
+  return yardHoles(live).every(([a, b, q], i) => i === skip || hypot(a - x, b - y) > q + r + 0.4);
 }
 const hillR = (yard, u, v, pad = 0) => { const H = yard.at.hill; return hypot((u - H.c[0]) / (H.rx + pad), (v - H.c[1]) / (H.ry + pad)); };
 

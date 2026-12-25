@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.12.14';
-export const FORMAT_VERSION = 9;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
+export const APP_VERSION = '0.13.16';
+export const FORMAT_VERSION = 10;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -12,7 +12,7 @@ const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://lo
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
 // 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4、c1、y0、y1 或 o1）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1', 'y0', 'y1', 'o1'].includes(Q) ? Q : null;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1', 'y0', 'y1', 'o1', 'p1'].includes(Q) ? Q : null;
 export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
 
 export const MAX_LOCAL_BACKUPS = 3;
@@ -222,6 +222,39 @@ export const HUNT = {
     throwBase: 0.9, throwShare: 0.55, // 掙扎一次甩開工蟻的機率：同伴越多、牠越累，越甩不開
     kill: 0.03,                     // 被甩開時死亡的機率（族群大於 safeWorkers 才會發生）
     meat: [1, 1, 2, 2, 2, 1, 1, 1, 1],  // 每一節可以分成幾份（共 12 份）
+    note: '慢慢爬，會扭動', need: 8,
+  },
+  // 0.13.16 的四種。rigid：身體不會彎，整隻一起轉；rs 是每一段的半徑，head 是第一段離身體中心多遠（畫圖用）
+  // need 只是商店裡的建議隻數；hind 是後腿所在的那幾段
+  cricket: {
+    name: '蟋蟀', price: 35, note: '後腿一蹬就跳開', need: 20, rigid: true,
+    segs: 5, gap: 2.75, r: 2.5, rs: [1.9, 2.3, 2.5, 2.4, 1.8], head: 5.5, hind: [2, 3, 4],
+    crawl: 4, flee: 8, turn: 2.6, hp: 165, heal: 0.6, bite: 0.5, holdPerGrip: 0.11, throwBase: 0.8, throwShare: 0.5, kill: 0.035,
+    // 跳：後腿被 hold 隻以上咬住就跳不動；reach 最短～最遠（mm），rest 兩次之間隔幾秒，tire 每跳一次少多少耐力
+    jump: { hold: 3, reach: [22, 40], rest: [2.6, 5.5], tire: 0.09 },
+    meat: [3, 4, 5, 5, 3],
+  },
+  roach: {
+    name: '蟑螂', price: 45, note: '跑得快，會躲起來', need: 30, rigid: true,
+    segs: 5, gap: 2.4, r: 3, rs: [2.2, 2.8, 3, 2.7, 1.8], head: 4,
+    crawl: 6, flee: 17, turn: 4.2, hp: 200, heal: 0.7, bite: 0.5, holdPerGrip: 0.1, throwBase: 0.8, throwShare: 0.5, kill: 0.03,
+    alert: 15, hide: { stay: [7, 13], again: 14, leave: 5 },       // 躲在石頭下幾秒、隔多久才再找地方躲、被幾隻咬住就衝出來
+    meat: [4, 6, 6, 5, 3],
+  },
+  hopper: {
+    name: '蚱蜢', price: 70, note: '跳得最遠，會踢開螞蟻', need: 40, rigid: true,
+    segs: 6, gap: 3.4, r: 2.1, rs: [1.6, 2, 2.1, 2.1, 1.9, 1.5], head: 8.6, hind: [1, 2, 3],
+    crawl: 3.5, flee: 7, turn: 2.2, hp: 270, heal: 0.7, bite: 0.5, holdPerGrip: 0.075, throwBase: 0.8, throwShare: 0.42, kill: 0.03,
+    jump: { hold: 4, reach: [34, 62], rest: [3.5, 7], tire: 0.1, kick: 0.05 },      // kick：起跳時後腿踢到的工蟻死亡的機率
+    meat: [5, 7, 7, 7, 6, 4],
+  },
+  spider: {
+    name: '蜘蛛', price: 80, note: '會撲過來反擊', need: 60, rigid: true,
+    segs: 5, gap: 2.6, r: 2.7, rs: [2.1, 2.3, 2.6, 2.9, 1.9], head: 3,
+    crawl: 5, flee: 9, turn: 3.4, hp: 250, heal: 0.8, bite: 0.5, holdPerGrip: 0.09, throwBase: 0.85, throwShare: 0.45, kill: 0.03,
+    // 反擊：前方 reach 以內、左右 arc 弧度以內的工蟻；every 隔幾秒，咬住的越多隔越久；brave：來不到這麼多隻時，被反擊就先退開
+    strike: { every: [1.8, 3.4], reach: 11, arc: 1.25, lunge: 4.5, kill: 0.3, brave: 14 },
+    meat: [5, 6, 7, 8, 4],
   },
   detect: 11,          // 頭部離獵物多近才會發現（mm）
   // 召集：先咬住，並在原地放出費洛蒙；附近的同伴聞到就直接圍過來。
@@ -253,7 +286,11 @@ export const HUNT = {
   safeWorkers: 8,      // 工蟻不多於這個數字時，狩獵不會造成死亡
   clampSeconds: 5, clampCooldown: 12,   // 鑷子夾住的時間與再次使用的間隔（狩獵時間）
   speeds: [1, 0.5, 0.25],
+  slab: 5.5,           // 半徑這麼大的石頭，蟑螂才鑽得進去（mm）
 };
+export const PREY = ['mealworm', 'cricket', 'roach', 'hopper', 'spider'];
+export const preyOf = (kind) => HUNT[PREY.includes(kind) ? kind : 'mealworm'];
+export const preyMeat = (kind) => preyOf(kind).meat.reduce((p, q) => p + q, 0);
 
 // ---------- 0.6.4：第二座巢。遊戲參數，全部集中在這裡 ----------
 export const ANNEX = {

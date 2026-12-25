@@ -33,6 +33,7 @@ const G = {
   tool: ['0 0 40 40', '<path d="M7 33l13-13" stroke="#a65c24" stroke-width="6" stroke-linecap="round"/><path d="M33 12l-5 5-5-5 5-5a9 9 0 0 0-11 11 9 9 0 0 0 11 5 9 9 0 0 0 5-11z" fill="#8e98a0"/>'],
   warn: ['0 0 40 40', '<path d="M20 5l16 28H4z" fill="#f0b43c" stroke="#f0b43c" stroke-width="4" stroke-linejoin="round"/><path d="M20 15v9" stroke="#5a3a06" stroke-width="4" stroke-linecap="round"/><circle cx="20" cy="30" r="2.300" fill="#5a3a06"/>'],
   leaf: ['0 0 40 40', '<path d="M6 33C5 15 17 5 35 6c1 18-9 29-25 27z" fill="#7fa94a" stroke="#4f7430" stroke-width="2" stroke-linejoin="round"/><path d="M5 35L27 14M13 27l1-9M13 27l9 0M19 21l1-8M19 21l8 0" fill="none" stroke="#e6efb8" stroke-width="2" stroke-linecap="round"/>'],
+  book: ['0 0 40 40', '<path d="M8 5h22a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H8z" fill="#a65c24"/><path d="M11 8h18a1.500 1.500 0 0 1 1.500 1.500v20A1.500 1.500 0 0 1 29 31H11z" fill="#fffaec"/><path d="M8 5v30" stroke="#7a4a26" stroke-width="4"/><path d="M15 25c5-1 7-4 11-11" fill="none" stroke="#6da24e" stroke-width="2.600" stroke-linecap="round"/><circle cx="26" cy="14" r="2.400" fill="#eaa935"/>'],
   move: ['0 0 40 40', '<path d="M20 5v30M5 20h30M15 10l5-5 5 5M15 30l5 5 5-5M10 15l-5 5 5 5M30 15l5 5-5 5" fill="none" stroke="#7d6a4b" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/>'],
 };
 const NS = 'http://www.w3.org/2000/svg';

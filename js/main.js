@@ -1,10 +1,10 @@
 // 蟻境 Antarium — 遊戲主程式：畫面、存檔、面板與流程
 import {
-  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, NESTS, ECON, HUNT, WORLD, YARD,
+  APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, NESTS, ECON, HUNT, preyOf, WORLD, YARD,
   MAX_IMPORT_BYTES, SPECIES, MAX_LOCAL_BACKUPS, SANDBOX,
   REFUSE, dishOf,
 } from './config.js';
-import { FLOORS, PROPS, flatAt, groundAt, has, newYard, useYard, yardFeeders, yardPrice } from './yard.js';
+import { FLOORS, PROPS, flatAt, groundAt, has, liftAt, newYard, useYard, yardFeeders, yardPrice } from './yard.js';
 import { yardPreview } from './yarddraw.js';
 import { shortId, fmtTime, fmtDateTime, cleanName, deepClone } from './util.js';
 import { createNewSave, countAnts, addEvent, checkFormat, prepareSave } from './schema.js';
@@ -15,6 +15,8 @@ import { Camera, Gestures } from './camera.js';
 import { Renderer } from './render.js';
 import { deskTop, sceneOf, partsOf, sceneGeometry, bodyPlan, feederAllowed, zoneAt, dishObstacles, freeFeeders, blocksGate, bodyCircles, nestAt, tubeOut, siteInfo } from './geometry.js';
 import { LEAF_BOX, SIDE_NAME, openDoors, placed, roomAt, touching } from './leafnest.js';
+import { STAR_NAME_MAX, eldest, glowOf, nameAnt, starOf, whyText } from './journal.js';
+import { SIDES, moveBlocks, moveNest, moveWhy, swapWith } from './rearrange.js';
 import { LeafDirector, tidyFloor } from './weave.js';
 import { NavField, routeLength } from './nav.js';
 import { AntSim } from './sim.js';
@@ -44,6 +46,7 @@ const REASONS = {
   'before-annex': '接第二座巢前自動備份',
   'before-leaf': '買葉巢前自動備份',
   'before-yard': '換餵食區前自動備份',
+  'before-swap': '巢換位置前自動備份',
 };
 const LAUNCH_BACKUP_GAP = 30 * 60 * 1000;
 
@@ -216,7 +219,7 @@ function onHuntRemove() {
   clearTimeout(removeArmed); removeArmed = 0; lb.textContent = '移除';
   const s = state.save;
   if (!s || !s.hunt || !state.hunter || state.readOnly) return;
-  state.lifted = { seg: s.hunt.seg.map((p) => [...p]), meat: [...s.hunt.meat], dead: s.hunt.state !== 'alive', t0: performance.now() };
+  state.lifted = { kind: s.hunt.kind, state: s.hunt.state, heading: s.hunt.heading, seg: s.hunt.seg.map((p) => [...p]), meat: [...s.hunt.meat], t0: performance.now() };
   if (!state.hunter.remove(Date.now())) return;
   state.huntPaused = false;
   touch();
@@ -382,11 +385,11 @@ function frame(t) {
   // 房間裡的巢很小，每秒畫 10 次就夠（沒碰螢幕時 5 次）；內頁蓋住大半畫面時也是 10 次；近看時一陣子沒有碰螢幕，改成每秒 20 次。
   const gap = state.view === 'room' ? (t - touchedAt > CALM_AFTER ? 190 : 95) : $('#dim').hidden === false ? 95 : t - touchedAt > CALM_AFTER && !state.save.hunt && !state.putAway ? 48 : 0;
   if (viewDirty || (state.sim.stats.ticks !== drawnTick && t - drawnAt >= gap) || t - drawnAt > 1000) {
-    viewDirty = false; drawnTick = state.sim.stats.ticks; drawnAt = t;
+    viewDirty = false; drawnTick = state.sim.stats.ticks; drawnAt = t; followAnt(t);
     drawView();
   }
   selTick += dt;
-  if (selTick > 0.5) { selTick = 0; if (state.selectedId) updateSelCard(); updateHuntBar(); }
+  if (selTick > 0.5) { selTick = 0; state.glow = glowOf(state.save); if (state.selectedId) updateSelCard(); updateHuntBar(); }
   loopId = requestAnimationFrame(frame);
 }
 
@@ -495,7 +498,7 @@ function onLeavePortrait() { requestRender(); startLoop(); }
 const gestures = new Gestures(canvas, camera, {
   isBlocked: () => state.portrait || state.phase !== 'play' || state.view === 'room' || !$('#modal').hidden,
   onChange: (ended) => {
-    renderer.fast = !ended;
+    renderer.fast = !ended; state.follow = null;
     requestRender();
     state.viewAt = -1;
     if (ended && state.phase === 'play') markViewChanged();
@@ -1211,10 +1214,10 @@ function updateSelCard() {
   const card = $('#selCard');
   const a = state.save && state.selectedId && state.save.colony.ants.find((x) => x.id === state.selectedId);
   if (!a || state.phase !== 'play') { card.hidden = true; return; }
-  let label = '蟻后';
+  let label = '蟻后'; const tale = starOf(state.save, a.id);
   if (a.caste === 'worker') {
     const idx = state.save.colony.ants.filter((x) => x.caste === 'worker').indexOf(a) + 1;
-    label = `工蟻 ${idx} 號`;
+    label = tale && tale.name ? `${tale.name}（${idx} 號）` : `工蟻 ${idx} 號`;
   }
   const p = state.sim && state.sim.pose(a.id);
   let doing = !p ? '' : p.reversing && p.moving ? '倒退中' : p.moving ? '行走中' : p.mode === 'walk' ? '調整方向' : '休息中';
@@ -1258,12 +1261,14 @@ function updateSelCard() {
     else if (task && task.key.startsWith('move:')) doing = '前往新巢';
   }
   const role = state.save.hunt && state.save.hunt.roles[a.id];
-  if (role) doing = { patrol: '外出巡邏', inspect: '靠近查看獵物', recruit: '回巢召集同伴', attack: '趕去圍捕', guard: '圍在旁邊', grip: '咬住麵包蟲', recoil: '被甩開，退後', retreat: '撤回巢內', cut: '分解獵物', carry: '把獵物搬回巢內' }[role.r] || doing;
+  if (role) doing = { patrol: '外出巡邏', inspect: '靠近查看獵物', recruit: '回巢召集同伴', attack: '趕去圍捕', guard: '圍在旁邊', grip: `咬住${preyOf(state.save.hunt.kind).name}`, recoil: '被甩開，退後', retreat: '撤回巢內', cut: '分解獵物', carry: '把獵物搬回巢內' }[role.r] || doing;
   if (a.adaptTick) doing = `適應中，還要約 ${Life.fmtDur(Life.adaptLeft(state.save, a))}`;
-  const age = a.born ? `羽化 ${Life.fmtDur((Date.now() - a.born) / 1000)}・` : '';
-  card.innerHTML = '';
+  const lived = a.born ? (Date.now() - a.born) / 1000 : 0; const age = a.born ? `羽化 ${lived > 172800 ? `${Math.floor(lived / 86400)} 天` : Life.fmtDur(lived)}・` : '';
   const lives = nx && nx.open && a.caste === 'worker' ? `・住${a.base === 'annex' ? '石膏巢' : a.base === 'leaf' ? '葉巢' : '壓克力巢'}` : '';
-  card.append(h('b', {}, label + (doing ? `・${doing}` : '')), h('div', { class: 'muted' }, `${age}體長約 ${a.size} mm${lives}`));
+  const why = tale ? tale.w.filter((w) => w !== 'name').map(whyText).join('、') : ''; const old = !why && a === eldest(state.save) && state.save.colony.ants.length > 12;
+  // 按鈕留著不重建：這張卡每半秒更新一次，重建會讓手指按下去的那一下失效
+  let info = card.querySelector('.sel-info'); let pen = card.querySelector('.sel-name'); if (!info) { card.textContent = ''; info = h('div', { class: 'sel-info' }); pen = h('button', { type: 'button', class: 'sel-name', id: 'btnNameAnt', onclick: () => nameSelected(state.selectedId) }, icon('pen', 15), h('span', {}, '取名')); card.append(info, pen); }
+  info.replaceChildren(h('b', {}, label + (doing ? `・${doing}` : '')), h('div', { class: 'muted' }, `${age}體長約 ${a.size} mm${lives}`), ...(why || old ? [h('div', { class: 'tale' }, why || '活最久的一隻')] : [])); pen.hidden = a.caste !== 'worker' || state.readOnly; pen.lastChild.textContent = tale && tale.name ? '改名' : '取名';
   card.hidden = false;
 }
 
@@ -1276,6 +1281,24 @@ function nearBrood(a) {
     if (a.x > P.x0 - 6 && a.x < P.x1 + 12 && a.y > P.y0 - 14 && a.y < P.y1 + 6) return n.egg ? '卵堆' : n.larva ? '幼蟲' : '蛹';
   }
   return '';
+}
+
+// 替選中的工蟻取名：記進手札，身上會有小光點
+async function nameSelected(id) {
+  const s = state.save; const q = starOf(s, id); const input = h('input', { type: 'text', class: 'field', id: 'antName', maxlength: STAR_NAME_MAX, value: (q && q.name) || '', autocomplete: 'off', placeholder: '最多八個字' });
+  const ok = await modal({ title: '替牠取個名字', id: 'nameAntDialog', body: h('div', {}, input, h('p', { class: 'small muted' }, '記進手札，身上會有一個小光點，之後都找得到。')), buttons: [{ label: '取消', value: false }, { label: '確定', kind: 'primary', value: true }], dismissValue: false });
+  if (!ok || state.save !== s) return; const name = [...input.value.replace(/[\u0000-\u001f]/g, '').trim()].slice(0, STAR_NAME_MAX).join(''); if (!s.colony.ants.some((a) => a.id === id)) { toast('牠已經不在了'); return; }
+  if (!nameAnt(s, id, name)) { toast('手札記滿了，先把別隻的名字拿掉'); return; } state.glow = glowOf(s); touch(); updateSelCard(); requestRender(); await saveNow('name-ant');
+}
+// 手札裡按「找牠」：鏡頭飛過去、選起來，並跟著牠走；手指拖曳就停
+function findAnt(id) {
+  const a = state.save && state.save.colony.ants.find((q) => q.id === id); if (!a) { toast('牠已經不在了'); return; } hidePanel(); goTable(); state.selectedId = id; state.viewAt = -1; state.follow = { id, t0: performance.now(), from: { cx: camera.cx, cy: camera.cy, z: camera.z } }; updateSelCard(); requestRender(); startLoop();
+}
+// 每一次重畫前：跟著的那一隻放在畫面中間
+function followAnt(now) {
+  const F = state.follow; if (!F) return; const a = state.selectedId === F.id && state.view === 'table' && state.save.colony.ants.find((q) => q.id === F.id); if (!a) { state.follow = null; renderer.fast = false; return; }
+  const want = { cx: a.x, cy: a.y - liftAt(a.x, a.y), z: Math.max(F.from.z, F.z || (F.z = camera.zoomFor(9))) }; const u = Math.min(1, (now - F.t0) / 900); const e = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+  for (const k of ['cx', 'cy', 'z']) camera[k] = F.from[k] + (want[k] - F.from[k]) * e; camera.clamp(); if (u >= 1 && renderer.fast) { renderer.fast = false; } else if (u < 1) renderer.fast = true;
 }
 
 function setToolbar(expanded) {
@@ -1316,7 +1339,7 @@ function showPanel(name, keepScroll = false) {
   if (!same) state.help = false;
   state.openPanelName = name;
   const page = pages[name]();
-  const tab = { log: 'colony', backup: 'settings', status: 'settings' }[name] || name;
+  const tab = { log: 'colony', journal: 'colony', prey: 'feed', backup: 'settings', status: 'settings' }[name] || name;
   for (const b of document.querySelectorAll('.tool[data-panel]')) b.classList.toggle('on', b.dataset.panel === tab);
   openPanel(page, { help: state.help, onHelp: () => { state.help = !state.help; showPanel(name, true); }, onBack: page.back ? () => showPanel(page.back) : null });
   if (top) body.scrollTop = top;
@@ -1354,14 +1377,14 @@ async function cleanWaste() {
   goTable(); hidePanel(); updateHud(); requestRender(); startLoop(); toast('垃圾堆清乾淨了'); await saveNow('clean');
 }
 
-function startPlacing(kind) {
-  goTable();
+function startPlacing(kind, which = 'mealworm') {
+  goTable(); state.preyKind = which; if (state.follow) { state.follow = null; renderer.fast = false; }
   state.placing = kind; document.body.classList.add('placing');
   hidePanel();
   const prey = kind === 'prey';
   banner('placing', {
     kind: 'info',
-    text: `點一下${state.save.yard ? '平地' : '沙地'}，把${prey ? HUNT.mealworm.name : `${Life.KIND_NAME[kind]}盤`}放過去`,
+    text: `點一下${state.save.yard ? '平地' : '沙地'}，把${prey ? preyOf(which).name : `${Life.KIND_NAME[kind]}盤`}放過去`,
     actions: [{ label: '取消', onClick: stopPlacing }],
   });
   requestRender();
@@ -1377,20 +1400,21 @@ async function placePreyAt(wx, wy) {
   const s = state.save;
   if (zoneAt(state.geom, wx, wy) !== 'outworld') { toast('只能放在覓食區（透明盒）裡'); return; }
   [wx, wy] = groundAt(wx, wy);
-  if (!layPrey(s.feeders, wx, wy)) { toast(flatAt(wx, wy, 2) ? '這裡放不下，離盒壁和盤子遠一點' : '這裡不平，換到平地上'); return; }
+  const kind = state.preyKind || 'mealworm'; const P = preyOf(kind); const any = () => true;
+  if (!layPrey(s.feeders, wx, wy, any, kind)) { toast(flatAt(wx, wy, 2) ? '這裡放不下，離盒壁和盤子遠一點' : '這裡不平，換到平地上'); return; }
   // 點的地方剛好有螞蟻：換個方向，或往旁邊挪一點
-  const near = s.colony.ants.filter((a) => Math.hypot(a.x - wx, a.y - wy) < 40); const clear = (seg) => near.every((a) => seg.every((p) => Math.hypot(a.x - p[0], a.y - p[1]) >= 4)); let body = null;
-  for (let k = 0; k < 33 && !body; k++) { const r = Math.ceil(k / 8) * 3; const t = k * 0.785; body = layPrey(s.feeders, wx + Math.cos(t) * r, wy + Math.sin(t) * r, clear); }
+  const near = s.colony.ants.filter((a) => Math.hypot(a.x - wx, a.y - wy) < 40); const clear = (seg) => near.every((a) => seg.every((p) => Math.hypot(a.x - p[0], a.y - p[1]) >= 2.4 + P.r)); let body = null;
+  for (let k = 0; k < 33 && !body; k++) { const r = Math.ceil(k / 8) * 3; const t = k * 0.785; body = layPrey(s.feeders, wx + Math.cos(t) * r, wy + Math.sin(t) * r, clear, kind); }
   if (!body) { toast('那裡有螞蟻，換個位置或等牠走開'); return; }
   Life.settle(s, Date.now());
-  const why = Life.preyBlock(s);
-  if (why || !Life.placePrey(s, body, Date.now())) { stopPlacing(); toast(why || '沒有放入'); return; }
+  const why = Life.preyBlock(s, kind);
+  if (why || !Life.placePrey(s, body, Date.now(), kind)) { stopPlacing(); toast(why || '沒有放入'); return; }
   stopPlacing();
   state.hunter = new HuntDirector(s, state.sim, state.geom);
   state.huntPaused = false; state.huntSpeed = 0;
   touch(); updateHud(); showHuntBar(true); startLoop();
   await saveNow('prey');
-  toast('已放入麵包蟲，等工蟻發現');
+  toast(`已放入${P.name}，等工蟻發現`);
 }
 
 async function placeAt(wx, wy) {
@@ -1468,10 +1492,10 @@ async function toggleVacation() {
 
 let leafPending = false;
 // 選要接在餵食區的哪一側。free：可以選的；why：不能選的原因
-function sidePicker(free, why, first, first0 = false) {
+function sidePicker(free, why, first, first0 = false, tip = {}) {
   let side = first; const box = h('div', { class: 'side-pick' });
   const wide = why.E !== undefined && !!state.save.leaf && !first0; const keys = wide ? ['n', 'W', 'w', 'e', 'E', 's'] : ['n', 'w', 'e', 's']; if (wide) box.classList.add('wide');
-  const draw = () => { box.innerHTML = ''; for (const k of keys) { const ok = free.includes(k); box.append(h('button', { type: 'button', class: `side ${k}${side === k ? ' on' : ''}`, 'data-side': k, disabled: !ok, onclick: () => { side = k; draw(); } }, h('b', {}, SIDE_NAME[k]), ok ? null : h('small', {}, why[k] || '擺不下'))); } box.append(h('div', { class: 'side mid' }, '餵食區')); };
+  const draw = () => { box.innerHTML = ''; for (const k of keys) { const ok = free.includes(k); box.append(h('button', { type: 'button', class: `side ${k}${side === k ? ' on' : ''}`, 'data-side': k, disabled: !ok, onclick: () => { side = k; draw(); } }, h('b', {}, SIDE_NAME[k]), ok ? (tip[k] ? h('small', {}, tip[k]) : null) : h('small', {}, why[k] || '擺不下'))); } box.append(h('div', { class: 'side mid' }, '餵食區')); };
   draw(); return { box, get: () => side };
 }
 function clearDishes(save, text) {
@@ -1531,6 +1555,22 @@ async function beginPlace(n) {
     const ok = await modal({ title: `擺出${Life.nestTitle(nest)}`, id: 'placeConfirm', body: h('div', {}, h('p', {}, '接在哪裡？'), pick.box), buttons: [{ label: '取消', value: false }, { label: '擺出來', kind: 'primary', value: true }], dismissValue: false });
     if (!ok || state.save !== s || !Life.placeNest(s, n, pick.get(), Date.now())) return;
     nestsChanged(); await saveNow('leaf-place'); toast(`${Life.nestTitle(nest)}擺好了`, 3000);
+  } finally { leafPending = false; }
+}
+
+// 換位置：整座連裡面的螞蟻一起過去；那裡已經有巢就對調
+async function beginSwap(n) {
+  const s = state.save; if (!s || state.readOnly || leafPending || moveBlocks(s, n).length) return; leafPending = true;
+  try {
+    const nest = s.leaf.nests[n]; const why = Object.fromEntries(SIDES.map((k) => [k, moveWhy(s, n, k)])); const free = SIDES.filter((k) => !why[k]); const tip = {}; for (const k of free) if (swapWith(s, n, k) !== null) tip[k] = '對調'; const pick = sidePicker(free, why, free.find((k) => tip[k]) || free[0], false, tip);
+    const ok = await modal({ title: `${SIDE_NAME[nest.side]}的${Life.nestTitle(nest)}換到哪裡？`, id: 'swapConfirm', body: h('div', {}, pick.box, h('p', { class: 'small muted' }, '裡面的螞蟻、卵和幼蟲一起過去，縫好的房間都還在。上下和左右的盒子大小不同，房間會重新排過。')), buttons: [{ label: '取消', value: false }, { label: '換過去', kind: 'primary', value: true }], dismissValue: false });
+    if (!ok || state.save !== s) return;
+    try { await backupCurrent('before-swap'); await refreshBackups(); } catch (err) { toast('備份失敗，先不換：' + err.message); return; }
+    Life.settle(s, Date.now()); syncTasks(); const side = pick.get();
+    if (state.save !== s || !moveNest(s, n, side, Date.now())) { toast('接不上，換別的位置試試'); return; }
+    if (canvas.animate) canvas.animate([{ opacity: 0.15 }, { opacity: 1 }], { duration: 450, easing: 'ease-out' });
+    state.sim.agents.clear();      // 轉了半圈的巢，螞蟻的頭和腹部一起轉：重新依存檔建立
+    nestsChanged(); await saveNow('leaf-swap'); toast(tip[side] ? '兩座巢對調好了' : `換到${SIDE_NAME[side]}了`, 3000);
   } finally { leafPending = false; }
 }
 
@@ -1686,7 +1726,7 @@ async function manualBackup() {
   showPanel('backup');
 }
 const pages = makePages(state, {
-  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, beginStore, beginPlace, beginYard, buyAnts, cleanWaste, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
+  showPanel, startPlacing, fill, renameColony, beginMove, beginAnnex, beginLeaf, beginStore, beginPlace, beginSwap, beginYard, findAnt, buyAnts, cleanWaste, toggleLabels, toggleVacation, exportViaShare, exportViaDownload, exportAsText, pickImportFile, checkUpdateNow, manualBackup,
   backupButtons: (list) => backupButtons(list, confirmLocalRestore), offlineText: () => (OFFLINE_TEXT[state.offline.state] || ['—'])[0], recache: () => pwa.recache(),
   toggleDebug: () => { state.debugNav = !state.debugNav; requestRender(); showPanel('status', true); },
 });
@@ -1782,7 +1822,7 @@ $('#btnFit').addEventListener('click', () => {
   const list = state.save ? views() : [];
   if (list.length) {
     // 有兩座巢或葉巢時，每按一次換一個地方看
-    state.viewAt = (state.viewAt + 1) % list.length;
+    state.follow = null; state.viewAt = (state.viewAt + 1) % list.length;
     camera.show(list[state.viewAt][1]); toast('視角：' + list[state.viewAt][0], 1200);
   } else camera.reset();
   markViewChanged(); requestRender();

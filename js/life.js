@@ -4,10 +4,11 @@
 // ・亂數由（族群編號、步數、用途）決定，同一份存檔重算必得同一結果。
 // ・時間倒退時不回撥、不重複發放；休假期間不推進。
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
-import { LIFE, NESTS, ECON, HUNT, ANNEX, PACE, LEAF, REFUSE, YARD, dishOf } from './config.js';
+import { LIFE, NESTS, ECON, HUNT, preyOf, ANNEX, PACE, LEAF, REFUSE, YARD, dishOf } from './config.js';
 import { SITES, siteInfo, siteOf, nestAt, tubeClear, tubeOut } from './geometry.js';
 import { FACING, INNER, LEAF_BOX, OUTER, ROLE_NAME, SIDE_NAME, SLOT, areaOf, isOuter, outerDoor, outerPorts, builtCount, capSoon, isDark, kindOf, leafCap, nestCap, nestOf, openDoors, placed, planDoor, planLeaf, refOf, roomRole, siteNest, touching, turnNest, unfinished } from './leafnest.js';
 import { addCrumbs, addWaste, dropCocoon, moveHeap, tidyAway, wasteCount } from './refuse.js';
+import { farewell, watch } from './journal.js';
 import { FLOORS, PROPS, moveYard, newYard, useYard, yardPrice } from './yard.js';
 import { fnv1a, newAntId } from './util.js';
 
@@ -71,7 +72,7 @@ export const tickAt = (L, now) => Math.floor((now - L.origin - L.pausedMs) / TIC
 function event(save, type, text, t, offline) {
   const ev = { t, type, text };
   if (offline) ev.offline = true;
-  save.events.push(ev);
+  save.events.push(ev); watch(save, type, text, t, !!offline);
   if (save.events.length > 200) save.events.splice(1, save.events.length - 200);
 }
 
@@ -379,7 +380,7 @@ export function removeWorker(save, id, t, away, text = '一隻工蟻因為長時
   if (save.leaf) save.leaf.escort = save.leaf.escort.filter((x) => x !== id);
   const load = save.tend.carry[id];
   if (load) { const b = save.colony.brood.find((q) => q.id === load.b); if (b) b.drop = [round3(dead.x), round3(dead.y)]; delete save.tend.carry[id]; }   // 幼蟲或蛹留在原地，等別隻來搬
-  save.colony.ants = save.colony.ants.filter((a) => a.id !== id); addWaste(save, 'ant', dead.x, dead.y, t, { r: dead.a, L: dead.size });
+  farewell(save, id, workerNumber(save.colony, id), t, text); save.colony.ants = save.colony.ants.filter((a) => a.id !== id); addWaste(save, 'ant', dead.x, dead.y, t, { r: dead.a, L: dead.size });
   L.stats.diedWorkers++;
   if (save.hunt) { const q = save.hunt.roles[id]; if (q && q.r === 'carry') save.hunt.dropped++; delete save.hunt.roles[id]; }
   event(save, 'death', text, t, away);
@@ -496,29 +497,29 @@ export function buyWorkers(save, n, now, spots) {
 export const note = (save, type, text, now) => event(save, type, text, now, false);
 
 // 回傳不能放獵物的原因；可以放則回傳 null
-export function preyBlock(save) {
+export function preyBlock(save, kind = 'mealworm') {
   if (save.hunt) return '一次只能放一隻獵物';
   if (save.move || leafMoving(save)) return '搬家中不能放獵物';
   if (save.life.vacation) return '休假中不能放獵物';
-  const short = HUNT.mealworm.price - save.economy.coins;
+  const short = preyOf(kind).price - save.economy.coins;
   return short > 0 ? `金幣不足，還差 ${short}` : null;
 }
 
 // body：{ seg, heading }，由 hunt.js 的 layPrey 算出
-export function placePrey(save, body, now) {
-  if (preyBlock(save) || !body) return false;
-  spend(save, 'prey', HUNT.mealworm.price);
+export function placePrey(save, body, now, kind = 'mealworm') {
+  const P = preyOf(kind); if (preyBlock(save, kind) || !body || body.seg.length !== P.segs) return false;
+  spend(save, 'prey', P.price);
   save.hunt = {
-    id: `hunt-${save.life.nextHunt || 1}`, kind: 'mealworm', placedAt: now,
+    id: `hunt-${save.life.nextHunt || 1}`, kind, placedAt: now,
     state: 'alive',        // alive 活著｜dead 已制伏、搬運中｜removed 已用鑷子移除、等手上的搬完
     t: 0,                  // 狩獵經過的秒數（暫停、關閉、半速都照實反映在這裡）
-    seg: body.seg, heading: body.heading, hp: HUNT.mealworm.hp, stamina: 1, burst: 0, clamp: 0, clampReady: 0,
+    seg: body.seg, heading: body.heading, hp: P.hp, stamina: 1, burst: 0, clamp: 0, clampReady: 0,
     touched: false, found: null, firstGrip: 0, maxGrip: 0, tries: 0, wary: 0, lost: 0,
-    meat: [...HUNT.mealworm.meat], delivered: 0, dropped: 0, taken: 0,
+    meat: [...P.meat], delivered: 0, dropped: 0, taken: 0,
     roles: {},             // 工蟻編號 → { r: 正在做什麼, … }
   };
   save.life.nextHunt = (save.life.nextHunt || 1) + 1;
-  event(save, 'hunt', `在覓食區放入一隻麵包蟲（${HUNT.mealworm.price} 金幣）`, now, false);
+  event(save, 'hunt', `在覓食區放入一隻${P.name}（${P.price} 金幣）`, now, false);
   return true;
 }
 
@@ -534,11 +535,11 @@ export function removePrey(save, now) {
   if (!H || H.state === 'removed') return false;
   H.taken = H.meat.reduce((p, q) => p + q, 0);
   H.meat = H.meat.map(() => 0);
-  H.clamp = 0; H.burst = 0;
+  H.clamp = 0; H.burst = 0; delete H.air; delete H.under;
   for (const id of Object.keys(H.roles)) if (H.roles[id].r !== 'carry') delete H.roles[id];
   const wasAlive = H.state === 'alive';
   H.state = 'removed'; H.endedAlive = wasAlive;
-  event(save, 'hunt', wasAlive ? '用鑷子移除麵包蟲，工蟻停止追捕' : '用鑷子移除剩下的麵包蟲', now, false);
+  event(save, 'hunt', wasAlive ? `用鑷子移除${preyOf(H.kind).name}，工蟻停止追捕` : `用鑷子移除剩下的${preyOf(H.kind).name}`, now, false);
   if (!Object.keys(H.roles).length) finishHunt(save, now);
   return true;
 }
@@ -550,7 +551,7 @@ export function finishHunt(save, now) {
   S.meat += H.delivered; S.lost += H.lost;
   if (H.state === 'dead' || H.delivered) event(save, 'hunt', `狩獵結束：搬回 ${H.delivered} 份食物${H.lost ? `，損失 ${H.lost} 隻工蟻` : '，沒有損失'}`, now, false);
   // 制伏並分解完的獵物，留下頭和幾片外殼
-  if (H.state === 'dead') for (const i of [0, 4, H.seg.length - 1]) addWaste(save, 'husk', H.seg[i][0], H.seg[i][1], now);
+  if (H.state === 'dead') for (const i of [0, Math.min(4, H.seg.length >> 1), H.seg.length - 1]) addWaste(save, 'husk', H.seg[i][0], H.seg[i][1], now);
   save.hunt = null;
 }
 
@@ -649,7 +650,7 @@ export function leafBlocks(save, kind = 'open') {
   return out;
 }
 
-const SIG = (q) => fnv1a(JSON.stringify([q.side, q.rooms, q.pipes])).slice(0, 8);
+export const SIG = (q) => fnv1a(JSON.stringify([q.side, q.rooms, q.pipes])).slice(0, 8);
 // 相鄰的兩座之間找得到位置就接一條短管；兩邊的房間都縫好後就打通
 export function arrangeDoors(leaf) {
   const P = placed(leaf); const keep = (leaf.doors || []).filter((d) => { const a = nestOf(leaf, d.a); const b = nestOf(leaf, d.b); return a.side && b.side && a.side + b.side === d.s; }); const has = (x, y) => keep.some((d) => { const k = [Math.floor(d.a / SLOT), Math.floor(d.b / SLOT)]; return k.includes(x) && k.includes(y); });
@@ -761,7 +762,7 @@ export const yardSeed = () => Math.random().toString(16).slice(2, 8).padEnd(6, '
 
 export const nestTitle = (nest) => (nest.kind === 'dark' ? NESTS.dark.name : NESTS.leaf.name);
 
-const roomWork = (nest, i) => (i ? LEAF.each : LEAF.first) * areaOf(nest.rooms[i]) / LEAF.base;
+export const roomWork = (nest, i) => (i ? LEAF.each : LEAF.first) * areaOf(nest.rooms[i]) / LEAF.base;
 const crewPower = (n) => Math.min(LEAF.crew[2], LEAF.crew[0] + LEAF.crew[1] * n);
 // 縫葉子一定要有幼蟲吐絲；餓太久的工蟻也沒力氣縫
 export const sewing = (save, c = counts(save)) => !!save.leaf && !!siteNest(save.leaf) && c.larvae > 0 && save.life.hunger.sugar < 3600 && !save.life.vacation;

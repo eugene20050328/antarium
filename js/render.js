@@ -2,9 +2,10 @@
 // 不動的背景（房間、桌面、試管後半）與前景（棉塞、玻璃反光）畫在離屏畫布上，
 // 只有鏡頭或畫面尺寸改變時才重畫；每一幀只重畫螞蟻。
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
-import { WORLD, MAX_DPR, HUNT, REFUSE, YARD, dishOf } from './config.js';
+import { WORLD, MAX_DPR, HUNT, REFUSE, YARD, dishOf, preyOf } from './config.js';
 import { gradAt, heightAt, liftAt, theYard } from './yard.js';
-import { drawBowl, drawHillAnt, drawPond, drawYardGround } from './yarddraw.js';
+import { drawBowl, drawHillAnt, drawPond, drawYardGround, plantOver, stoneOver } from './yarddraw.js';
+import { drawGap, drawInsect, drawUnder } from './preydraw.js';
 import { deskTop, gateOf, siteInfo, sceneOf, partsOf, larders, leafLarders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
 import { dishCap, nestShare, sewInfo } from './life.js';
 import { LEAF_BOX, isOuter, nestAtPoint, placed } from './leafnest.js';
@@ -110,6 +111,13 @@ export class Renderer {
     }
   }
 
+  // 獵物：麵包蟲一節一節畫，其他四種整隻畫
+  drawQuarry(ctx, H) {
+    if (!preyOf(H.kind).rigid) { drawPrey(ctx, H.seg, H.meat, H.state === 'dead', 1); return; }
+    const yard = H.under !== undefined && theYard(); const n = yard && yard.props.includes('stones') ? yard.at.stones.length : 0; const q = yard && H.under < n && yard.at.stones[H.under]; const x = q && WORLD.outworld.x0 + q[0]; const y = q && WORLD.outworld.y0 + q[1];
+    if (q) drawGap(ctx, x, y, q[2], H.heading); drawInsect(ctx, H, this.cam.scale * this.dpr); if (q) { drawUnder(ctx, x, y, q[2], H.heading); stoneOver(ctx, H.under); } else if (yard) plantOver(ctx, H.under - n);
+  }
+
   // state：{ save, selectedId, sim, debugNav }
   draw(state) {
     const { ctx, cam } = this;
@@ -134,11 +142,12 @@ export class Renderer {
       this.drawBrood(ctx, state.save, false, weaver);
       const H = state.save.hunt;
       if (H && state.hunter) drawScent(ctx, state.hunter, H.t);
-      if (H && H.state !== 'removed') drawPrey(ctx, H.seg, H.meat, H.state === 'dead', 1);
+      if (H && H.state !== 'removed') this.drawQuarry(ctx, H);
       const carry = state.carry || null;
       // 畫面外的螞蟻不畫（位置照常更新）
       const [vx0, vy0] = cam.screenToWorld(0, 0); const [vx1, vy1] = cam.screenToWorld(cam.vw, cam.vh);
       const seen = (a) => a.x > vx0 - 12 && a.x < vx1 + 12 && a.y > vy0 - 12 && a.y < vy1 + 12;
+      const glow = state.glow || NO_GLOW;
       drawAnt.crowd = (this.drawn || 0) > 24;     // 依上一次畫面裡的數量決定
       this.drawn = 0;
       for (const a of ants) if (a.caste === 'queen') drawAnt(ctx, a, s, a.id === sel, sim && sim.pose(a.id));
@@ -148,6 +157,7 @@ export class Renderer {
         else if (a.size * s >= (drawAnt.crowd ? 62 : 30)) drawHillAnt(ctx, a, pose, PARTS, a.id === sel, s);      // 拉近看：站在坡面上
         else drawAnt(ctx, up, s, a.id === sel, pose && { ...pose, gy: pose.gy - liftAt(pose.gx, pose.gy), ga: tilt(pose.gx, pose.gy, pose.ga) });
         if (carry && carry.has(a.id)) drawDroplet(ctx, up, carry.get(a.id));
+        if (glow.size && glow.has(a.id)) drawGlow(ctx, a, pose, glow.get(a.id), s);
       }
       if (state.save.move || Object.keys(state.save.tend.carry).length || (weaver && weaver.weave.size)) this.drawBrood(ctx, state.save, true, weaver);   // 正在搬運、吐絲的畫在工蟻嘴邊
       for (const w of state.save.refuse.items) if (held.has(w.id)) { const p = bin.spot(w, held.get(w.id)); drawWaste(ctx, w, p && { ...p, y: p.y - liftAt(p.x, p.y) }); }      // 咬在嘴邊的
@@ -160,7 +170,7 @@ export class Renderer {
       }
       if (H) {
         for (const a of ants) if (H.roles[a.id] && H.roles[a.id].r === 'carry') drawMeat(ctx, raise(a));
-        if (H.clamp > 0) drawTweezers(ctx, H.seg[4], H.seg[3], 1);
+        if (H.clamp > 0) { const k = midOf(H.kind); drawTweezers(ctx, H.seg[k], H.seg[k - 1], 1, gripOf(H.kind, k)); }
       }
       // 蟻后巢的蓋子：近看時打開。lid：0 蓋著、1 打開（main.js 的 openLid）
       if (save.leaf) for (const { nest } of placed(save.leaf)) if (nest.kind === 'dark') drawLid(ctx, nest.side, state.lid === undefined ? 1 : state.lid);
@@ -175,9 +185,9 @@ export class Renderer {
         if (u >= 1) state.lifted = null;
         else {
           ctx.save(); ctx.globalAlpha = 1 - u * u; ctx.translate(0, -14 * u * u);
-          drawPrey(ctx, state.lifted.seg, state.lifted.meat, state.lifted.dead, 1);
-          const live = state.lifted.meat.findIndex((m) => m > 0); const k = Math.max(1, live < 0 ? 4 : Math.min(4, Math.max(live, 1)));
-          drawTweezers(ctx, state.lifted.seg[k], state.lifted.seg[k - 1], 1);
+          this.drawQuarry(ctx, state.lifted); const K = midOf(state.lifted.kind);
+          const live = state.lifted.meat.findIndex((m) => m > 0); const k = Math.max(1, live < 0 ? K : Math.min(K, Math.max(live, 1)));
+          drawTweezers(ctx, state.lifted.seg[k], state.lifted.seg[k - 1], 1, gripOf(state.lifted.kind, k));
           ctx.restore();
         }
       }
@@ -1304,9 +1314,17 @@ export function drawNestPreview(canvas, type = 'acrylic', labels = true) {
   (type === 'plaster' ? drawPlaster : drawNest)(ctx, s, dpr, labels);
 }
 
+const NO_GLOW = new Map();
+// 有故事的螞蟻：腹部上一個小光點。看全部時也看得到，所以離得遠的時候畫大一點
+function drawGlow(ctx, a, pose, color, s) {
+  const gx = pose ? pose.gx : a.x - Math.cos(a.a) * 0.22 * a.size; const gy = pose ? pose.gy : a.y - Math.sin(a.a) * 0.22 * a.size; const y = gy - (theYard() ? liftAt(gx, gy) : 0); const r = Math.max(0.42, 1.6 / s); const R = Math.max(1.7, 4.6 / s);
+  const g = ctx.createRadialGradient(gx, y, 0, gx, y, R); g.addColorStop(0, color + 'e0'); g.addColorStop(0.4, color + '70'); g.addColorStop(1, color + '00'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(gx, y, R, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#fffbe8'; ctx.beginPath(); ctx.arc(gx, y, r, 0, Math.PI * 2); ctx.fill();
+}
+const midOf = (kind) => { const P = preyOf(kind); return P.rigid ? P.segs >> 1 : 4; };
+const gripOf = (kind, i) => { const P = preyOf(kind); return P.rs ? P.rs[i] : P.r; };
 // ---------- 麵包蟲 ----------
 // 每一節的位置來自 save.hunt.seg；已經搬走的節不畫
-function drawPrey(ctx, seg, meat, dead) {
+export function drawPrey(ctx, seg, meat, dead) {
   const n = seg.length; const R = HUNT.mealworm.r; const gap = HUNT.mealworm.gap;
   const dir = (i) => { const a = seg[Math.max(0, i - 1)]; const b = seg[Math.min(n - 1, i + 1)]; return Math.atan2(a[1] - b[1], a[0] - b[0]); };
   const taper = (i) => (i === 0 ? 0.82 : i === n - 1 ? 0.7 : i === n - 2 ? 0.9 : 1);
@@ -1437,8 +1455,8 @@ function meatPiece(ctx, x, y, rot, k) {
 }
 
 // 鑷子：兩片金屬從右上方伸下來，夾在那一節兩側
-function drawTweezers(ctx, p, next) {
-  const t = Math.atan2(next[1] - p[1], next[0] - p[0]); const nx = -Math.sin(t); const ny = Math.cos(t); const R = HUNT.mealworm.r + 0.25;
+function drawTweezers(ctx, p, next, grow = 1, r = HUNT.mealworm.r) {
+  const t = Math.atan2(next[1] - p[1], next[0] - p[0]); const nx = -Math.sin(t); const ny = Math.cos(t); const R = r + 0.25;
   const hx = p[0] + 46; const hy = p[1] - 58;
   for (const [side, off] of [[-1, -1.6], [1, 1.6]]) {
     const x = p[0] + nx * R * side; const y = p[1] + ny * R * side;

@@ -7,6 +7,7 @@ import { regionAt, SITES, siteInfo, leafHome, sceneGeometry, sceneOf, outsideLea
 import { LEAF_BOX, bestRoom, isDark, leafCap, nestAtPoint, nestOf, openDoors, pipeLine, placed, reach, roomFor } from './leafnest.js';
 import { finishLeaf, finishStore, queenOf, sewInfo, counts } from './life.js';
 import { NavField } from './nav.js';
+import { star } from './journal.js';
 import { LeafHaul } from './leafhaul.js';
 
 const TAU = Math.PI * 2;
@@ -111,6 +112,7 @@ export class LeafDirector {
     // 拉葉子：真的咬著葉子拖過來；接縫旁邊留給吐絲的
     const bucket = Math.floor(info.share * 26);
     this.leaves.tick(info, true, ok, (p) => pick(p, 5), n, S.map((t) => wallPoint(q, t)));
+    if (info.n === 0 && info.i === 0 && info.share > 0.9) for (const [id, w] of this.weave) if (w.s === 'sew' && star(save, id, 'sew')) break;      // 手札：縫好第一間葉巢的那一隻
     let k = 0;
     for (const [id, w] of this.weave) {
       const a = free.find((x) => x.id === id); const b = save.colony.brood.find((x) => x.id === w.b); const m = k++; w.t++;
@@ -189,7 +191,7 @@ export class LeafDirector {
     leaf.escort.forEach((id, i) => { const a = free.find((w) => w.id === id); if (a) this.escort(a, i, q); });
     if (!leaf.go) return;
     if (near(q, p, 9)) {
-      const first = leaf.queen === null; const dark = isDark(leaf, leaf.next) && !isDark(leaf, leaf.queen); leaf.queen = leaf.next; leaf.next = null; leaf.go = false;
+      const first = leaf.queen === null; const dark = isDark(leaf, leaf.next) && !isDark(leaf, leaf.queen); leaf.queen = leaf.next; leaf.next = null; leaf.go = false; if (first && leaf.escort.length) star(save, leaf.escort[0], 'queen');
       for (const id of leaf.escort) this.drop(id);
       leaf.escort = []; sim.clearTask(q.id); out.changed = true; out.home = first; out.room = { s: 'done', i: leaf.queen, first, dark }; this.refresh();
     } else sim.setTask(q.id, p[0], p[1], `leaf:queen:${leaf.next}`);

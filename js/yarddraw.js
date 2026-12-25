@@ -120,7 +120,7 @@ function compose(yard, F, q) {
 
 // ---------- 一件一件畫（座標從餵食區左上角算起，單位 mm） ----------
 function stone(g, u, v, r, i, grassy, tone) {
-  const rnd = seededRandom('stone' + i); g.fillStyle = 'rgba(30,20,6,0.36)'; g.beginPath(); g.ellipse(u + r * 0.26, v + r * 0.26, r * 1.12, r * 0.9, 0, 0, TAU); g.fill();
+  const rnd = seededRandom('stone' + i); if (!stone.flat) { g.fillStyle = 'rgba(30,20,6,0.36)'; g.beginPath(); g.ellipse(u + r * 0.26, v + r * 0.26, r * 1.12, r * 0.9, 0, 0, TAU); g.fill(); }
   const c = [[158, 150, 136], [140, 134, 124], [170, 154, 130]][i % 3]; const pts = Array.from({ length: 9 }, (_, k) => { const t = k / 9 * TAU; const q = r * (0.93 + rnd() * 0.16); return [u + cos(t) * q, v - r * 0.12 + sin(t) * q * 0.9]; });
   g.beginPath(); pts.forEach((p, k) => { const o = pts[(k + 1) % 9]; if (!k) g.moveTo((pts[8][0] + p[0]) / 2, (pts[8][1] + p[1]) / 2); g.quadraticCurveTo(p[0], p[1], (p[0] + o[0]) / 2, (p[1] + o[1]) / 2); }); g.closePath();
   const z = g.createRadialGradient(u - r * 0.4, v - r * 0.55, r * 0.1, u, v, r * 1.25); z.addColorStop(0, rgb(c, 1.42)); z.addColorStop(0.45, rgb(c, 1.02)); z.addColorStop(1, rgb(c, 0.5)); g.fillStyle = z; g.fill();
@@ -128,6 +128,11 @@ function stone(g, u, v, r, i, grassy, tone) {
   if (r > 3) { g.fillStyle = 'rgba(96,122,48,0.5)'; for (let k = 0; k < 9; k++) { g.beginPath(); g.ellipse(u + (rnd() * 1.4 - 0.9) * r, v + (0.1 + rnd() * 0.8) * r, r * 0.22, r * 0.14, 0, 0, TAU); g.fill(); } } g.restore();
   if (grassy) { const T = tufts(tone); for (let k = 0; k < 5; k++) { const t = 0.5 + rnd() * 2.2; const s = 1.5 + rnd() * 0.8; g.drawImage(T.c, floor(rnd() * 8) * T.q, 2 * T.q, T.q, T.q, u + cos(t) * r * 1.02 - s, v + sin(t) * r * 0.86 - s * 1.72, 2 * s, 2 * s); } }
 }
+// 蟑螂躲在底下時，把那一顆石頭蓋回去：露出一點厚度，看得出是斜靠著的
+export function stoneOver(ctx, i) {
+  const yard = theYard(); const q = yard && yard.at.stones[i]; if (!q) return; const [u, v, r] = q; ctx.save(); ctx.translate(O.x0, O.y0); ctx.fillStyle = '#4b4334'; ctx.beginPath(); ctx.ellipse(u + r * 0.05, v + r * 0.12, r * 0.98, r * 0.88, 0, 0, TAU); ctx.fill(); ctx.translate(-r * 0.06, -r * 0.16); stone.flat = true; stone(ctx, u, v, r * 0.98, i, false, TONE[yard.floor]); stone.flat = false; ctx.restore();
+}
+export function plantOver(ctx, i) { const yard = theYard(); const q = yard && yard.at.plants[i]; if (!q) return; ctx.save(); ctx.translate(O.x0, O.y0); plant(ctx, q[0], q[1], q[2], i); ctx.restore(); }
 function plant(g, u, v, r, i) {
   const rnd = seededRandom('plant' + i); const L = r * 2.9; const n = 9; const kind = i % 3;
   g.fillStyle = 'rgba(24,26,6,0.26)'; g.beginPath(); g.ellipse(u + 1.1, v + 1.3, L * 0.86, L * 0.76, 0, 0, TAU); g.fill();

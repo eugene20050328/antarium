@@ -13,9 +13,9 @@ import { AntSim } from '../js/sim.js';
 import { NESTS, ECON } from '../js/config.js';
 import { acrylicGeometry } from '../js/geometry.js';
 import { MoveDirector, tripHome } from '../js/move.js';
-import { makeSandboxSave } from '../js/sandbox.js';
+import { SANDBOX_KINDS, makeSandboxSave } from '../js/sandbox.js';
 import { HUNT } from '../js/config.js';
-import { HuntDirector, layPrey, preyFree } from '../js/hunt.js';
+import { HuntDirector, layPrey, preyFree, rigidSeg } from '../js/hunt.js';
 import { NestDirector } from '../js/annex.js';
 import { duoGeometry, plasterRooms, plasterTunnels, larderSlot, sceneOf, nestAt } from '../js/geometry.js';
 import { TEND } from '../js/config.js';
@@ -34,7 +34,10 @@ import { REFUSE } from '../js/config.js';
 import { detailOf, leafEdge } from '../js/leafdraw.js';
 import { YARD, dishOf } from '../js/config.js';
 import { FLOORS, PROPS, flatAt, gradAt, groundAt, heightAt, liftAt, newYard, paceAt, theYard, useYard, yardPrice } from '../js/yard.js';
-import { outerDoor, INNER } from '../js/leafnest.js';
+import { outerDoor, INNER, isOuter, touching } from '../js/leafnest.js';
+import { moveBlocks, moveNest, moveWhy, swapWith } from '../js/rearrange.js';
+import { PREY, preyMeat, preyOf } from '../js/config.js';
+import { glowOf, moment, nameAnt, roster, star, starOf } from '../js/journal.js';
 
 const results = [];
 function rec(name, ok, detail = '') { results.push({ name, ok: !!ok, detail }); }
@@ -1456,8 +1459,68 @@ async function run() {
     for (k = 1; k <= 30 * 330 && s.hunt; k++) { sim.step(1 / 30); const now = T0 + Math.round(k * 1000 / 30); H.step(1 / 30, now); if (s.hunt && s.hunt.state === 'alive') for (const q of s.hunt.seg) if (heightAt(...q) > 0.6 || Math.hypot(q[0] - s.feeders.water.x, q[1] - s.feeders.water.y) < dishOf(s.feeders.water).r) bad++; if (k % 8 === 0) { dir.tick(now); ch.tick(sceneOf(s)); } if (k % 900 === 0) await yieldUI(); }
     const h = s.life.stats.hunts; expect(h.won === 1 && h.meat === 12 && bad === 0, `${JSON.stringify(h)}、跑到不該去的地方 ${bad}`); nests.push(`大餵食區狩獵 ${Math.round(k / 30)} 秒`); useYard(null);
   });
+  await t('換位置：整座連螞蟻一起過去，有巢就對調；房間、卵、蟻后都照舊，相鄰的都接得起來', async () => {
+    const where = (s) => { const g = sceneGeometry(sceneOf(s), s); const m = new Map(); for (const a of s.colony.ants) { const q = nestAtPoint(s.leaf, a.x, a.y); m.set(a.id, q ? q.n : -1); if (!zoneAt(g, a.x, a.y)) m.set(a.id, 'x'); } return { g, m }; };
+    let moves = 0; let outer = 0; let kept = 0; let slow = 0;
+    for (const [kind, seq] of [['b4', [[0, 'e'], [2, 'n'], [1, 'w'], [3, 's'], [0, 'n']]], ['y1', [[0, 'e'], [1, 'E'], [1, 'e'], [1, 's'], [0, 'w'], [1, 'W'], [0, 'e']]], ['o1', [[2, 's'], [0, 'w'], [1, 'E'], [0, 's']]]]) {
+      const s = makeSandboxSave(kind, T0); for (const q of s.leaf.nests) if (q.floor) Object.assign(q, { floor: false, site: true, built: 6, work: 90 }); useYard(s); Life.arrangeDoors(s.leaf);
+      for (const [n, side] of seq) {
+        if (moveBlocks(s, n).length || moveWhy(s, n, side)) continue; const q = s.leaf.nests[n]; const from = q.side; const o = swapWith(s, n, side); const before = where(s).m; const own = s.leaf.nests.map((x) => [x.built, Math.round(Life.nestShare(x) * 100), x.rooms.length].join()).join('|'); const same = JSON.stringify([s.leaf.queen, s.colony.brood.map((b) => [b.id, b.at]), s.colony.ants.map((a) => a.id), s.economy.coins]);
+        const t0 = performance.now(); expect(moveNest(s, n, side, T0), `${kind} ${n}→${side} 接不上`); slow = Math.max(slow, performance.now() - t0); const v = validateSave(s); expect(v.ok, v.errors.join('；')); const w = s.leaf.nests; expect(w[n].side === side && (o === null || w[o].side === from), '位置不對');
+        expect(w.map((x) => [x.built, Math.round(Life.nestShare(x) * 100), x.rooms.length].join()).join('|') === own, '縫好的房間變了'); expect(JSON.stringify([s.leaf.queen, s.colony.brood.map((b) => [b.id, b.at]), s.colony.ants.map((a) => a.id), s.economy.coins]) === same, '蟻后、卵或螞蟻變了');
+        const now = where(s); for (const [id, k] of before) { expect(now.m.get(id) !== 'x', '有螞蟻掉在外面'); if (k === n || k === o) { expect(now.m.get(id) === k, `${id} 沒有跟著巢走`); kept++; } }
+        const sim = new AntSim(now.g, s.colony.ants, { seed: 'swap', field: new NavField(now.g) }); expect(sim.stats.repairs === 0, `挪動 ${sim.stats.repairs}`); const P = placed(s.leaf); for (const a of P) for (const b of P) if (a.n < b.n && touching(a.nest.side, b.nest.side)) expect(s.leaf.doors.some((d) => [d.a, d.b].map((R) => Math.floor(R / SLOT)).sort().join() === [a.n, b.n].join()), `${a.nest.side}${b.nest.side} 沒有接起來`); moves++; if (isOuter(side)) outer++; await yieldUI();
+      }
+    }
+    expect(moves >= 10 && outer >= 2 && kept > 500, `只換了 ${moves} 次、外側 ${outer}、螞蟻 ${kept}`); nests.push(`換位置 ${moves} 次（外側 ${outer} 次），最久 ${Math.round(slow)} 毫秒`); useYard(null);
+  });
+  await t('不能換的時候說得出原因，而且什麼都不改', () => {
+    const s = makeSandboxSave('b4', T0); const was = JSON.stringify(s); expect(moveWhy(s, 0, 's') === '現在在這裡' && moveWhy(s, 0, 'E').includes('蟻后巢') && !moveNest(s, 0, 's', T0) && !moveNest(s, 0, 'E', T0), '沒有擋下'); const y = makeSandboxSave('y1', T0); expect(moveWhy(y, 0, 'W').includes('要先有'), moveWhy(y, 0, 'W'));
+    s.life.vacation = { from: T0 }; expect(moveBlocks(s, 0)[0] === '休假中', '休假中還能換'); s.life.vacation = null; const o = makeSandboxSave('o1', T0); expect(moveBlocks(o, 0)[0].includes('第一間') && !moveNest(o, 0, 'w', T0), '還沒縫好就能換'); expect(JSON.stringify(s) === was, '內容變了'); useYard(null);
+  });
+  await t('換位置之後走 3 分鐘：不穿牆、走得到糖水碗和每一座巢', async () => {
+    const s = makeSandboxSave('y1', T0); useYard(s); expect(moveNest(s, 0, 'e', T0) && moveNest(s, 1, 'E', T0), '換不過去'); const { geom, sim } = load(s, 'swap3'); const dir = new LeafDirector(s, sim); const ch = new ChoreDirector(s, sim); let pen = 0; const been = new Set(); for (const k of ['sugar', 'water']) s.feeders[k].dist = 260;
+    for (let k = 1; k <= 180 * 30; k++) {
+      sim.step(1 / 30); const now = T0 + Math.round(k * 1000 / 30); if (k % 8 === 0) { dir.tick(now); ch.tick(sceneOf(s)); }
+      if (k % 30 === 0) { Life.settle(s, now); const on = new Set(); for (const tr of s.life.trips) { const ph = Life.tripPhase(s, tr, now); on.add(tr.antId); if (ph === 'back') sim.setTask(tr.antId, ...geom.home, tr.kind + ':back'); else sim.setDishTask(tr.antId, s.feeders[tr.kind], tr.kind + ':out', geom.approach); } for (const a of s.colony.ants) { const tk = sim.taskOf(a.id); if (!on.has(a.id) && tk && /^(sugar|water):/.test(tk.key)) sim.clearTask(a.id); if (sim.outsideQuick(a.id).length) pen++; const q = nestAtPoint(s.leaf, a.x, a.y); been.add(q ? q.n : 'yard'); } }
+      if (k % 900 === 0) await yieldUI();
+    }
+    expect(pen === 0 && sim.stats.teleports === 0 && sim.stats.repairs === 0, `穿牆 ${pen}、瞬移 ${sim.stats.teleports}、挪動 ${sim.stats.repairs}`); expect(been.has(0) && been.has(1) && been.has('yard') && validateSave(s).ok, [...been].join()); nests.push(`換位置後 3 分鐘：最長卡住 ${sim.stats.maxStuck.toFixed(1)} 秒`); useYard(null);
+  });
   await t('v8（0.11.13）的存檔升級：餵食區、巢、螞蟻、垃圾堆都不變', () => {
-    const s = makeSandboxSave('c1', T0); const old = clone(s); old.formatVersion = 8; delete old.yard; const p = prepareSave(old); expect(p.ok && p.migrated && p.save.formatVersion === FORMAT_VERSION && p.save.yard === null && Object.keys(s).length === Object.keys(p.save).length && Object.keys(s).every((k) => JSON.stringify(p.save[k]) === JSON.stringify(s[k])), p.errors.join() || '內容不同');
+    const s = makeSandboxSave('c1', T0); const old = clone(s); old.formatVersion = 8; delete old.yard; delete old.journal; const p = prepareSave(old); expect(p.ok && p.migrated && p.save.formatVersion === FORMAT_VERSION && p.save.yard === null && Object.keys(s).length === Object.keys(p.save).length && Object.keys(s).every((k) => k === 'journal' || JSON.stringify(p.save[k]) === JSON.stringify(s[k])), p.errors.join() || '內容不同');
+  });
+
+  // 飼養手札和新獵物（0.13.16）
+  const preyHunt = async (kind, sb, secs, each = null) => {
+    const s = makeSandboxSave(sb, T0); s.economy = Life.newEconomy(900); const { geom, sim } = load(s, 'q' + kind); const O = WORLD.outworld; let body = null; for (let k = 0; k < 400 && !body; k++) body = layPrey(s.feeders, O.x0 + 12 + (k * 37) % (O.x1 - O.x0 - 24), O.y0 + 12 + (k * 23) % (O.y1 - O.y0 - 24), () => true, kind);
+    expect(body && Life.placePrey(s, body, T0, kind), `${kind} 放不進去`); const dir = new LeafDirector(s, sim); const ch = new ChoreDirector(s, sim); let H = new HuntDirector(s, sim, geom); const r = { s, sim, geom, pen: 0, jumps: 0, t: 0, H, coins: s.economy.coins };
+    for (let k = 1; k <= secs * 30 && s.hunt; k++) { sim.step(1 / 30); const now = T0 + Math.round(k * 1000 / 30); const was = s.hunt.air; r.H.step(1 / 30, now); if (s.hunt && s.hunt.air && s.hunt.air.z && !was) r.jumps++; if (each && s.hunt) each(r, k); if (k % 8 === 0) { dir.tick(now); ch.tick(sceneOf(s)); } if (k % 30 === 0) for (const a of s.colony.ants) if (sim.outsideQuick(a.id).length) r.pen++; if (k % 900 === 0) await yieldUI(); r.t = k / 30; }
+    useYard(null); return r;
+  };
+  await t('四種新獵物：抓得到、份數正確、不穿牆；跳在半空中存檔也有效', async () => {
+    const out = []; for (const kind of PREY.slice(1)) {
+      let air = 0; const r = await preyHunt(kind, 'y1', 700, (q, k) => { if (q.s.hunt.air || k % 450 === 0) { if (q.s.hunt.air) air++; if (air < 4 || k % 450 === 0) { const v = validateSave(q.s); expect(v.ok, v.errors.join('；')); useYard(q.s); } } });
+      const h = r.s.life.stats.hunts; expect(!r.s.hunt && h.won === 1 && h.meat === preyMeat(kind), `${kind}：${JSON.stringify(h)}，${r.s.hunt ? Math.round(r.s.hunt.hp) : ''}`); expect(r.pen === 0 && r.sim.stats.teleports === 0, `${kind} 穿牆 ${r.pen}、瞬移 ${r.sim.stats.teleports}`); if (preyOf(kind).jump) expect(r.jumps > 0, `${kind} 沒有跳`); expect(r.s.journal.moments.some((m) => m.k === 'prey-' + kind) && r.s.journal.stars.some((q) => q.w.includes('find:' + kind)), '手札沒有記'); out.push(`${preyOf(kind).name} ${Math.round(r.t)} 秒、犧牲 ${h.lost}${r.jumps ? `、跳 ${r.jumps} 次` : ''}`);
+    }
+    nests.push(out.join('；'));
+  });
+  await t('工蟻太少時：圍不住蜘蛛，會先退回巢裡，不會一直犧牲', async () => { SANDBOX_KINDS.t22 = { workers: 22, coins: 900, name: '22 隻', nests: [['s', 'open', 5]] }; const r = await preyHunt('spider', 't22', 420); const lost = r.s.hunt ? r.s.hunt.lost : r.s.life.stats.hunts.lost; expect(lost <= 6 && (!r.s.hunt || r.s.events.some((e) => e.text.includes('圍不住蜘蛛'))), `犧牲 ${lost}`); nests.push(`22 隻對蜘蛛 7 分鐘：犧牲 ${lost}，${r.s.hunt ? '沒抓到' : '抓到了'}`); });
+  await t('後腿被咬住就跳不走；蟑螂躲得進大石頭下，也出得來', async () => {
+    const s = makeSandboxSave('y1', T0); s.economy = Life.newEconomy(900); const { geom, sim } = load(s, 'leg'); const mk = (kind) => { s.hunt = null; const p = spot(s.feeders); const body = layPrey(s.feeders, ...(Array.isArray(p[0]) ? p[0] : [WORLD.outworld.x0 + 80, WORLD.outworld.y0 + 60]), () => true, kind) || (() => { for (let k = 0; k < 600; k++) { const b = layPrey(s.feeders, WORLD.outworld.x0 + 14 + (k * 37) % 138, WORLD.outworld.y0 + 14 + (k * 23) % 104, () => true, kind); if (b) return b; } return null; })(); s.hunt = { id: 'x', kind, state: 'alive', t: 5, seg: body.seg, heading: body.heading, hp: preyOf(kind).hp, stamina: 1, burst: 0, clamp: 0, clampReady: 0, touched: true, found: T0, firstGrip: 1, maxGrip: 0, tries: 0, wary: 0, lost: 0, meat: [...preyOf(kind).meat], delivered: 0, dropped: 0, taken: 0, roles: {} }; const D = new HuntDirector(s, sim, geom); D.out = {}; D.now = T0; return D; };
+    const ws = s.colony.ants.filter((a) => a.caste === 'worker'); const H = mk('cricket'); const hold = preyOf('cricket').jump.hold; const m = s.hunt.seg[3]; const grip = (n) => { s.hunt.roles = {}; for (let i = 0; i < n; i++) { ws[i].x = m[0] + 4; ws[i].y = m[1]; s.hunt.roles[ws[i].id] = { r: 'grip', seg: 3, ang: 0, st: 4 }; } return H.withRole('grip'); }; H.cool.jump = 0; expect(H.jump(grip(hold)) === false && !s.hunt.air, '咬住後腿還跳得走'); H.cool.jump = 0; let ok = false; for (let i = 0; i < 20 && !ok; i++) { H.cool.jump = 0; ok = H.jump(grip(1)); } expect(ok && s.hunt.air.z > 0, '只有一隻咬住時應該跳得走');
+    const c = clone(s); const again = new HuntDirector(c, new AntSim(geom, c.colony.ants, { seed: 'z', field: sim.field }), geom); expect(!c.hunt.air && c.hunt.seg.length === 5 && again.fits(c.hunt.seg), '跳到一半重開沒有落地');
+    const R = mk('roach'); const yard = s.yard; const i = yard.at.stones.findIndex((q) => q[2] >= HUNT.slab); if (i >= 0) { const [u, v, r] = yard.at.stones[i]; const x = WORLD.outworld.x0 + u; const y = WORLD.outworld.y0 + v; for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2; const seg = rigidSeg(preyOf('roach'), x - Math.cos(a) * (r + 5), y - Math.sin(a) * (r + 5), a); if (R.fits(seg)) { s.hunt.seg = seg; s.hunt.heading = a; break; } } R.goUnder({ i, x, y, r }); for (let k = 0; k < 90 && s.hunt.air; k++) R.fly(1 / 30); expect(s.hunt.under === i && Math.hypot(s.hunt.seg[0][0] - WORLD.outworld.x0 - u, s.hunt.seg[0][1] - WORLD.outworld.y0 - v) < r, '沒有躲進去'); const V = validateSave(s); expect(V.ok, V.errors.join()); useYard(s); R.comeOut(); for (let k = 0; k < 90 && s.hunt.air; k++) R.fly(1 / 30); expect(s.hunt.under === undefined && R.fits(s.hunt.seg), '出不來'); }
+    let big = 0; for (let k = 0; k < 30; k++) if (newYard('grass', ['stones'], 'slab' + k, 0, 0).at.stones.some((q) => q[2] >= HUNT.slab)) big++; expect(big >= 24, `三十座只有 ${big} 座有大石頭`); useYard(null);
+  });
+  await t('手札：每一種只記第一次；取名、離開都會留下來；人再多也不會變大', () => {
+    const s = makeSandboxSave('b4', T0); const J = s.journal; const ws = s.colony.ants.filter((a) => a.caste === 'worker'); J.moments = []; J.stars = []; Life.note(s, 'egg', '蟻后產下第一顆卵', T0); Life.note(s, 'egg', '蟻后產下第一顆卵', T0 + 5); expect(J.moments.length === 1 && J.moments[0].d === 1, JSON.stringify(J.moments));
+    expect(nameAnt(s, ws[4].id, '小黑') && starOf(s, ws[4].id).name === '小黑' && glowOf(s).get(ws[4].id) && glowOf(s).has(ws[0].id), '沒有記住名字'); star(s, ws[5].id, 'find:cricket'); expect(!star(s, ws[6].id, 'find:cricket'), '第一個發現的有兩隻'); const list = roster(s, T0); expect(list[0].name === '小黑' && list.some((q) => q.why.includes('活最久')) && list.length === 3, JSON.stringify(list.map((q) => [q.name, q.why])));
+    Life.removeWorker(s, ws[4].id, T0, false, '一隻工蟻被蜘蛛咬死'); expect(J.gone.length === 1 && J.gone[0].name === '小黑' && J.gone[0].e === '被蜘蛛咬死' && !starOf(s, ws[4].id), JSON.stringify(J.gone)); for (let i = 10; i < 60; i++) nameAnt(s, ws[i].id, '名字最多八個字喔'); expect(J.stars.length === 12, `${J.stars.length} 隻`); for (let i = 10; i < 60; i++) Life.removeWorker(s, ws[i].id, T0, false, '一隻工蟻在狩獵中死亡'); expect(J.gone.length <= 20 && validateSave(s).ok, validateSave(s).errors.join()); for (let i = 0; i < 90; i++) moment(s, 'k' + i, '第一次抓到麵包蟲', T0 + i, true, '最多 30 隻一起咬住，沒有損失'); expect(J.moments.length <= 60 && validateSave(s).ok && JSON.stringify(J).length < 14000, `${JSON.stringify(J).length} 字`); nests.push(`手札記滿 ${(JSON.stringify(J).length / 1024).toFixed(1)} KB`); useYard(null);
+  });
+  await t('v9（0.12.14）的存檔升級：其他都不變，手札從舊紀錄補出重要時刻', () => {
+    const s = makeSandboxSave('y1', T0); s.life.milestones = { firstEgg: T0 - 5e8, firstWorker: T0 - 4e8, reached20: T0 - 2e8 }; s.life.origin = T0 - 6e8; s.life.tick = Life.tickAt(s.life, T0); s.lastSettledAt = T0; s.life.stats.hunts.won = 3; s.life.diary = [[1, 8, 0, 0, 0, 3, 0, 0], [2, 30, 0, 0, 0, 20, 0, 0], [4, 120, 0, 0, 0, 90, 1, 3]]; s.events = [{ t: T0 - 1e8, type: 'move', text: '蟻后搬進有蓋子的蟻后巢了' }, { t: T0 - 5e7, type: 'leaf', text: '相鄰的兩座巢打通了，螞蟻不用再繞過餵食區', offline: true }]; const old = clone(s); old.formatVersion = 9; delete old.journal; const p = prepareSave(old); expect(p.ok && p.migrated, p.errors.join()); expect(Object.keys(s).every((k) => ['journal', 'formatVersion'].includes(k) || JSON.stringify(p.save[k]) === JSON.stringify(s[k])), '其他資料變了');
+    const M = p.save.journal.moments; const has1 = (k) => M.find((m) => m.k === k); expect(has1('egg') && has1('worker') && has1('n100').d === 4 && has1('dark') && has1('door').a === 1 && has1('nest') && has1('yard') && has1('prey-mealworm').d === 0, JSON.stringify(M)); expect(M.every((m, i) => !i || M[i - 1].t <= m.t), '順序不對'); useYard(null);
   });
 
   await t('280 隻時每步移動計算時間（只記錄，不同裝置會不同）', async () => {

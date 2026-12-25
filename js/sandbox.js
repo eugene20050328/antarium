@@ -2,9 +2,10 @@
 // 使用另一個資料庫（config.js 的 SANDBOX），不會讀寫正式族群。
 import { WORLD, LIFE } from './config.js';
 import { createNewSave } from './schema.js';
-import { newEconomy, rand, buyLeaf, sewInfo, dishCap } from './life.js';
+import { newEconomy, rand, buyLeaf, sewInfo, dishCap, tickAt } from './life.js';
 import { moveYard, newYard, useYard } from './yard.js';
 import { addWaste, ensurePlace, putIn } from './refuse.js';
+import { moment, nameAnt, star } from './journal.js';
 import { bestRoom, builtRefs, roomAt, roomCap, roomFor } from './leafnest.js';
 
 export const SANDBOX_KINDS = {
@@ -22,6 +23,7 @@ export const SANDBOX_KINDS = {
   y0: { workers: 150, coins: 2500, name: '餵食區：自己挑', nests: [['s', 'open', 8], ['e', 'dark', 5]] },
   y1: { workers: 170, coins: 1500, name: '大餵食區', nests: [['s', 'open', 8], ['e', 'dark', 5]], yard: ['grass', ['hill', 'pond', 'stones', 'log', 'plants']] },
   o1: { workers: 170, coins: 1500, name: '外側的巢', nests: [['e', 'open', 8], ['s', 'dark', 5], ['E', 'open', 0]], yard: ['sand', ['hill', 'pond', 'stones']] },
+  p1: { workers: 184, coins: 1500, name: '手札和獵物', nests: [['s', 'open', 9], ['e', 'dark', 5]], yard: ['gravel', ['pond', 'stones', 'plants']], tale: true },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
 };
 
@@ -67,6 +69,7 @@ export function makeSandboxSave(kind, now = Date.now()) {
   if (K.nests) manyNests(s, kind, K, now);
   if (K.yard) { moveYard(s, newYard(K.yard[0], K.yard[1], 'test' + kind, now, 0)); s.food.water = dishCap(s, 'water'); }
   if (K.waste) messy(s, now);
+  if (K.tale) older(s, now);
   s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' });
   return s;
 }
@@ -121,6 +124,16 @@ function messy(s, now) {
   for (let i = 0; i < 4; i++) addWaste(s, 'cocoon', p.c[0] + Math.cos(i * 1.7) * p.rx * 0.5, p.c[1] + Math.sin(i * 1.7) * p.ry * 0.5, old + i);
   const d = roomAt(leaf, 2); for (let i = 0; i < 3; i++) addWaste(s, 'husk', d.c[0] + (i - 1) * 6, d.c[1] + 4, old + 10 + i);
   const r = roomAt(leaf, 5); addWaste(s, 'ant', O.x0 + 44, O.y0 + 40, old - 2, { L: 6.8 }); addWaste(s, 'ant', r.c[0] + 5, r.c[1] + 3, old - 1, { L: 6.4 });
+}
+
+// 手札的測試存檔：當作已經養了 24 天，每天的數量、重要時刻、有故事的螞蟻都有了
+function older(s, now) {
+  const L = s.life; const D = 86400000; const days = 24; const at = (d) => now - (days - d) * D - 3600e3; const W = s.colony.ants.filter((a) => a.caste === 'worker'); L.origin = now - days * D - 3 * 3600e3; L.tick = tickAt(L, now); s.createdAt = L.origin;
+  const N = [5, 5, 6, 8, 11, 14, 18, 23, 29, 36, 44, 53, 63, 74, 86, 99, 112, 125, 138, 150, 160, 169, 176, 181]; L.diary = N.slice(1).map((n, i) => [i + 1, n, 5, 4, 3, n - 5 + Math.floor(i / 6), Math.floor(i / 6), Math.min(14, Math.floor(i * 0.7))]); L.stats.eclosed = 190; L.stats.diedWorkers = 11; Object.assign(L.stats.hunts, { won: 9, meat: 108, lost: 7 });
+  W.forEach((a, i) => { a.born = Math.round(at(Math.max(1, N.findIndex((n) => n > i) < 0 ? days : N.findIndex((n) => n > i)))); });
+  const J = s.journal; J.moments = []; const m = (k, x, d, sub, away) => moment(s, k, x, Math.round(at(d - 1) + 2 * 3600e3), away, sub);
+  m('egg', '蟻后產下第一顆卵', 1); m('worker', '第一隻新工蟻出生', 3, '', true); m('prey-mealworm', '第一次抓到麵包蟲', 8, '最多 9 隻一起咬住，沒有損失'); m('n50', '工蟻達到 50 隻', 12, '', true); m('leaf', '蟻后搬進第一座葉巢', 13); m('n100', '工蟻達到 100 隻', 17, '', true); m('door', '兩座巢打通了', 20, '', true); m('yard', '換成大餵食區', 22);
+  nameAnt(s, W[11].id, '小黑'); star(s, W[6].id, 'find:mealworm'); star(s, W[17].id, 'sew'); star(s, W[9].id, 'queen'); J.gone.push({ name: '阿勇', no: 31, w: 'name', l: '15 天', e: '抓麵包蟲時犧牲', d: 21 });
 }
 
 function manyNests(s, kind, K, now) {

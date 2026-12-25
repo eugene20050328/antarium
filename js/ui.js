@@ -127,9 +127,9 @@ export function openPanel(page, { help = false, onHelp, onBack } = {}) {
   body.textContent = '';
   if (help && page.help) body.append(h('div', { class: 'help', id: 'helpBox' }, ...page.help.map((t) => h('p', {}, t))));
   body.append(page.body);
-  el.hidden = false; $('#dim').hidden = page.kind !== 'sheet';
+  const sheet = page.kind.startsWith('sheet'); el.hidden = false; $('#dim').hidden = !sheet;
   body.scrollTop = 0;
-  document.body.classList.toggle('panel-open', page.kind === 'side'); document.body.classList.toggle('sheet-open', page.kind === 'sheet');
+  document.body.classList.toggle('panel-open', page.kind === 'side'); document.body.classList.toggle('sheet-open', sheet);
 }
 
 export function closePanel() {

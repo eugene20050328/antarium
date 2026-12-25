@@ -6,10 +6,11 @@ import {
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
 import { newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
-import { LIFE, NESTS, ECON, HUNT, LEAF, dishOf } from './config.js';
+import { LIFE, NESTS, ECON, HUNT, PREY, preyOf, LEAF, dishOf } from './config.js';
 import { LEAF_BOX, SLOT, isOuter } from './leafnest.js';
 import { useYard, validYard } from './yard.js';
 import { newRefuse, validRefuse } from './refuse.js';
+import { newJournal, rebuild, validJournal, watch } from './journal.js';
 
 const T = WORLD.tube;
 
@@ -64,6 +65,7 @@ export function createNewSave(name, now = Date.now()) {
     leaf: null,                        // v6：葉巢（房間配置、縫到第幾間、蟻后住哪一間）
     tend: { carry: {} },               // v5：正在搬幼蟲或蛹的工蟻 → { b 編號, to 要搬去的房間 }
     refuse: newRefuse(),               // v8：垃圾堆（空繭、獵物殼、屍體）
+    journal: newJournal(),             // v10：飼養手札（重要時刻、有故事的螞蟻）
     yard: null,                        // v9：大餵食區（地面、造景）。null 是原本的小盒子
     food: { sugarWater: LIFE.dishCapacity, water: LIFE.dishCapacity, protein: 0 },   // 覓食區盤子裡的量
     feeders: defaultFeeders(),
@@ -86,7 +88,7 @@ export function countAnts(save) {
 }
 
 export function addEvent(save, type, text, now = Date.now()) {
-  save.events.push({ t: now, type, text });
+  save.events.push({ t: now, type, text }); watch(save, type, text, now, false);
   if (save.events.length > MAX_EVENTS) save.events.splice(1, save.events.length - MAX_EVENTS); // 保留建群事件
 }
 
@@ -183,6 +185,7 @@ function checkSave(save, yardOk) {
   validateAnnex(save, e);
   validateLeaf(save, e);
   if (!validRefuse(save.refuse)) e.push('垃圾堆資料無效');
+  if (!validJournal(save.journal)) e.push('手札資料無效');
   const f = save.food;
   if (!f || ![f.sugarWater, f.water, f.protein].every((v) => isNum(v) && v >= 0 && v <= 1e9)) e.push('食物數量無效');
 
@@ -250,12 +253,13 @@ const ROLES = ['patrol', 'inspect', 'recruit', 'attack', 'guard', 'grip', 'recoi
 function validateHunt(save, e) {
   const H = save.hunt;
   if (H === null) return;
-  const P = HUNT.mealworm; const O = WORLD.outworld;
-  if (!H || typeof H !== 'object' || typeof H.id !== 'string' || H.kind !== 'mealworm' || !['alive', 'dead', 'removed'].includes(H.state)
+  const P = preyOf(H && H.kind); const O = WORLD.outworld;
+  if (!H || typeof H !== 'object' || typeof H.id !== 'string' || !PREY.includes(H.kind) || !['alive', 'dead', 'removed'].includes(H.state)
     || !['t', 'heading', 'hp', 'stamina', 'burst', 'clamp', 'clampReady', 'wary', 'firstGrip'].every((k) => isNum(H[k])) || H.t < 0 || H.hp < 0 || H.hp > P.hp
     || !['delivered', 'dropped', 'taken', 'lost', 'tries', 'maxGrip'].every((k) => isCount(H[k], 1e6)) || !H.roles || typeof H.roles !== 'object') { e.push('狩獵資料無效'); return; }
   if (!Array.isArray(H.seg) || H.seg.length !== P.segs || !H.seg.every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && p[0] >= O.x0 && p[0] <= O.x1 && p[1] >= O.y0 && p[1] <= O.y1)) e.push('獵物位置無效');
   if (!Array.isArray(H.meat) || H.meat.length !== P.segs || !H.meat.every((v, i) => isCount(v, P.meat[i]))) e.push('獵物份數無效');
+  if (!(H.air === undefined || (P.rigid && H.air && [H.air.from, H.air.to].every((q) => Array.isArray(q) && q.length === 3 && q.every(isNum)) && [H.air.t, H.air.T, H.air.z].every(isNum))) || !(H.under === undefined || isCount(H.under, 60))) e.push('獵物動作無效');
   if (save.move) e.push('搬家與狩獵不能同時進行');
   if (Array.isArray(save.colony.ants)) {
     const workers = new Set(save.colony.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id));
@@ -402,6 +406,12 @@ export const MIGRATIONS = {
   8: (s) => {
     s.yard = null;
     s.formatVersion = 9;
+    return s;
+  },
+  // v9 → v10（0.13.16）：飼養手札。從現有的紀錄補出重要時刻
+  9: (s) => {
+    rebuild(s);
+    s.formatVersion = 10;
     return s;
   },
 };

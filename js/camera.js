@@ -68,6 +68,9 @@ export class Camera {
     this.clamp();
   }
 
+  // 要讓 1 mm 變成 px 點，倍率是多少
+  zoomFor(px) { return Math.min(Z_MAX, Math.max(Z_MIN, px / this.base)); }
+
   reset() {
     this.cx = (this.fit.x0 + this.fit.x1) / 2;
     this.cy = this.fit.y;

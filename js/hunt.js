@@ -1,18 +1,20 @@
-// 狩獵：一隻活的麵包蟲和一群工蟻，在覓食區裡依現場位置互動。
+// 狩獵：一隻活的獵物和一群工蟻，在覓食區裡依現場位置互動。
+// ・五種獵物的數字都在 config.js 的 HUNT：麵包蟲是一節一節的鏈子；蟋蟀、蟑螂、蚱蜢、蜘蛛是整隻一起轉的硬身體，
+//   多了各自的動作：跳走（jump）、鑽到石頭下（hide）、反擊（strike）。
 // ・發現的工蟻先咬住，同時在原地放出費洛蒙；聞到的同伴直接圍過來。人手不夠，才由一隻跑回巢裡叫人。
 // ・沒有預錄動畫，也沒有倒數判勝。工蟻要真的走到、咬住，麵包蟲才會掉體力；體力歸零才算制伏。
 // ・狀態全部記在 save.hunt（麵包蟲每一節的位置、體力、每隻工蟻正在做什麼、剩幾份肉）。
 //   工蟻死亡、咬下一份肉、放進巢裡都是「發生當下改一次」，重開只會接著做，不會重算。
 // ・只在遊戲開著、橫放、沒有暫停時推進。播放速度只影響這裡和畫面上的走動，不影響日常成長。
-import { HUNT, WORLD, ANT_MOTION, dishOf } from './config.js';
-import { flatAt, theYard } from './yard.js';
+import { HUNT, WORLD, ANT_MOTION, dishOf, preyOf } from './config.js';
+import { flatAt, has, theYard } from './yard.js';
 import { gateOf, zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
 import { LEAF_BOX, builtRefs, nestAtPoint, roomAt, roomRole } from './leafnest.js';
 import { wrapAngle } from './sim.js';
 import { seededRandom } from './util.js';
 import * as Life from './life.js';
+import { star } from './journal.js';
 
-const P = HUNT.mealworm;
 const O = WORLD.outworld;
 const T = WORLD.tube;
 const LINK = WORLD.acrylic.link; const HALL = WORLD.acrylic.rooms[0].r;
@@ -32,21 +34,25 @@ export function setPreyGates(save) { more = save ? [...(partsOf(sceneOf(save)).l
 const isHome = (z) => z === 'nest' || z === 'old' || z === 'leaf';
 
 // 麵包蟲可以待的位置：覓食區內，不碰牆、不碰盤子，不擋出入口，也不會鑽進通道
-export function preyFree(feeders, x, y, r = P.r, lax = false) {
+export function preyFree(feeders, x, y, r = HUNT.mealworm.r, lax = false, skip = -1) {
   const pad = r + 0.3;
   if (x < O.x0 + pad || x > O.x1 - pad || y < O.y0 + pad || y > O.y1 - pad) return false;
-  if (!flatAt(x, y, r + 0.3)) return false;                 // 不上山，也不鑽石頭和枯木
+  if (!flatAt(x, y, r + 0.3, skip)) return false;                 // 不上山，也不鑽石頭和枯木
   if (!lax && [...(theYard() ? NONE : OLD_GATES), ...more].some((g) => Math.hypot(x - g[0], y - g[1]) < HUNT.gate + r)) return false;
   return ['sugar', 'water'].every((k) => Math.hypot(x - feeders[k].x, y - feeders[k].y) > dishOf(feeders[k]).r + r + 0.2);
 }
 
+// 第 i 段的半徑
+export const segR = (P, i) => (P.rs ? P.rs[i] : P.r);
+// 身體不會彎的：由頭的位置和方向得到每一段的位置
+export const rigidSeg = (P, x, y, t) => Array.from({ length: P.segs }, (_, i) => [x - Math.cos(t) * P.gap * i, y - Math.sin(t) * P.gap * i]);
 // 從 (x, y) 開始找一個放得下整條身體的方向；放不下回傳 null。ok：額外的條件（例如不壓到螞蟻）
-export function layPrey(feeders, x, y, ok = () => true) {
+export function layPrey(feeders, x, y, ok = () => true, kind = 'mealworm') {
+  const P = preyOf(kind); const back = P.rigid ? P.gap * (P.segs - 1) / 2 : 0;      // 點的地方是身體中間
   for (let k = 0; k < 24; k++) {
-    const t = (k * 5 % 24) / 24 * TAU;
-    const seg = [];
-    for (let i = 0; i < P.segs; i++) seg.push([x + Math.cos(t) * P.gap * i, y + Math.sin(t) * P.gap * i]);
-    if (seg.every((p) => preyFree(feeders, p[0], p[1])) && ok(seg)) return { seg, heading: wrapAngle(t + Math.PI) };
+    const t = (k * 5 % 24) / 24 * TAU; const seg = [];
+    for (let i = 0; i < P.segs; i++) seg.push([x + Math.cos(t) * (P.gap * i - back), y + Math.sin(t) * (P.gap * i - back)]);
+    if (seg.every((p, i) => preyFree(feeders, p[0], p[1], segR(P, i))) && ok(seg)) return { seg, heading: wrapAngle(t + Math.PI) };
   }
   return null;
 }
@@ -59,9 +65,12 @@ export const huntQuota = (n) => clamp(Math.floor(Math.min(n, HUNT.shareTo) * HUN
 export class HuntDirector {
   constructor(save, sim, geom) {
     this.save = save; this.sim = sim; this.geom = geom; setPreyGates(save);
+    const H = save.hunt; const P = this.P = preyOf(H.kind); this.midSeg = P.rigid ? Math.floor(P.segs / 2) : 4;
+    if (H.air) { H.seg = rigidSeg(P, ...H.air.to); H.heading = H.air.to[2]; if (H.air.under !== undefined) { H.under = H.air.under; H.stay = 6; } delete H.air; }      // 跳到一半關掉的：直接落地
     // 舊存檔的獵物可能正好停在出入口旁：那一場照舊規則走完
-    const lax = save.hunt.seg.some((q) => !preyFree(save.feeders, q[0], q[1]));
-    this.ok = (x, y) => preyFree(save.feeders, x, y, P.r, lax);
+    const lax = H.seg.some((q, i) => !preyFree(save.feeders, q[0], q[1], segR(P, i), false, H.under === undefined ? -1 : H.under));
+    this.ok = (x, y, r = P.r) => preyFree(save.feeders, x, y, r, lax, H.under === undefined ? -1 : H.under);
+    this.cool = { jump: 0.6, strike: 0.8, hide: 0 };      // 各種動作還要等幾秒（不存檔）
     this.puffs = [];             // 現場的費洛蒙：{ x, y, t }，畫面也讀這一份。只維持幾秒，不存檔
     this.trail = [];             // 回巢叫人時沿路留下的氣味
     this.nextPuff = 0;
@@ -167,7 +176,8 @@ export class HuntDirector {
 
   // ---------- 麵包蟲 ----------
   movePrey(h) {
-    const H = this.save.hunt; const seg = H.seg;
+    if (this.P.rigid) { this.moveRigid(h); return; }
+    const { P } = this; const H = this.save.hunt; const seg = H.seg;
     const grips = this.withRole('grip'); const n = grips.length;
     this.contact = n ? 0 : this.contact + h;
     H.clamp = Math.max(0, H.clamp - h);
@@ -221,8 +231,125 @@ export class HuntDirector {
     if (H.hp <= 0) this.subdue();
   }
 
+  // ---------- 蟋蟀、蟑螂、蚱蜢、蜘蛛：整隻一起轉 ----------
+  fits(seg) { return seg.every((p, i) => this.ok(p[0], p[1], segR(this.P, i))); }
+  moveRigid(h) {
+    const { P } = this; const H = this.save.hunt;
+    for (const k of Object.keys(this.cool)) this.cool[k] = Math.max(0, this.cool[k] - h);
+    if (H.air) { this.fly(h); return; }
+    const grips = this.withRole('grip'); const n = grips.length; this.contact = n ? 0 : this.contact + h; H.clamp = Math.max(0, H.clamp - h);
+    if (P.alert && !n && this.withRole('attack', 'inspect', 'patrol').some(([id]) => this.preyDist(this.sim.agents.get(id).ant) < P.alert)) { this.contact = Math.min(this.contact, 2); H.touched = true; }      // 蟑螂：還沒被咬，看到工蟻靠近就跑
+    const clamped = H.clamp > 0; const scared = this.contact < 6 && H.touched; const hold = Math.max(0, 1 - P.holdPerGrip * n);
+    let slack = 1;      // 躲在石頭下的比較甩不開
+    if (H.under !== undefined) { slack = 0.55; H.stay -= h; if (H.stay <= 0 || n >= P.hide.leave) { this.comeOut(); } }
+    if (!clamped) {
+      if (P.jump && scared && this.jump(grips)) return;
+      if (P.strike && H.touched) this.strike(grips);
+      let v = H.under !== undefined ? 0 : (scared ? P.flee * (0.35 + 0.65 * H.stamina) : P.crawl) * hold;
+      this.wander += (this.rnd() - 0.5) * 6 * h; this.wander *= 1 - 0.5 * h; let want = H.heading + clamp(this.wander, -1.2, 1.2);
+      // 走走停停：平靜的時候會停下來
+      if (!scared) { this.pause = (this.pause === undefined ? 1 : this.pause) - h; if (this.pause < -4) this.pause = 1.5 + this.rnd() * 3; if (this.pause > 0) v = 0; }
+      if (scared && H.under === undefined) {
+        const at = this.mid; let ax = 0; let ay = 0;
+        for (const [id] of this.withRole('grip', 'attack', 'recoil', 'inspect', 'guard')) { const a = this.sim.agents.get(id).ant; const dx = at[0] - a.x; const dy = at[1] - a.y; const d = Math.hypot(dx, dy) || 1; if (d < 28) { ax += dx / d / d; ay += dy / d / d; } }
+        const nook = P.hide && this.cool.hide <= 0 && n < P.hide.leave ? this.nook() : null;
+        if (nook) { want = Math.atan2(nook.y - H.seg[0][1], nook.x - H.seg[0][0]); if (Math.hypot(nook.x - H.seg[0][0], nook.y - H.seg[0][1]) < nook.r + segR(P, 0) + 1.2) this.goUnder(nook); } else if (P.strike && ax * ax + ay * ay) want = Math.atan2(-ay, -ax) + this.wander * 0.3;      // 蜘蛛面向工蟻
+        else if (ax || ay) want = Math.atan2(ay, ax) + this.wander * 0.5;
+        if (P.strike) v *= 0.35;
+      }
+      if (H.under === undefined) this.walk(want, v, clamp(v / 2.6, 0.7, P.turn) * (0.4 + 0.6 * hold), h);
+      if (n && H.burst <= 0) { this.nextThrash -= h; if (this.nextThrash <= 0) { H.burst = 0.45; this.nextThrash = 1.1 + this.rnd() * 3; this.thrash(grips, slack); H.stamina = Math.max(0.05, H.stamina - 0.04); } }
+      if (H.burst > 0) { H.burst = Math.max(0, H.burst - h); this.phase += h * 26; this.turnTo(H.heading + Math.sin(this.phase) * 2.6 * (0.3 + 0.7 * H.stamina) * h); }
+    }
+    H.stamina = clamp(H.stamina + (n ? -0.005 * n : scared ? -0.008 : 0.012) * h, 0.05, 1);
+    if (n) H.hp = Math.max(0, H.hp - n * P.bite * h); else if (H.hp < P.hp) H.hp = Math.min(P.hp, H.hp + P.heal * h);
+    if (H.hp <= 0) { if (H.under !== undefined) delete H.under; this.subdue(); }
+  }
+  // 以身體中間為軸心轉；轉過去會碰到東西就不轉
+  turnTo(t) {
+    const { P } = this; const H = this.save.hunt; const m = this.mid; const k = P.gap * this.midSeg; const seg = rigidSeg(P, m[0] + Math.cos(t) * k, m[1] + Math.sin(t) * k, t);
+    if (!this.fits(seg)) return false; H.seg = seg; H.heading = wrapAngle(t); return true;
+  }
+  // 往 want 的方向走。前面不通就找最接近的出路；連轉身都不行時倒退
+  walk(want, v, turn, h) {
+    const { P } = this; const H = this.save.hunt; const [x, y] = H.seg[0]; const open = (t) => [3, 7].every((d) => this.ok(x + Math.cos(t) * d, y + Math.sin(t) * d, segR(P, 0)));
+    let go = null; for (const off of [0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6, 2.2, -2.2, 3.1]) if (open(want + off)) { go = want + off; break; }
+    const t = go === null ? H.heading : go; const d = wrapAngle(t - H.heading); const free = go !== null; if (free && Math.abs(d) > 1e-3 && !this.turnTo(H.heading + clamp(d, -turn * h, turn * h))) this.jam = (this.jam || 0) + h; else if (v) this.jam = Math.max(0, (this.jam || 0) - h);
+    const ahead = free && Math.abs(d) < 1.3 ? v * (1 - Math.abs(d) / 1.6) : 0; const back = !free || this.jam > 0.5 ? -v * 0.5 : 0; const step = (this.jam > 0.5 || !ahead ? back : ahead) * h; if (!step) { H.gait = H.gait || 0; return; }
+    const seg = rigidSeg(P, H.seg[0][0] + Math.cos(H.heading) * step, H.seg[0][1] + Math.sin(H.heading) * step, H.heading); if (this.fits(seg)) { H.seg = seg; H.gait = ((H.gait || 0) + Math.abs(step) / 5) % 1; } else if (step > 0) this.jam = 1;
+    if (this.jam > 2) this.jam = 0;
+  }
+
+  // 跳：後腿被夠多工蟻咬住就跳不動。咬著的全部甩掉；蚱蜢起跳時還會把後腿旁的踢開
+  jump(grips) {
+    const { P } = this; const H = this.save.hunt; const J = P.jump; if (this.cool.jump > 0 || H.stamina < 0.12) return false; const legs = grips.filter(([, q]) => P.hind.includes(q.seg)); if (legs.length >= J.hold) return false;
+    const close = this.withRole('grip', 'attack', 'inspect', 'guard').filter(([id]) => this.preyDist(this.sim.agents.get(id).ant) < 8).length; if (!close) return false;
+    const m = this.mid; let ax = 0; let ay = 0; for (const [id] of this.withRole('grip', 'attack', 'guard', 'recoil')) { const a = this.sim.agents.get(id).ant; const d = Math.hypot(m[0] - a.x, m[1] - a.y) || 1; ax += (m[0] - a.x) / d / d; ay += (m[1] - a.y) / d / d; }
+    const away = ax || ay ? Math.atan2(ay, ax) : H.heading; const far = J.reach[0] + (J.reach[1] - J.reach[0]) * (0.25 + 0.75 * H.stamina); let to = null;
+    for (let k = 0; k < 26 && !to; k++) {
+      const t = away + (this.rnd() - 0.5) * (1 + k * 0.24); const d = Math.max(J.reach[0] * 0.6, far * (1 - k * 0.02)); const x = m[0] + Math.cos(t) * d; const y = m[1] + Math.sin(t) * d; const back = P.gap * this.midSeg;
+      if (this.fits(rigidSeg(P, x + Math.cos(t) * back, y + Math.sin(t) * back, t))) to = [x + Math.cos(t) * back, y + Math.sin(t) * back, wrapAngle(t), d];
+    }
+    this.cool.jump = J.rest[0] + this.rnd() * (J.rest[1] - J.rest[0]); if (!to) { this.cool.jump = 0.8; return false; }
+    H.stamina = Math.max(0.05, H.stamina - J.tire);
+    for (const [id, q] of grips) {
+      q.thrown = (q.thrown || 0) + 1;
+      if (J.kick && P.hind.includes(q.seg) && Life.counts(this.save).workers > HUNT.safeWorkers && this.rnd() < J.kick) { this.lose(id, `一隻工蟻被${P.name}踢死`); continue; }
+      this.letGo(id, q); if (J.kick && P.hind.includes(q.seg)) q.until += 0.5;
+    }
+    H.air = { t: 0, T: 0.24 + to[3] / 190, from: [H.seg[0][0], H.seg[0][1], H.heading], to: to.slice(0, 3), z: Math.min(16, 5 + to[3] * 0.2) }; this.out.important = true; return true;
+  }
+  fly(h) {
+    const { P } = this; const H = this.save.hunt; const A = H.air; A.t += h; const u = Math.min(1, A.t / A.T); const t = A.from[2] + wrapAngle(A.to[2] - A.from[2]) * Math.min(1, u * 1.6);
+    H.seg = rigidSeg(P, A.from[0] + (A.to[0] - A.from[0]) * u, A.from[1] + (A.to[1] - A.from[1]) * u, t); H.heading = wrapAngle(t);
+    if (u >= 1) { H.seg = rigidSeg(P, ...A.to); H.heading = A.to[2]; delete H.air; if (A.under !== undefined) { H.under = A.under; H.stay = P.hide.stay[0] + this.rnd() * (P.hide.stay[1] - P.hide.stay[0]); } this.contact = Math.min(this.contact, 1); }
+  }
+
+  // 蜘蛛的反擊：撲向正前方的工蟻。咬住牠的越多，間隔越久
+  strike(grips) {
+    const { P } = this; const H = this.save.hunt; const S = P.strike; if (H.lunge > 0) H.lunge = Math.max(0, H.lunge - STEP); if (this.cool.strike > 0) return;
+    const [x, y] = H.seg[0]; let best = null;
+    for (const [id, q] of this.withRole('grip', 'attack', 'inspect', 'guard', 'recoil')) { const a = this.sim.agents.get(id).ant; const d = Math.hypot(a.x - x, a.y - y); if (d > S.reach || Math.abs(wrapAngle(Math.atan2(a.y - y, a.x - x) - H.heading)) > S.arc) continue; if (!best || d < best.d) best = { id, q, d, a }; }
+    if (!best) { this.cool.strike = 0.25; return; }
+    this.cool.strike = (S.every[0] + this.rnd() * (S.every[1] - S.every[0])) * (1 + grips.length * 0.09); H.lunge = 0.35; this.turnTo(Math.atan2(best.a.y - this.mid[1], best.a.x - this.mid[0]));
+    const seg = rigidSeg(P, H.seg[0][0] + Math.cos(H.heading) * S.lunge, H.seg[0][1] + Math.sin(H.heading) * S.lunge, H.heading); if (grips.length < 6 && this.fits(seg)) H.air = { t: 0, T: 0.13, from: [H.seg[0][0], H.seg[0][1], H.heading], to: [seg[0][0], seg[0][1], H.heading], z: 0 };      // 往前撲一下
+    H.stamina = Math.max(0.05, H.stamina - 0.03); best.q.thrown = (best.q.thrown || 0) + 1;
+    if (Life.counts(this.save).workers > HUNT.safeWorkers && this.rnd() < S.kill * (0.4 + 0.6 * H.stamina)) { this.lose(best.id, `一隻工蟻被${P.name}咬死`); } else { star(this.save, best.id, 'spared:' + H.kind); this.letGo(best.id, best.q); }
+    // 來的太少，或損失太多：大家先退開，過一陣子再來
+    const heavy = H.lost >= Math.max(2, Life.counts(this.save).workers * 0.07); if (heavy) { this.shy = 260; H.wary = H.t + 260; this.puffs = []; }
+    if (heavy || (this.full < S.brave && this.quota < S.brave && this.rnd() < 0.55)) for (const [k, o] of this.withRole('attack', 'guard', 'recoil', 'inspect', 'grip')) { const ag = this.sim.agents.get(k); if (!ag) continue; ag.hold = false; ag.idleLeft = 0.2; this.sim.clearTask(k); o.r = 'retreat'; }
+  }
+
+  // 蟑螂：離得最近、躲得進去的地方。大石頭底下，或小植物的葉子下（頭和背在葉子底下，尾巴露出來）。i 的編號和 yardHoles 相同：石頭在前、植物在後
+  nook() {
+    const yard = theYard(); if (!yard) return null; const H = this.save.hunt; const [x, y] = H.seg[0]; let best = null;
+    const n = has(yard, 'stones') ? yard.at.stones.length : 0; const see = ([u, v, r], i, leafy) => { const q = { i, leafy, x: O.x0 + u, y: O.y0 + v, r: leafy ? r * 0.55 : r }; const d = Math.hypot(q.x - x, q.y - y); if (d < 70 && (!best || d < best.d)) best = { ...q, d }; };
+    if (n) yard.at.stones.forEach((q, i) => { if (q[2] >= HUNT.slab) see(q, i, false); }); if (has(yard, 'plants')) yard.at.plants.forEach((q, i) => see(q, n + i, true)); return best;
+  }
+  goUnder(q) {
+    const { P } = this; const H = this.save.hunt; const t = Math.atan2(q.y - H.seg[0][1], q.x - H.seg[0][0]); H.under = q.i;
+    for (const off of [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9]) { const a = t + off; const k = q.leafy ? -2.2 : q.r * 0.35; const seg = rigidSeg(P, q.x - Math.cos(a) * k, q.y - Math.sin(a) * k, a); if (this.fits(seg)) { delete H.under; this.cool.hide = P.hide.again; this.slide(seg[0], a, q.i); return; } }
+    delete H.under; this.cool.hide = 3;
+  }
+  // 從石頭下衝出來：往後退到整隻都在外面
+  comeOut() {
+    const { P } = this; const H = this.save.hunt; const i = H.under; const [x, y] = H.seg[0]; const t = H.heading; delete H.under; delete H.stay; this.cool.hide = P.hide.again;
+    for (let d = 1; d < 26; d += 1) for (const off of [0, 0.4, -0.4, 0.8, -0.8]) { const seg = rigidSeg(P, x - Math.cos(t + off) * d, y - Math.sin(t + off) * d, t + off); if (this.fits(seg)) { this.slide(seg[0], t + off); return; } }
+    H.under = i; H.stay = 3;
+  }
+  // 很快地滑過去（貼著地面，不是跳）
+  slide(p, t, under) {
+    const H = this.save.hunt; const d = Math.hypot(p[0] - H.seg[0][0], p[1] - H.seg[0][1]); this.shake();
+    H.air = { t: 0, T: 0.12 + d / 34, from: [H.seg[0][0], H.seg[0][1], H.heading], to: [p[0], p[1], wrapAngle(t)], z: 0, ...(under === undefined ? {} : { under }) };
+  }
+  shake() { for (const [id, q] of this.withRole('grip')) this.letGo(id, q); }
+  lose(id, text) {
+    const H = this.save.hunt; delete H.roles[id]; H.lost++; Life.removeWorker(this.save, id, this.now, false, text); this.sim.setAnts(this.save.colony.ants); this.out.important = true;
+  }
+
   // 身體像一條鏈子：後一節跟著前一節，每一節彎曲有上限，整條都在可爬的範圍內
   chain() {
+    const { P } = this;
     const { seg, heading } = this.save.hunt;
     let dir = heading + Math.PI;
     for (let i = 1; i < seg.length; i++) {
@@ -242,9 +369,10 @@ export class HuntDirector {
   }
 
   // 一次掙扎：同伴越少越容易被甩開。甩開後退開；族群夠大時有很小的機會死亡
-  thrash(grips) {
+  thrash(grips, slack = 1) {
+    const { P } = this;
     const H = this.save.hunt; const n = grips.length;
-    const p = clamp(P.throwBase * (0.25 + 0.75 * H.stamina) / (1 + P.throwShare * (n - 1)), 0.03, 0.95);
+    const p = clamp(P.throwBase * (0.25 + 0.75 * H.stamina) / (1 + P.throwShare * (n - 1)) * slack, 0.03, 0.95);
     for (const [id, q] of grips) {
       if (this.rnd() >= p) continue;
       q.thrown = (q.thrown || 0) + 1;
@@ -268,8 +396,8 @@ export class HuntDirector {
   subdue() {
     const H = this.save.hunt;
     H.state = 'dead'; H.clamp = 0; H.burst = 0;
-    this.out.important = true; this.out.texts.push('麵包蟲被制伏了，工蟻開始分解搬運');
-    Life.note(this.save, 'hunt', '工蟻制伏了麵包蟲，開始搬回巢內', this.now);
+    this.out.important = true; this.out.texts.push(`${this.P.name}被制伏了，工蟻開始分解搬運`);
+    Life.note(this.save, 'hunt', `工蟻制伏了${this.P.name}，開始搬回巢內`, this.now);
     // 有幾份肉就留幾隻，近的優先；其餘的（包括還在路上的）直接回巢
     const need = H.meat.reduce((p, q) => p + q, 0);
     const near = Object.entries(H.roles).filter(([, q]) => q.r !== 'carry').map(([id]) => [id, this.preyDist(this.sim.agents.get(id).ant)]).sort((p, q) => p[1] - q[1]);
@@ -338,7 +466,9 @@ export class HuntDirector {
     this.out.important = true; this.out.texts.push(this.withRole('grip').length ? '人手還不夠，一隻工蟻回巢叫人，其他隻繼續咬住' : '工蟻被甩開，回巢叫更多同伴');
   }
 
-  preyDist(a) { let d = Infinity; for (const s of this.save.hunt.seg) d = Math.min(d, Math.hypot(a.x - s[0], a.y - s[1])); return d; }
+  // 離獵物身體多近。身體比麵包蟲粗的，扣掉多出來的半徑，後面的距離就都通用
+  preyDist(a) { const { P } = this; let d = Infinity; this.save.hunt.seg.forEach((s, i) => { d = Math.min(d, Math.hypot(a.x - s[0], a.y - s[1]) - (segR(P, i) - HUNT.mealworm.r)); }); return d; }
+  get mid() { return this.save.hunt.seg[this.midSeg]; }
 
   // 每 0.2 秒：依每隻工蟻所在的位置決定下一步
   decide(d) {
@@ -423,8 +553,8 @@ export class HuntDirector {
       else if (q.r === 'inspect') {
         const s = this.nearestSeg(a);
         this.chase(id, ag, s, 'inspect', d);
-        if (this.preyDist(a) < a.size * 0.46 + P.r + 1.2) {
-          if (!H.found) { H.found = this.now; this.out.important = true; }
+        if (this.preyDist(a) < a.size * 0.46 + HUNT.mealworm.r + 1.2) {
+          if (!H.found) { H.found = this.now; this.out.important = true; if (H.kind !== 'mealworm' || !this.save.life.stats.hunts.won) star(this.save, id, 'find:' + H.kind); }
           sim.clearTask(id); q.r = 'attack'; q.seg = s; q.fail = 0;      // 先攻擊，不先回巢
         }
       } else if (q.r === 'recruit') {
@@ -447,9 +577,9 @@ export class HuntDirector {
         sim.setTask(id, ...geom.home, 'hunt:retreat');
         if (isHome(zone(a))) {
           this.free(id);
-          if (!this.withRole('attack', 'grip', 'recruit', 'recoil', 'guard', 'retreat').length && H.t >= H.wary) {
-            H.wary = H.t + HUNT.wary; H.tries = 0; H.lastCall = -99;
-            Life.note(save, 'hunt', '工蟻太少，圍不住麵包蟲，先退回巢內', this.now); this.out.important = true; this.out.texts.push('工蟻圍不住麵包蟲，先退回巢內');
+          if (!this.withRole('attack', 'grip', 'recruit', 'recoil', 'guard', 'retreat').length && (H.t >= H.wary || this.shy)) {
+            H.wary = Math.max(H.wary, H.t + (this.shy || HUNT.wary)); this.shy = 0; H.tries = 0; H.lastCall = -99;
+            Life.note(save, 'hunt', `工蟻太少，圍不住${this.P.name}，先退回巢內`, this.now); this.out.important = true; this.out.texts.push(`工蟻圍不住${this.P.name}，先退回巢內`);
           }
         }
       } else if (q.r === 'guard') this.guard(id, q, ag);
@@ -479,8 +609,8 @@ export class HuntDirector {
       this.regroup(id, q);
       if (q.r !== 'guard') { if (q.r !== 'recruit') sim.clearTask(id); return; }
     }
-    if (tk && tk.key.startsWith('hunt:ring') && d > 5 && d < HUNT.ring[1] + 5) return;
-    const m = H.seg[4]; const [r0, r1] = HUNT.ring;
+    if (tk && tk.key.startsWith('hunt:ring') && d > 5 && d < this.ring()[1] + 5) return;
+    const m = this.mid; const [r0, r1] = this.ring();
     for (let k = 0; k < 8; k++) {
       const t = Math.atan2(ant.y - m[1], ant.x - m[0]) + (this.rnd() - 0.5) * (1 + k * 0.6); const r = r0 + this.rnd() * (r1 - r0);
       const x = m[0] + Math.cos(t) * r; const y = m[1] + Math.sin(t) * r;
@@ -523,11 +653,11 @@ export class HuntDirector {
     q.near += d;
     const tk = ag.task; const mouth = Math.hypot(a.x + Math.cos(a.a) * stand - slot.x, a.y + Math.sin(a.a) * stand - slot.y);
     // 太擠靠不過去時，在旁邊放下就好，不會一直卡著
-    if ((tk && tk.docked) || mouth < 0.8 || (q.near > 7 && here && Math.hypot(a.x - slot.x, a.y - slot.y) < a.size + 4)) {
+    if ((tk && tk.docked) || mouth < 0.8 || (q.near > 7 && here && (Math.hypot(a.x - slot.x, a.y - slot.y) < a.size + 4 || q.miss > 1))) {
       Life.storeMeat(save); H.delivered++;                 // 放好才算一份，角色同時改變，重開不會再算
       sim.clearTask(id); this.out.important = true;
       if (H.state === 'dead' && H.meat.some((m) => m > 0)) H.roles[id] = { r: 'cut', cut: 0 }; else delete H.roles[id];
-    } else if (q.near > 14) { q.near = 0; q.slot = undefined; sim.clearTask(id); }
+    } else if (q.near > 14) { q.near = 0; q.slot = undefined; q.miss = (q.miss || 0) + 1; sim.clearTask(id); }
   }
 
   patrol(id, q, ag) {
@@ -548,11 +678,11 @@ export class HuntDirector {
 
   // 還離得遠：先一路走到獵物旁邊，到了才挑位置。獵物換地方時邊走邊改道，不停下來
   approach(id, ag) {
-    const { sim } = this; const { ant } = ag; const m = this.save.hunt.seg[4]; const tk = ag.task; const on = tk && tk.key.startsWith('hunt:near');
+    const { sim } = this; const { ant } = ag; const m = this.mid; const tk = ag.task; const on = tk && tk.key.startsWith('hunt:near');
     if (this.preyDist(ant) < (on ? HUNT.close - 2 : HUNT.close) && zoneAt(this.geom, ant.x, ant.y) === 'outworld') return false;
     if (on && Math.hypot(tk.mx - m[0], tk.my - m[1]) < 6 && (ag.mode === 'walk' || ag.idleLeft < 0.2)) return true;
     if (this.budget-- <= 0) return true;
-    const base = Math.atan2(ant.y - m[1], ant.x - m[0]); const [r0, r1] = HUNT.ring;
+    const base = Math.atan2(ant.y - m[1], ant.x - m[0]); const [r0, r1] = this.ring();
     for (let k = 0; k < 14; k++) {
       const t = base + (this.rnd() - 0.5) * (0.8 + k * 0.45); const r = r0 + this.rnd() * (r1 - r0) + (k > 8 ? 3 : 0);
       const x = m[0] + Math.cos(t) * r; const y = m[1] + Math.sin(t) * r;
@@ -564,10 +694,12 @@ export class HuntDirector {
     return true;
   }
 
+  ring() { const k = this.P.rigid ? 2 : 0; return [HUNT.ring[0] + k, HUNT.ring[1] + k]; }
+
   // 走向某一節旁邊的空位：不能穿牆，也不占用別隻的位置。獵物移動時跟著修正
   chase(id, ag, i, tag, d) {
     const { sim } = this; const s = this.save.hunt.seg[i];
-    const stand = P.r + ag.plan.shape.mandible * ag.plan.L - 0.35;
+    const stand = segR(this.P, i) + ag.plan.shape.mandible * ag.plan.L - 0.35;
     const key = `hunt:${tag}:${i}`;
     if (!ag.task || ag.task.key !== key) {
       if (this.budget-- <= 0) return WAIT;
@@ -588,7 +720,7 @@ export class HuntDirector {
   // 別隻工蟻咬住或正要去的位置附近不算空位
   spotFree(id, x, y) {
     // 腰要站在獵物身體外側，不站在牠身上
-    if (this.save.hunt.seg.some((s, i) => (this.alive || this.save.hunt.meat[i] > 0) && Math.hypot(s[0] - x, s[1] - y) < P.r + 1)) return false;
+    if (this.save.hunt.seg.some((s, i) => (this.alive || this.save.hunt.meat[i] > 0) && Math.hypot(s[0] - x, s[1] - y) < segR(this.P, i) + 1)) return false;
     for (const [k, q] of Object.entries(this.save.hunt.roles)) {
       if (k === id) continue;
       const o = this.sim.agents.get(k); if (!o) continue;
@@ -603,14 +735,15 @@ export class HuntDirector {
   pickSeg(id, a, ok = () => true) {
     const load = this.save.hunt.seg.map(() => 0);
     for (const [k, q] of Object.entries(this.save.hunt.roles)) if (k !== id && q.seg !== undefined && ['attack', 'grip', 'cut'].includes(q.r)) load[q.seg]++;
+    const { P } = this; const legs = P.jump && this.alive ? P.hind.reduce((k, i) => k + load[i], 0) : 99; const want = P.jump ? P.jump.hold + 1 : 0;      // 會跳的：先咬住後腿
     let best = -1; let bs = Infinity;
-    this.save.hunt.seg.forEach((s, i) => { if (!ok(i)) return; const v = load[i] * 7 + Math.hypot(a.x - s[0], a.y - s[1]) * 0.35 + this.rnd() * 3; if (v < bs) { bs = v; best = i; } });
+    this.save.hunt.seg.forEach((s, i) => { if (!ok(i)) return; const v = (legs < want && !P.hind.includes(i) ? 16 : 0) + load[i] * 7 + Math.hypot(a.x - s[0], a.y - s[1]) * 0.35 + this.rnd() * 3; if (v < bs) { bs = v; best = i; } });
     return best;
   }
 
   attack(id, q, ag, d) {
     const H = this.save.hunt;
-    if (q.wait && H.t < q.wait) return;
+    if ((q.wait && H.t < q.wait) || H.air) return;      // 還在空中：落地再追
     if (this.approach(id, ag)) return;
     if (q.seg === undefined) { q.seg = this.pickSeg(id, ag.ant); q.fail = 0; }
     const tk = this.chase(id, ag, q.seg, 'attack', d); if (tk === WAIT) return;
@@ -627,7 +760,7 @@ export class HuntDirector {
       q.ang = wrapAngle(Math.atan2(ant.y - s[1], ant.x - s[0]) - this.segDir(q.seg));
       H.touched = true; H.maxGrip = Math.max(H.maxGrip, this.withRole('grip').length);
       ag.task = null; ag.mode = 'idle'; ag.hold = true;
-      if (!H.firstGrip) { H.firstGrip = H.t; this.out.important = true; Life.note(this.save, 'hunt', '一隻工蟻發現麵包蟲，咬住牠並放出費洛蒙呼叫同伴', this.now); this.out.texts.push('工蟻咬住麵包蟲，放出費洛蒙呼叫同伴'); }
+      if (!H.firstGrip) { H.firstGrip = H.t; this.out.important = true; Life.note(this.save, 'hunt', `一隻工蟻發現${this.P.name}，咬住牠並放出費洛蒙呼叫同伴`, this.now); this.out.texts.push(`工蟻咬住${this.P.name}，放出費洛蒙呼叫同伴`); }
     } else if (ag.mode === 'idle' && tk.since > 8) { tk.since = 0; q.seg = undefined; this.sim.clearTask(id); }
   }
 
@@ -659,11 +792,11 @@ export function huntStatus(save) {
   let text;
   if (H.state === 'removed') text = `已移除，剩 ${n.carry || 0} 隻把手上的食物搬回`;
   else if (H.state === 'dead') text = left ? `搬運中：還有 ${left} 份，已搬回 ${H.delivered} 份` : `最後 ${n.carry || 0} 份正在搬回巢裡`;
-  else if (n.grip) text = `${crowd} 隻圍攻，${n.grip} 隻咬住\n體力 ${Math.ceil(H.hp / P.hp * 100)}%`;
+  else if (n.grip) text = `${crowd} 隻圍攻，${n.grip} 隻咬住\n體力 ${Math.ceil(H.hp / preyOf(H.kind).hp * 100)}%`;
   else if (n.attack || n.recoil || n.guard) text = `${crowd} 隻圍過去`;
   else if (n.recruit) text = '回巢召集同伴中';
   else if (n.inspect) text = '工蟻正在靠近查看';
   else if (H.t < H.wary) text = '工蟻退回巢內，暫時不靠近';
   else text = '還沒有工蟻發現';
-  return { text, grips: n.grip || 0, left, state: H.state, hp: H.hp / P.hp, counts: n };
+  return { text, grips: n.grip || 0, left, state: H.state, hp: H.hp / preyOf(H.kind).hp, counts: n };
 }
