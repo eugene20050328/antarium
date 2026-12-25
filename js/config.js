@@ -1,7 +1,7 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.11.8';
+export const APP_VERSION = '0.11.13';
 export const FORMAT_VERSION = 8;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
@@ -282,7 +282,7 @@ export const LEAF = {
   pile: 26,                               // 一間最多放幾顆幼蟲或蛹
 };
 
-// ---------- 0.11.8：垃圾堆和屍體 ----------
+// ---------- 0.11.13：垃圾堆和屍體 ----------
 export const REFUSE = {
   gap: 1.12,                     // 垃圾堆裡一件和一件隔多遠（mm），數量越多堆越大
   max: 70,                       // 垃圾堆最多畫幾件；再多就把最舊的壓到底下

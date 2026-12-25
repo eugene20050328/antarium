@@ -82,9 +82,8 @@ svg.i { display: block; flex: none; }
 .bar.empty { background: #f2c9bb; }
 .sug { background: var(--sugar); }
 .wat { background: var(--water); }
-.bin { background: #a98a5f; }
-.bar .cap { background: #86ad55; }
-.meter.low .bar .cap { background: #d9653f; }
+.bar .neat { background: #86ad55; }
+.meter.low .bar .neat, .feed-row .bar .neat.dirty { background: #d9653f; }
 .pro { background: #c8743a; }
 .ok, i.ok { background: #7cb35f; }
 

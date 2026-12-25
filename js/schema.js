@@ -384,7 +384,7 @@ export const MIGRATIONS = {
     s.formatVersion = 7;
     return s;
   },
-  // v7 → v8（0.11.8）：加入垃圾堆，一開始是空的
+  // v7 → v8（0.11.13）：加入垃圾堆，一開始是空的
   7: (s) => {
     s.refuse = newRefuse();
     s.formatVersion = 8;

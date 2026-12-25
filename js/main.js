@@ -2,6 +2,7 @@
 import {
   APP_VERSION, FORMAT_VERSION, DB_NAME, BASE_PATH, NAME_MAX_LEN, PERIODIC_SAVE_MS, LIFE, DISH, NESTS, ECON, HUNT, WORLD,
   MAX_IMPORT_BYTES, SPECIES, MAX_LOCAL_BACKUPS, SANDBOX,
+  REFUSE,
 } from './config.js';
 import { shortId, fmtTime, fmtDateTime, cleanName, deepClone } from './util.js';
 import { createNewSave, countAnts, addEvent, checkFormat, prepareSave } from './schema.js';
@@ -18,7 +19,7 @@ import { AntSim } from './sim.js';
 import { MoveDirector, tripHome } from './move.js';
 import { NestDirector } from './annex.js';
 import { ChoreDirector, choreText } from './chores.js';
-import { RefuseDirector, cleanPile, ensurePlace, pileRadius, sweepLost, wasteCount, wasteText } from './refuse.js';
+import { RefuseDirector, cleanPile, cleanShare, ensurePlace, pileRadius, sweepLost, wasteCount, wasteText } from './refuse.js';
 import { makeSandboxSave } from './sandbox.js';
 import { HuntDirector, huntStatus, layPrey, setPreyGates } from './hunt.js';
 import { makePages } from './pages.js';
@@ -1190,11 +1191,10 @@ function updateHud() {
   $('#hudCoins').textContent = String(state.save.economy.coins);
   const cap = Life.nestCapacity(state.save); $('#hudCounts').textContent = `${c.workers}／${cap} 隻`;
   $('#hudDoing').textContent = L.vacation ? '休假中' : state.save.move || Life.leafMoving(state.save) ? '搬家中' : state.save.hunt ? '狩獵中' : wf.adapting ? `${wf.adapting} 隻適應中` : '';
-  // 三條量表和「餵食」那一頁完全相同：糖水、飲水（盤子加巢裡）、蛋白質。撐不到一小時就變紅閃爍
+  // 四條量表和「餵食」那一頁完全相同：糖水、飲水（盤子裡的量）、蛋白質、清潔度。盤子加巢裡總共撐不到一小時才變紅閃爍
   for (const [id, k] of [['#mSugar', 'sugar'], ['#mWater', 'water']]) { const q = Life.supplyInfo(state.save, k); meter(id, q.share, q.hours < 1 || L.hunger[k] > 0, `${Life.KIND_NAME[k]}還能撐 ${q.hours.toFixed(1)} 小時`); }
   meter('#mProtein', P.left / HUNT.barFull, c.larvae > 0 && c.workers >= HUNT.remindFrom && P.hours < 1, `蛋白質 ${Math.ceil(P.left - 1e-6)}`);
-  // 第四條：巢裡住了幾成。所有的巢加總，和「族群」裡的「巢裡的空位」相同；快住滿、又沒有房間可以再縫時變色
-  meter('#mSpace', c.workers / cap, Life.crowded(state.save), `巢裡住了 ${c.workers} 隻，住得下 ${cap} 隻`);
+  const trash = wasteCount(state.save).all; meter('#mClean', cleanShare(state.save), trash >= REFUSE.full, `清潔度 ${Math.round(cleanShare(state.save) * 100)}%，垃圾 ${trash} 件`);
   updateNeedsChip();
   updateRoom();
   // 存檔正常時不顯示，出問題才跳出來

@@ -20,6 +20,8 @@ export const newRefuse = () => ({ at: null, items: [], next: 1, crumbs: 0, clear
 export const piled = (save) => save.refuse.items.filter((w) => w.n !== null);
 export const loose = (save) => save.refuse.items.filter((w) => w.n === null);
 export function wasteCount(save) { const c = { cocoon: 0, husk: 0, ant: 0, all: 0 }; for (const w of save.refuse.items) if (w.n !== null) { c[w.k]++; c.all++; } return c; }
+// 清潔度：1 是乾淨，垃圾堆越大越低。只算堆在角落的，所以清理之後一定回到 1
+export const cleanShare = (save) => max(0, 1 - wasteCount(save).all / REFUSE.max);
 export const pileRadius = (n) => REFUSE.gap * sqrt(max(1, n)) + 1.6;
 
 // 第 n 格的位置：由中心往外排，每一件稍微歪一點

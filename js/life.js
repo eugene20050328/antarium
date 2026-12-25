@@ -896,10 +896,10 @@ export function hourlyUse(save) {
   };
 }
 
-// 糖水或飲水：盤子裡、巢裡（連正在搬回來的）各有多少，總共還能撐幾小時；share 是量表的長度
+// 糖水或飲水：盤子裡、巢裡（連正在搬回來的）各有多少，總共還能撐幾小時。share 是量表的長度，只看盤子：按了加滿就一定到底
 export function supplyInfo(save, kind) {
   const dish = save.food[DISH_KEY[kind]]; const nest = save.colony.store[kind] + save.life.trips.reduce((n, t) => n + (t.kind === kind && t.taken > 0 ? t.taken : 0), 0);
-  return { dish, nest, hours: (dish + nest) / Math.max(1e-6, hourlyUse(save)[kind]), share: Math.min(1, (dish + nest) / (dishCap(save) + storeCap(save))) };
+  return { dish, nest, hours: (dish + nest) / Math.max(1e-6, hourlyUse(save)[kind]), share: Math.min(1, dish / dishCap(save)) };
 }
 
 // 蛋白質還剩幾份、每小時吃多少、大約還能撐幾小時（沒有幼蟲時不會消耗，hours 為 Infinity）

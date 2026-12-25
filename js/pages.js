@@ -5,7 +5,7 @@ import { fmtDateTime, fmtTime } from './util.js';
 import { countAnts } from './schema.js';
 import * as Life from './life.js';
 import { huntStatus } from './hunt.js';
-import { WASTE_NAME, wasteCount } from './refuse.js';
+import { WASTE_NAME, cleanShare, wasteCount } from './refuse.js';
 import { larderSlot } from './geometry.js';
 import { drawNestPreview } from './render.js';
 import { drawLeafNest, drawLid } from './leafdraw.js';
@@ -40,8 +40,9 @@ export function makePages(state, act) {
         h('small', { class: hungry ? 'bad-text' : '' }, `盤子 ${Math.floor(amt)}／${cap}・巢裡 ${Math.floor(S.nest)}`),
         btn(k, { id: `btnFill-${kind}`, disabled: state.readOnly || q.add <= 0, onclick: () => act.fill(kind) }, ...label)));
     }
-    // 垃圾堆：有東西才出現
-    const W = wasteCount(s); if (W.all) body.append(row('broom', '垃圾堆', `${W.all} 件`, W.all / REFUSE.max, 'bin', h('small', { id: 'wasteLine' }, Object.entries(WASTE_NAME).filter(([k]) => W[k]).map(([k, name]) => `${name} ${W[k]}`).join('・')), btn('ghost', { id: 'btnClean', disabled: state.readOnly, onclick: () => act.cleanWaste() }, '清理')));
+    // 清潔度：乾淨是滿格，垃圾堆越大越短；清理之後回到滿格
+    const W = wasteCount(s); const neat = cleanShare(s);
+    body.append(row('broom', '清潔度', W.all ? `垃圾 ${W.all} 件` : '100%', neat, W.all >= REFUSE.full ? 'neat dirty' : 'neat', h('small', { id: 'wasteLine' }, W.all ? Object.entries(WASTE_NAME).filter(([k]) => W[k]).map(([k, name]) => `${name} ${W[k]}`).join('・') : '角落沒有垃圾'), btn('ghost', { id: 'btnClean', disabled: state.readOnly || !W.all, onclick: () => act.cleanWaste() }, W.all ? '清理' : '很乾淨')));
     const lock = state.readOnly || !!s.move || !!s.hunt;
     body.append(h('div', { class: 'ghost-row' }, ...['sugar', 'water'].map((k) => btn('ghost', { id: `btnMove-${k}`, disabled: lock, onclick: () => act.startPlacing(k) }, icon('move', 16), `移動${Life.KIND_NAME[k]}盤`))));
     return { title: '餵食', kind: 'side', body, help: [

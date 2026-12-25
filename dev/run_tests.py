@@ -888,15 +888,17 @@ def day11(browser, origin, base):
         pg.click('#colonyChip'); pg.click('#goLog'); logs = pg.text_content('#panel'); seen += logs; pg.click('#panelBack'); pg.click('#panelClose')
         leak = [w for w in ('變慢', '慢下來', '慢一半', '比較慢', '長得慢', '越來越少', '成長速度', '0.5 倍') if w in seen]
         pg.goto(base + '?sandbox=x60'); wait_play(pg); time.sleep(.5)
-        bars = """(() => { const g = (i) => { const e = document.querySelector(i); return [Math.round(parseFloat(e.querySelector('i').style.width)), e.classList.contains('low')]; }; return { s: g('#mSugar'), w: g('#mWater'), p: g('#mProtein') }; })()"""
+        bars = """(() => { const g = (i) => { const e = document.querySelector(i); return [Math.round(parseFloat(e.querySelector('i').style.width)), e.classList.contains('low')]; }; return { s: g('#mSugar'), w: g('#mWater'), p: g('#mProtein'), c: g('#mClean') }; })()"""
         same = []
         for sugar, water in ((60, 60), (30, 12), (0, 30)):
             pg.evaluate(f"(() => {{ const A = window.__antarium; A.freeze(true); const s = A.state.save; s.colony.store = {{ sugar: {sugar and 60}, water: 60, protein: 24 }}; s.food.sugarWater = {sugar}; s.food.water = {water}; A.saveNow('t'); }})()"); time.sleep(.6); m = pg.evaluate(bars)
             go(pg, 'feed'); f = pg.evaluate("[...document.querySelectorAll('.feed-row .bar i')].map(e => Math.round(parseFloat(e.style.width)))"); pg.click('#panelClose')
-            same.append((m['s'][0], m['w'][0], m['p'][0]) == (f[1], f[2], f[0]) and m['s'][1] == (sugar == 0) and not m['w'][1]); last = (m, f)
+            same.append((m['s'][0], m['w'][0], m['p'][0], m['c'][0]) == (f[1], f[2], f[0], f[3]) and m['s'][1] == (sugar == 0) and not m['w'][1]); last = (m, f)
+        # 盤子加滿、巢裡只有一點點：進度條也要到底（製作人 0.11.8 回報右邊空一小段）
+        pg.evaluate("(() => { const A = window.__antarium; const s = A.state.save; s.colony.store.sugar = s.colony.store.water = 20; s.food.sugarWater = s.food.water = 120; A.saveNow('t'); })()"); time.sleep(.6); m = pg.evaluate(bars); go(pg, 'feed'); full = pg.text_content('#btnFill-sugar'); f = pg.evaluate("[...document.querySelectorAll('.feed-row .bar i')].map(e => Math.round(parseFloat(e.style.width)))"); pg.screenshot(path=str(OUT / 'bars_full.png')); pg.click('#panelClose'); same.append(m['s'][0] == m['w'][0] == f[1] == f[2] == 100 and '滿了' in full and m['c'][0] == f[3] == 100)
         pg.evaluate("(() => { const A = window.__antarium; const s = A.state.save; s.colony.store.protein = 0; s.food.sugarWater = 60; A.saveNow('t'); })()"); time.sleep(.6); chip = pg.evaluate("document.querySelector('.status-bar').textContent"); leak += ['提醒：' + chip] if '慢' in chip else []
         ctx.close(); ok = not leak and '快滿了' in logs and all(same) and '蛋白質' in chip
-        record('P79', '每一頁和紀錄都不會寫成長或產卵放慢；左上角三條量表和「餵食」完全相同，空了會變色', ok, '沒有放慢的字；三組數值都相同', f"{'出現 ' + '、'.join(leak) if leak else '沒有放慢的字'}；相同 {same}，最後一組 {last}", '測試：280 隻看每一頁；60 隻改變盤裡的量')
+        record('P79', '每一頁和紀錄都不會寫成長或產卵放慢；左上角四條量表和「餵食」完全相同，加滿就到底，空了會變色', ok, '沒有放慢的字；四組數值都相同', f"{'出現 ' + '、'.join(leak) if leak else '沒有放慢的字'}；相同 {same}，最後一組 {last}", '測試：280 隻看每一頁；60 隻改變盤裡的量')
     except Exception as e:
         record('P79', '不透露放慢、量表一致', False, '顯示', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
 
@@ -1137,7 +1139,7 @@ def day13(browser, origin, base, last):
 # ---------- 0.11：垃圾堆和屍體 ----------
 def day14(browser, origin, base):
     size = {'viewport': {'width': 736, 'height': 414}, 'device_scale_factor': 2}; clean = lambda q: q['pen'] == 0 and q['tele'] == 0 and q['rep'] == 0
-    BIN = "(() => { const A = window.__antarium; const R = A.state.save.refuse; const n = k => R.items.filter(w => w.n !== null && (!k || w.k === k)).length; return { all: n(), cocoon: n('cocoon'), husk: n('husk'), ant: n('ant'), loose: R.items.filter(w => w.n === null).length, at: R.at, jobs: A.state.refuse.jobs.size, el: A.state.save.life.stats.eclosed }; })()"
+    BIN = "(() => { const A = window.__antarium; const R = A.state.save.refuse; const n = k => R.items.filter(w => w.n !== null && (!k || w.k === k)).length; return { all: n(), cocoon: n('cocoon'), husk: n('husk'), ant: n('ant'), loose: R.items.filter(w => w.n === null).length, at: R.at, neat: Math.round(parseFloat(document.querySelector('#mClean i').style.width)), jobs: A.state.refuse.jobs.size, el: A.state.save.life.stats.eclosed }; })()"
     def fast(pg, secs, until=None, step=4):
         for _ in range(int(secs / step)):
             pg.clock.run_for(step * 1000)
@@ -1157,8 +1159,8 @@ def day14(browser, origin, base):
             pg.clock.run_for(3000)
         line = pg.text_content('#panelBody'); pg.screenshot(path=str(OUT / 'waste_feed.png'))
         pg.click('#btnClean'); pg.clock.run_for(300); pg.screenshot(path=str(OUT / 'waste_clean.png')); pg.clock.run_for(1500); time.sleep(.4); c = pg.evaluate(BIN); pg.goto(base + '?sandbox=c1'); wait_play(pg); d = pg.evaluate(BIN); q = pg.evaluate(LEAF12); ctx.close()
-        record('P97', '工蟻把空繭、獵物殼和屍體搬到角落，新羽化的也留下空繭；搬到一半關掉重開接著搬；點垃圾堆可以清理，重開後是空的', ok and a['loose'] == 9 and b['all'] == a['all'] + a['loose'] + b['el'] and b['ant'] == a['ant'] + 2 and '把死去的同伴搬走' in text and f"{b['all']} 件" in line and '空繭' in line and c['all'] == 0 and d['all'] == 0 and set(ids.split(',')) <= set(q['ids'].split(',')) and clean(q), '全部搬完、清理後 0 件；螞蟻不變',
-               f"{a['all']} 件 → {b['all']} 件（空繭 {b['cocoon']}、獵物殼 {b['husk']}、螞蟻 {b['ant']}）→ 清理後 {d['all']}；名牌「{text[:14]}」；穿牆 {q['pen']}、瞬移 {q['tele']}、修正 {q['rep']}", '測試：垃圾堆和屍體 → 重開 → 點垃圾堆 → 清理')
+        record('P97', '工蟻把空繭、獵物殼和屍體搬到角落，新羽化的也留下空繭；搬到一半關掉重開接著搬；點垃圾堆可以清理，重開後是空的', ok and a['loose'] == 9 and b['all'] == a['all'] + a['loose'] + b['el'] and b['ant'] == a['ant'] + 2 and '把死去的同伴搬走' in text and f"{b['all']} 件" in line and '空繭' in line and c['all'] == 0 and d['all'] == 0 and a['neat'] == round((1 - a['all'] / 70) * 100) and b['neat'] < a['neat'] and d['neat'] == 100 and '清潔度' in line and set(ids.split(',')) <= set(q['ids'].split(',')) and clean(q), '全部搬完、清理後 0 件；螞蟻不變',
+               f"{a['all']} 件 → {b['all']} 件（空繭 {b['cocoon']}、獵物殼 {b['husk']}、螞蟻 {b['ant']}）→ 清理後 {d['all']}；清潔度 {a['neat']}% → {b['neat']}% → {d['neat']}%；名牌「{text[:14]}」；穿牆 {q['pen']}、瞬移 {q['tele']}、修正 {q['rep']}", '測試：垃圾堆和屍體 → 重開 → 點垃圾堆 → 清理')
     except Exception as e:
         record('P97', '搬垃圾', False, '搬完、清得掉', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P98 狩獵：打獵時先停手，打完留下外殼再搬；盤子不能放在垃圾堆上；房間裡看得到
@@ -1663,6 +1665,9 @@ def run():
 
         # P18 不同橫向尺寸版面
         try:
+            # P17 的缺檔新版本還在伺服器上：恢復連線後會再檢查一次，失敗提示出現時會關掉設定頁。等它出現再開始，才不會剛好撞在一起
+            try: page.wait_for_function("document.querySelector('#banners').textContent.includes('下載失敗')", timeout=12000)
+            except Exception: pass
             notes = []
             ok = True
             for (w, h) in [(736, 414), (667, 375), (736, 340), (568, 320)]:
