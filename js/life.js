@@ -6,10 +6,11 @@
 // 這個檔案不碰畫面與資料庫，可以在測試頁或 Node.js 直接執行。
 import { LIFE, NESTS, ECON, HUNT, preyOf, ANNEX, PACE, LEAF, REFUSE, YARD, dishOf } from './config.js';
 import { SITES, siteInfo, siteOf, nestAt, tubeClear, tubeOut } from './geometry.js';
-import { FACING, INNER, LEAF_BOX, OUTER, ROLE_NAME, SIDE_NAME, SLOT, areaOf, isOuter, outerDoor, outerPorts, builtCount, capSoon, isDark, kindOf, leafCap, nestCap, nestOf, openDoors, placed, planDoor, planLeaf, refOf, roomRole, siteNest, touching, turnNest, unfinished } from './leafnest.js';
+import { clearAt, retube, settleNew } from './place.js';
+import { FACING, INNER, LEAF_BOX, OUTER, PLACE_NAME, ROLE_NAME, SIDE_NAME, SLOT, areaOf, isOuter, outerDoor, outerPorts, builtCount, capSoon, isDark, kindOf, leafCap, nestCap, nestOf, openDoors, placed, planDoor, planLeaf, refOf, roomRole, siteNest, touching, turnNest, unfinished } from './leafnest.js';
 import { addCrumbs, addWaste, dropCocoon, moveHeap, tidyAway, wasteCount } from './refuse.js';
 import { farewell, watch } from './journal.js';
-import { FLOORS, PROPS, moveYard, newYard, useYard, yardPrice } from './yard.js';
+import { FLOORS, PROPS, addToPlan, moveYard, newYard, useYard, yardPrice } from './yard.js';
 import { fnv1a, newAntId } from './util.js';
 
 const TICK_MS = LIFE.tick * 1000;
@@ -620,12 +621,13 @@ export const leafMoving = (save) => !!save.leaf && (save.leaf.next !== null || (
 // 哪幾側還能擺巢。回傳 { n, w, e, s, E, W }：空字串代表可以，其餘是不能的原因
 export function sideBlocks(save) {
   const C = save.colony; const used = save.leaf ? placed(save.leaf).map((q) => q.nest.side) : []; const old = C.nest.type !== 'leaf';
-  const why = (side) => (used.includes(side) ? '已經有巢了' : side === 'e' && old && C.nest.type === 'acrylic' ? '壓克力巢在這裡' : side === 'w' && old && tubeOut(save) ? '試管在這裡' : '');
+  if (save.leaf) useYard(save); const gone = (side) => { const q = save.leaf && placed(save.leaf).find((k) => k.nest.side === side && k.nest.off); return q ? `這座在${PLACE_NAME[side]}` : ''; };
+  const why = (side) => (used.includes(side) ? gone(side) || '已經有巢了' : side === 'e' && old && C.nest.type === 'acrylic' ? '壓克力巢在這裡' : side === 'w' && old && tubeOut(save) ? '試管在這裡' : '');
   const out = Object.fromEntries(['n', 'w', 'e', 's'].map((side) => [side, why(side)]));
   // 外側：接在右邊、左邊那一座的外面
   for (const side of ['E', 'W']) {
-    const q = save.leaf && placed(save.leaf).find((x) => x.nest.side === INNER[side]); const name = SIDE_NAME[INNER[side]];
-    out[side] = used.includes(side) ? '已經有巢了' : !q || old ? `要先有${name}的巢` : q.nest.kind === 'dark' ? `${name}是蟻后巢` : q.nest.out ? `${name}的正在收` : q.nest.built < LEAF.roomsMin ? `${name}的再縫 ${LEAF.roomsMin - q.nest.built} 間` : outerPorts(save.leaf, q.n, side).length ? '' : q.nest.built < q.nest.rooms.length ? `${name}的再多縫幾間` : '接不上';
+    const q = save.leaf && placed(save.leaf).find((x) => x.nest.side === INNER[side]); const name = q ? PLACE_NAME[INNER[side]] : SIDE_NAME[INNER[side]];
+    out[side] = used.includes(side) ? '已經有巢了' : !q || old ? `要先有${name}的巢` : q.nest.kind === 'dark' ? `${name}是蟻后巢` : q.nest.out ? `${name}的正在收` : q.nest.built < LEAF.roomsMin ? `${name}的再縫 ${LEAF.roomsMin - q.nest.built} 間` : save.leaf.nests.some((k) => k.off) && !clearAt(save, side) ? '外側沒有空位' : outerPorts(save.leaf, q.n, side).length ? '' : q.nest.built < q.nest.rooms.length ? `${name}的再多縫幾間` : '接不上';
   }
   return out;
 }
@@ -672,7 +674,7 @@ export function buyLeaf(save, now, { kind = 'open', side = null } = {}) {
   const type = kind === 'dark' ? 'dark' : 'leaf'; const n = save.leaf ? save.leaf.nests.length : 0; const id = `leaf-${n + 1}`;
   useYard(save); const outer = isOuter(at) && outerPorts(save.leaf, placed(save.leaf).find((q) => q.nest.side === INNER[at]).n, at);
   const near = save.leaf && !outer ? placed(save.leaf).filter((q) => touching(q.nest.side, at)).length : 0; let pick = null;
-  const make = (seed) => { const { rooms, pipes } = planLeaf(seed, at, kind); const nest = { id, kind, side: at, home: at, ...(outer ? { gate: LEAF_BOX[at].gate[1] } : {}), boughtAt: now, rooms, pipes, sig: '', built: 0, site: true, work: 0, floor: true, seen: null, out: null }; nest.sig = SIG(nest); return nest; };
+  const make = (seed) => { const { rooms, pipes } = planLeaf(seed, at, kind); const by = outer && placed(save.leaf).find((q) => q.nest.side === INNER[at]).nest.off; const nest = { id, kind, side: at, home: at, ...(outer ? { gate: LEAF_BOX[at].gate[1] } : {}), ...(by ? { off: [...by] } : {}), boughtAt: now, rooms, pipes, sig: '', built: 0, site: true, work: 0, floor: true, seen: null, out: null }; nest.sig = SIG(nest); return nest; };
   // 外側：先決定從裡面那一座的哪個高度開孔，再排房間
   if (outer) {
     const keep = LEAF_BOX[at].gate[1];
@@ -699,9 +701,9 @@ export function buyLeaf(save, now, { kind = 'open', side = null } = {}) {
     // 正在搬的幼蟲和蛹先放在原地，等葉巢縫好再直接搬過去
     for (const [ant, q] of Object.entries(save.tend.carry)) { const a = save.colony.ants.find((x) => x.id === ant); const b = save.colony.brood.find((x) => x.id === q.b); if (a && b) b.drop = [round3(a.x), round3(a.y)]; delete save.tend.carry[ant]; }
   }
-  save.leaf.nests.push(pick); save.leaf.on = n; useYard(save); arrangeDoors(save.leaf);
+  save.leaf.nests.push(pick); save.leaf.on = n; useYard(save); arrangeDoors(save.leaf); settleNew(save, n, now); useYard(save);
   save.colony.equipment.push({ id, type, boughtAt: now, price: NESTS[type].price });
-  event(save, 'annex', `購買${NESTS[type].name}（${NESTS[type].price} 金幣），接在${outer ? SIDE_NAME[INNER[at]] + '那一座的外側' : '餵食區' + SIDE_NAME[at]}，裡面只有枝條和葉子`, now, false);
+  event(save, 'annex', `購買${NESTS[type].name}（${NESTS[type].price} 金幣），接在${outer ? PLACE_NAME[INNER[at]] + '那一座的外側' : '餵食區' + PLACE_NAME[at]}，裡面只有枝條和葉子`, now, false);
   return true;
 }
 
@@ -721,17 +723,17 @@ export function storeBlocks(save, n) {
 export function storeNest(save, n, now) {
   if (storeBlocks(save, n).length) return false;
   const nest = save.leaf.nests[n]; nest.out = now; if (save.leaf.on === n) save.leaf.on = null;
-  event(save, 'move', `要把${SIDE_NAME[nest.side]}的${nestTitle(nest)}收進倉庫，裡面的螞蟻先搬到別座`, now, false); return true;
+  event(save, 'move', `要把${PLACE_NAME[nest.side]}的${nestTitle(nest)}收進倉庫，裡面的螞蟻先搬到別座`, now, false); return true;
 }
 // 裡面都空了：收走。縫好的房間留著，之後擺出來還是原樣
 export function finishStore(save, n, now) {
-  const leaf = save.leaf; const nest = leaf.nests[n]; const side = nest.side; nest.side = null; nest.out = null; nest.site = false; nest.floor = false; if (leaf.on === n) leaf.on = null; arrangeDoors(leaf);
-  event(save, 'move', `${SIDE_NAME[side]}的${nestTitle(nest)}收進倉庫了`, now, false);
+  const leaf = save.leaf; const nest = leaf.nests[n]; const side = nest.side; const at = PLACE_NAME[side]; const off = nest.off; if (off) { for (const r of nest.rooms) r.c = [round3(r.c[0] - off[0]), round3(r.c[1] - off[1])]; if (Number.isFinite(nest.gate)) nest.gate = round3(nest.gate - off[1]); delete nest.off; delete nest.tube; } nest.side = null; nest.out = null; nest.site = false; nest.floor = false; if (leaf.on === n) leaf.on = null; arrangeDoors(leaf);
+  event(save, 'move', `${at}的${nestTitle(nest)}收進倉庫了`, now, false); return off || [0, 0];
 }
 // 收著的巢可以擺在原來那一側或對面
 export const placeSides = (save, n) => {
   const nest = save.leaf.nests[n]; const free = freeSides(save);
-  if (isOuter(nest.home)) { const q = free.includes(nest.home) && placed(save.leaf).find((x) => x.nest.side === INNER[nest.home]); return q && outerDoor({ nests: save.leaf.nests.map((x, i) => (i === n ? { ...x, side: x.home } : x)) }, q.n, n) ? [nest.home] : []; }
+  if (isOuter(nest.home)) { const q = free.includes(nest.home) && placed(save.leaf).find((x) => x.nest.side === INNER[nest.home]); return q && outerDoor({ nests: save.leaf.nests.map((x, i) => (i === n ? { ...x, side: x.home, ...(q.nest.off ? { rooms: x.rooms.map((r) => ({ ...r, c: [r.c[0] + q.nest.off[0], r.c[1] + q.nest.off[1]] })), gate: x.gate + q.nest.off[1] } : {}) } : x)) }, q.n, n) ? [nest.home] : []; }
   return [nest.home, FACING[nest.home]].filter((s) => free.includes(s));
 };
 export function placeBlocks(save, n) {
@@ -741,8 +743,8 @@ export function placeBlocks(save, n) {
 }
 export function placeNest(save, n, side, now) {
   if (placeBlocks(save, n).length || !placeSides(save, n).includes(side)) return false;
-  const nest = save.leaf.nests[n]; nest.rooms = turnNest(nest, side); nest.home = side; nest.side = side; useYard(save); nest.sig = SIG(nest); if (!nest.built) { nest.floor = true; nest.site = true; nest.work = 0; } arrangeDoors(save.leaf);
-  event(save, 'annex', `從倉庫拿出${nestTitle(nest)}，接在餵食區${SIDE_NAME[side]}`, now, false); return true;
+  const nest = save.leaf.nests[n]; nest.rooms = turnNest(nest, side); nest.home = side; nest.side = side; useYard(save); nest.sig = SIG(nest); if (!nest.built) { nest.floor = true; nest.site = true; nest.work = 0; } if (isOuter(side)) { const by = placed(save.leaf).find((q) => q.nest.side === INNER[side]).nest.off; if (by) { nest.off = [...by]; for (const r of nest.rooms) r.c = [round3(r.c[0] + by[0]), round3(r.c[1] + by[1])]; if (Number.isFinite(nest.gate)) nest.gate = round3(nest.gate + by[1]); useYard(save); } } arrangeDoors(save.leaf); settleNew(save, n, now); useYard(save);
+  event(save, 'annex', `從倉庫拿出${nestTitle(nest)}，接在餵食區${PLACE_NAME[nest.side]}`, now, false); return true;
 }
 // ---------- 大餵食區 ----------
 // 不能買（或重新佈置）的原因；空陣列代表可以。props：勾選的造景
@@ -754,10 +756,11 @@ export function yardBlocks(save, props = null) {
   return out;
 }
 // 付款並換上：出廠時造景就擺好了。原本的餵食區收走，裡面的食物倒進新的碗和水池
-export function buyYard(save, now, { floor = 'grass', props = [], seed = null } = {}) {
+export function buyYard(save, now, { floor = 'grass', props = [], seed = null, at = null } = {}) {
   if (!FLOORS.includes(floor) || !props.every((k) => PROPS.includes(k)) || yardBlocks(save, props).length) return false;
   const old = save.yard; const cost = yardPrice(old, props); const list = PROPS.filter((k) => props.includes(k)); const same = old && (seed === null || seed === old.seed); if (same && old.floor === floor && old.props.join() === list.join()) return false;
-  spend(save, 'nest', cost); moveYard(save, newYard(floor, list, same ? old.seed : seed || yardSeed(), now, (old ? old.price : 0) + cost, same ? old.at : null)); moveHeap(save);
+  const keep = same ? at || addToPlan(old, list) : null; if (same && !keep) return false;      // 原本的留在原位，放不下新的就要換個擺法
+  spend(save, 'nest', cost); moveYard(save, newYard(floor, list, same ? old.seed : seed || yardSeed(), now, (old ? old.price : 0) + cost, keep)); retube(save); moveHeap(save);
   const names = list.map((k) => YARD.props[k].name).join('、'); event(save, 'annex', `${old ? '重新佈置餵食區' : '購買大餵食區'}（${cost} 金幣）：${YARD.floors[floor]}${names ? '，有' + names : ''}`, now, false);
   return true;
 }

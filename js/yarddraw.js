@@ -1,8 +1,9 @@
 // 大餵食區的畫面：地面、小山、水池、石頭、枯木、植物，以及在山坡上的螞蟻。全部用程式畫，沒有圖檔。
 // 地形來自 yard.js，和走路用的是同一份。先畫成一張圖存著，拖曳時直接貼上；停下來而且拉得很近時，再把看得到的草重畫清楚。
 import { WORLD, YARD } from './config.js';
-import { S as GS, grid, has, heightAt, smooth, terrain, terrainOf, theYard, woodAt, woodOf } from './yard.js';
+import { S as GS, grid, has, heightAt, smooth, terrain, terrainOf, theYard, woodAt, woodOf, woodsOf } from './yard.js';
 import { drawRock, drawWood } from './relief.js';
+import { drawBush, drawFlowers, drawMoss, drawPile, drawTwig } from './greenery.js';
 import { ANT_SHAPE } from './geometry.js';
 import { seededRandom } from './util.js';
 
@@ -18,7 +19,7 @@ const LEVELS = [0.62, 0.78, 0.94, 1.08, 1.2]; const art = {};
 const levelOf = (k) => { let b = 0; for (let i = 1; i < LEVELS.length; i++) if (abs(LEVELS[i] - k) < abs(LEVELS[b] - k)) b = i; return b; };
 // 草的顏色跟著地面的季節走：[根, 中段, 葉尖]。鮮綠｜秋天的橄欖黃｜碎石地的灰綠
 const GREENS = { fresh: [[46, 66, 24], [84, 118, 42], [136, 168, 72]], autumn: [[52, 52, 24], [102, 104, 42], [158, 150, 68]], pale: [[56, 64, 38], [98, 112, 64], [150, 160, 104]] };
-const TONE = { grass: 'fresh', sand: 'fresh', litter: 'autumn', gravel: 'pale' };
+const TONE = { grass: 'fresh', sand: 'fresh', litter: 'autumn', gravel: 'pale', rain: 'fresh' };
 function tufts(tone = 'fresh') {
   const id = 'tuft-' + tone; if (art[id]) return art[id]; const [c0, c1, c2] = GREENS[tone]; const rnd = seededRandom('tuft'); const n = 8; const q = 56; const c = canvas(q * n, q * LEVELS.length); const g = c.getContext('2d'); g.lineCap = 'round';
   for (let i = 0; i < n; i++) {
@@ -88,10 +89,10 @@ function compose(yard, F, q) {
   const B = min(3, q); const bw = ceil(W * B); const bh = ceil(H * B); const base = canvas(bw, bh); const bg = base.getContext('2d'); const D = bg.createImageData(bw, bh); const back = new Float32Array(bw * bh);
   if (flat) for (let j = 0; j < bh; j++) back.fill(j / B, j * bw, (j + 1) * bw);
   else for (let i = 0; i < bw; i++) { const u = i / B; let low = bh; for (let v = H; v > -0.3 && low > 0; v -= 0.6 / B) { const y = floor((v - hAt(u, max(0, v)) * LIFT) * B); if (y < low) { for (let p = max(0, y); p < low; p++) back[p * bw + i] = max(0, v); low = max(0, y); } } }
-  const GROUND = { sand: [188, 153, 104], grass: [158, 134, 84], litter: [126, 94, 62], gravel: [158, 148, 132] }[yard.floor];
-  const EARTH = { litter: [122, 90, 56], gravel: [146, 130, 108] }[yard.floor] || [142, 108, 70]; const LAWN = GREENS[TONE[yard.floor]][1];
+  const GROUND = { sand: [188, 153, 104], grass: [158, 134, 84], litter: [126, 94, 62], gravel: [158, 148, 132], rain: [104, 76, 48] }[yard.floor]; const rain = yard.floor === 'rain';
+  const EARTH = { litter: [122, 90, 56], gravel: [146, 130, 108], rain: [96, 70, 44] }[yard.floor] || [142, 108, 70]; const LAWN = GREENS[TONE[yard.floor]][1];
   for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-    const u = i / B; const v = back[j * bw + i]; const ru = u * 0.8 + v * 0.6; const rv = v * 0.8 - u * 0.6; const f = fbm(ru * 0.83, rv * 0.83, 3) + 0.03; const f2 = fbm(rv * 2.7 + 5, ru * 2.7, 2); const gr = green(u, v); let [r, g, b] = GROUND;
+    const u = i / B; const v = back[j * bw + i]; const ru = u * 0.8 + v * 0.6; const rv = v * 0.8 - u * 0.6; const f = fbm(ru * 0.83, rv * 0.83, 3) + 0.03; const f2 = fbm(rv * 2.7 + 5, ru * 2.7, 2); const gr = green(u, v); let [r, g, b] = GROUND; if (rain) { const t = smooth(0.42, 0.56, fbm(u * 0.07 + 20, v * 0.07 + 9, 3)) * 0.62; r = mix(r, 92, t); g = mix(g, 118, t); b = mix(b, 48, t); }
     const e = hill ? smooth(1.05, 0.75, grid(F.rad, F, u, v)) * 0.8 : 0; if (e) { r = mix(r, EARTH[0], e); g = mix(g, EARTH[1], e); b = mix(b, EARTH[2], e); }
     const st = grid(tone, F, u, v) + f * 0.36; r *= st; g *= st; b *= st; if (gr) { r = mix(r, LAWN[0] - 10 + f * 70, gr); g = mix(g, LAWN[1] - 14 + f * 72, gr); b = mix(b, LAWN[2] - 8 + f * 30, gr); }
     const w = wet(u, v); if (w < 1.55) { const t = smooth(1.5, 1.02, w) * 0.8; r = mix(r, 104, t); g = mix(g, 78, t); b = mix(b, 50, t); }
@@ -101,9 +102,10 @@ function compose(yard, F, q) {
 
   // 地上的小東西：[種類, u, 畫面上的 y, 大小(mm), 第幾張, 亮度或角度]
   const bits = []; const seen = (u, v, tol = 1.2) => { if (flat) return true; const y = round((v - hAt(u, v) * LIFT) * B); return y >= 0 && y < bh && abs(back[y * bw + min(bw - 1, round(u * B))] - v) < tol; };
-  const bowl = [yard.at.bowl, 9]; const big = [...(has(yard, 'stones') ? yard.at.stones.map(([x, y, r]) => [x, y, r * 0.95]) : []), ...(has(yard, 'plants') ? yard.at.plants.map(([x, y, r]) => [x, y, r * 2.2]) : [])]; const limbs = has(yard, 'log') ? woodOf(yard) : null; const onLog = (u, v, r) => !!limbs && woodAt(limbs, u, v)[0] < 0.7 + r;
+  const bowl = [yard.at.bowl, 9]; const big = [...(has(yard, 'stones') ? yard.at.stones.map(([x, y, r]) => [x, y, r * 0.95]) : []), ...(has(yard, 'shrubs') ? yard.at.shrubs.map(([x, y, r]) => [x, y, r * 0.9]) : []), ...(has(yard, 'piles') ? yard.at.piles.map(([x, y, r]) => [x, y, r * 0.8]) : []), ...(has(yard, 'plants') ? yard.at.plants.map(([x, y, r]) => [x, y, r * 2.2]) : [])]; const limbs = has(yard, 'log') ? woodOf(yard) : null; const woods = woodsOf(yard); const onLog = (u, v, r) => woods.length > 0 && woodAt(woods, u, v)[0] < 0.7 + r;
   const free = (u, v, r) => !onLog(u, v, r) && big.every(([x, y, q]) => hypot(x - u, y - v) > q + r) && wet(u, v) * PR > PR + 1.2 + r && hypot(u - bowl[0][0], v - bowl[0][1]) > bowl[1] - 2 + r && (pond || hypot(u - px, v - py) > 7 + r);
   const some = (N, make) => { for (let i = 0; i < N; i++) { const u = rnd() * W; const v = rnd() * H; make(u, v); } };
+  if (rain) some(230, (u, v) => { const s = 2.6 + rnd() * 2.6; if (!free(u, v, s * 0.6) || !seen(u, v)) return; bits.push(['leaf', u, v - hAt(u, v) * LIFT, s, floor(rnd() * 12), rnd() * TAU, v, max(0, levelOf(light(u, v)) - 1)]); });
   if (yard.floor === 'litter') some(1900, (u, v) => { const s = 3 + rnd() * 4.2; const up = hill && grid(F.rad, F, u, v) < 1; if (!free(u, v, s * 0.75) || !seen(u, v) || (up && rnd() < (green(u, v) > 0.4 ? 0.8 : 0.35))) return; bits.push(['leaf', u, v - hAt(u, v) * LIFT, up ? s * 0.7 : s, floor(rnd() * 12), rnd() * TAU, v, levelOf(light(u, v))]); });
   if (yard.floor === 'gravel') some(5600, (u, v) => { const s = 0.6 + rnd() * rnd() * 3.4; const up = hill && grid(F.rad, F, u, v) < 1; if (!free(u, v, s * 0.4) || !seen(u, v) || (up && (green(u, v) > 0.35 || rnd() < 0.3))) return; bits.push(['peb', u, v - hAt(u, v) * LIFT, s, floor(rnd() * 12), rnd() * TAU, v, levelOf(light(u, v))]); });
   else some(yard.floor === 'sand' ? 420 : 160, (u, v) => { if (green(u, v) > 0.25 || !free(u, v, 0.3)) return; bits.push(['peb', u, v - hAt(u, v) * LIFT, 0.4 + rnd() * 0.9, floor(rnd() * 12), rnd() * TAU, v, levelOf(light(u, v))]); });
@@ -114,6 +116,10 @@ function compose(yard, F, q) {
   if (pond) for (let i = 0; i < 46; i++) { const t = rnd() * TAU; const r = PR * (1.3 + rnd() * 0.22); const u = px + cos(t) * r; const v = py + sin(t) * r; if (yard.floor !== 'gravel') bits.push(['tuft', u, v, 1.7 + rnd() * 1, floor(rnd() * T.n), 2, v]); }
   if (has(yard, 'stones')) yard.at.stones.forEach(([u, v, r], i) => bits.push(['stone', u, v, r, i, 0, v + r * 0.3]));
   if (has(yard, 'plants')) yard.at.plants.forEach(([u, v, r], i) => bits.push(['plant', u, v, r, i, 0, v]));
+  if (has(yard, 'shrubs')) yard.at.shrubs.forEach(([u, v, r], i) => bits.push(['bush', u, v, r, i, 0, v]));
+  if (has(yard, 'piles')) yard.at.piles.forEach(([u, v, r], i) => bits.push(['pile', u, v, r, i, 0, v]));
+  if (has(yard, 'moss')) yard.at.moss.forEach(([u, v, r], i) => bits.push(['moss', u, v, r, i, 0, -99]));
+  if (has(yard, 'twigs')) yard.at.twigs.forEach((L, i) => bits.push(['twig', L[0][2][0], L[0][2][1], 34, i, 0, max(...L.flat().map((p) => p[1]))]));
   if (limbs) { const q = limbs.flat(); const lo = min(...q.map((p) => p[0])); const hi = max(...q.map((p) => p[0])); bits.push(['log', (lo + hi) / 2, 0, (hi - lo) / 2 + 8, 0, 0, max(...q.map((p) => p[1]))]); }
   bits.sort((a, b) => a[6] - b[6]);
   return { base, bits };
@@ -123,7 +129,7 @@ function compose(yard, F, q) {
 const BIG = 5.6;      // 半徑超過這麼多的算大石頭：旁邊散著碎石，腳邊長一圈草
 function stone(g, u, v, r, i, grassy, tone) {
   const big = r > BIG; if (big && !stone.flat) { const P = pebbles(); const rnd = seededRandom('chip' + i); for (let k = 0; k < 9; k++) { const t = rnd() * TAU; const d = r * (1.04 + rnd() * 0.3); const s = 0.7 + rnd() * rnd() * 2.4; g.drawImage(P.c, floor(rnd() * 12) * P.q, 2 * P.q, P.q, P.q, u + cos(t) * d - s * 0.7, v + sin(t) * d - s * 0.7, s * 1.4, s * 1.4); } }
-  drawRock(g, u, v, r, i, grassy || tone === 'autumn', !stone.flat); if (grassy && !stone.flat) skirt(g, u, v, r, i, tone, big ? 15 : 5);
+  drawRock(g, u, v, r, i, grassy || tone === 'autumn' || (theYard() || {}).floor === 'rain', !stone.flat); if (grassy && !stone.flat) skirt(g, u, v, r, i, tone, big ? 15 : 5);
 }
 // 石頭腳邊的草
 function skirt(g, u, v, r, i, tone, n) { const rnd = seededRandom('skirt' + i); const T = tufts(tone); for (let k = 0; k < n; k++) { const t = 0.2 + rnd() * 2.7; const s = 1.5 + rnd() * 1.1; g.drawImage(T.c, floor(rnd() * 8) * T.q, 2 * T.q, T.q, T.q, u + cos(t) * r * 1.03 - s, v + sin(t) * r * 0.98 - s * 1.72 + 0.6, 2 * s, 2 * s); } }
@@ -131,39 +137,44 @@ function skirt(g, u, v, r, i, tone, n) { const rnd = seededRandom('skirt' + i); 
 export function stoneOver(ctx, i) {
   const yard = theYard(); const q = yard && yard.at.stones[i]; if (!q) return; const [u, v, r] = q; ctx.save(); ctx.translate(O.x0, O.y0); ctx.fillStyle = '#4b4334'; ctx.beginPath(); ctx.ellipse(u + r * 0.05, v + r * 0.12, r * 0.98, r * 0.88, 0, 0, TAU); ctx.fill(); ctx.translate(-r * 0.06, -r * 0.16); stone.flat = true; stone(ctx, u, v, r * 0.98, i, false, TONE[yard.floor]); stone.flat = false; ctx.restore();
 }
-export function plantOver(ctx, i) { const yard = theYard(); const q = yard && yard.at.plants[i]; if (!q) return; ctx.save(); ctx.translate(O.x0, O.y0); plant(ctx, q[0], q[1], q[2], i); ctx.restore(); }
-function plant(g, u, v, r, i) {
-  const rnd = seededRandom('plant' + i); const L = r * 2.9; const n = 9; const kind = i % 3;
-  g.fillStyle = 'rgba(24,26,6,0.26)'; g.beginPath(); g.ellipse(u + 1.1, v + 1.3, L * 0.86, L * 0.76, 0, 0, TAU); g.fill();
-  const leaf = (t, l, w, c, k) => {
-    const x = u + cos(t) * l; const y = v + sin(t) * l * 0.88; const nx = -sin(t); const ny = cos(t); const z = g.createLinearGradient(u + nx * w, v + ny * w, u - nx * w, v - ny * w); const up = ny < 0; z.addColorStop(up ? 0 : 1, rgb(c, k * 1.3)); z.addColorStop(up ? 1 : 0, rgb(c, k * 0.78)); g.fillStyle = z;
-    g.beginPath(); g.moveTo(u, v); g.bezierCurveTo(u + cos(t) * l * 0.3 + nx * w, v + sin(t) * l * 0.26 + ny * w, u + cos(t) * l * 0.75 + nx * w * 0.9, v + sin(t) * l * 0.66 + ny * w * 0.9, x, y); g.bezierCurveTo(u + cos(t) * l * 0.75 - nx * w * 0.9, v + sin(t) * l * 0.66 - ny * w * 0.9, u + cos(t) * l * 0.3 - nx * w, v + sin(t) * l * 0.26 - ny * w, u, v); g.fill();
-    g.strokeStyle = 'rgba(226,240,170,0.5)'; g.lineWidth = 0.16; g.beginPath(); g.moveTo(u, v); g.lineTo(u + cos(t) * l * 0.9, v + sin(t) * l * 0.79); g.stroke();
-  };
-  const c = [[82, 134, 58], [104, 146, 62], [70, 118, 70]][kind];
-  for (const [ring, k] of [[1, 0.82], [0.64, 1.06]]) for (let j = 0; j < n; j++) { const t = (j + (ring < 1 ? 0.5 : 0)) / n * TAU + (rnd() - 0.5) * 0.3; leaf(t, L * ring * (0.86 + rnd() * 0.2), L * (kind === 1 ? 0.1 : 0.17) * ring, c, k); }
-  if (kind === 1) for (let j = 0; j < 3; j++) { const t = rnd() * TAU; const x = u + cos(t) * L * 0.22; const y = v + sin(t) * L * 0.2; g.fillStyle = '#fbf3da'; for (let q = 0; q < 6; q++) { g.beginPath(); g.ellipse(x + cos(q * 1.047) * 0.62, y + sin(q * 1.047) * 0.55, 0.44, 0.32, q * 1.047, 0, TAU); g.fill(); } g.fillStyle = '#e9b13a'; g.beginPath(); g.arc(x, y, 0.36, 0, TAU); g.fill(); }
-}
+// 蟑螂躲在葉子下時，把那一叢蓋回去
+export function coverOver(ctx, k, i) { const yard = theYard(); const q = yard && yard.at[k] && yard.at[k][i]; if (!q) return; ctx.save(); ctx.translate(O.x0, O.y0); (k === 'shrubs' ? drawBush : drawFlowers)(ctx, q[0], q[1], q[2], i); ctx.restore(); }
+
 function drawBits(g, C, yard, view = null) {
-  const T = tufts(TONE[yard.floor]); const L = yard.floor === 'litter' ? litter() : null; const P = pebbles(); g.imageSmoothingQuality = 'low';
+  const T = tufts(TONE[yard.floor]); const L = yard.floor === 'litter' || yard.floor === 'rain' ? litter() : null; const P = pebbles(); g.imageSmoothingQuality = 'low';
   for (const [kind, u, y, s, i, k, v, lv = 3] of C.bits) {
-    if (view && (u < view[0] - s - 2 || u > view[2] + s + 2 || (kind !== 'log' && (y < view[1] - 9 || y > view[3] + 9)))) continue;
+    if (view && (u < view[0] - s - 2 || u > view[2] + s + 2 || (kind !== 'log' && (y < view[1] - 9 - (s > 4 ? s : 0) || y > view[3] + 9 + (s > 4 ? s : 0))))) continue;
     if (kind === 'tuft') g.drawImage(T.c, i * T.q, k * T.q, T.q, T.q, u - s, y - s * 1.72, 2 * s, 2 * s);
     else if (kind === 'peb') { const c = cos(k) * s / 2; const q = P.q; g.drawImage(P.c, i * q, lv * q, q, q, u - s * 0.7, y - s * 0.7, s * 1.4 * (c < 0 ? 0.92 : 1), s * 1.4); }
     else if (kind === 'leaf') { g.save(); g.translate(u + 0.35, y + 0.5); g.rotate(k); g.fillStyle = 'rgba(30,16,4,0.3)'; g.beginPath(); g.ellipse(0, 0, s * 0.8, s * 0.32, 0, 0, TAU); g.fill(); g.rotate(-k); g.translate(-0.35, -0.5); g.rotate(k); g.drawImage(L.c, i * L.q, lv * L.q, L.q, L.q, -s, -s, 2 * s, 2 * s); g.restore(); }
     else if (kind === 'stone') stone(g, u, v - s * 0.3, s, i, yard.floor === 'grass' || yard.floor === 'sand', TONE[yard.floor]);
-    else if (kind === 'plant') plant(g, u, v, s, i);
+    else if (kind === 'plant') drawFlowers(g, u, v, s, i);
+    else if (kind === 'bush') drawBush(g, u, v, s, i);
+    else if (kind === 'pile') drawPile(g, u, v, s, i, s * 0.3 * LIFT);
+    else if (kind === 'moss') drawMoss(g, u, y, s, i);
+    else if (kind === 'twig') drawTwig(g, yard.at.twigs[i], i);
     else if (kind === 'log') drawWood(g, woodOf(yard), yard.seed, yard.floor !== 'sand');
   }
 }
 
 const FULL = 9; let kept = null;
-const keyOf = (y) => [y.floor, y.props.join(), y.seed, y.at.hill.c, y.at.pond].join('|');
+const keyOf = (y) => [y.floor, y.props.join(), y.seed, y.at.pond, y.at.bowl].join('|');
 // 整張圖。q：每 mm 幾個像素
 function sheet(yard, F, q) { const C = compose(yard, F, q); const c = canvas(ceil(W * q), ceil(H * q)); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(C.base, 0, 0, c.width, c.height); g.setTransform(q, 0, 0, q, 0, 0); drawBits(g, C, yard); return { ...C, c }; }
 export function yardSheet() { const yard = theYard(); if (!yard) return null; const key = keyOf(yard); if (!kept || kept.key !== key) kept = { key, ...sheet(yard, terrain(), FULL) }; return kept; }
 // 商店裡的預覽：勾一項就重畫一次，所以畫小一點
 export function yardPreview(yard, q = 2.6) { const c = sheet(yard, terrainOf(yard), q).c; const g = c.getContext('2d'); g.setTransform(q, 0, 0, q, 0, 0); g.translate(-O.x0, -O.y0); const at = ([x, y]) => ({ x: O.x0 + x, y: O.y0 + y }); drawBowl(g, 'sugar', at(yard.at.bowl), 1); if (has(yard, 'pond')) drawPond(g, at(yard.at.pond), 1); else drawBowl(g, 'water', at(yard.at.pond), 1); return c; }
+
+// 選單上的小圖：每一種造景一張，只畫一次
+const icons = {}; const ICON_WOOD = [[[7, 25, 6.4], [15, 24.4, 6.8], [23, 22, 5.6], [31, 18.4, 4], [40, 13.6, 1.8]], [[8, 25, 4.6], [4, 31, 3.4], [2.6, 36, 1.8]], [[8, 25, 4.4], [4, 19, 3.2], [3, 13.4, 1.8]], [[24, 21.6, 3.2], [30, 27, 2.2], [34, 32, 1.2]], [[29, 19, 2.6], [31, 12, 1.8], [32.6, 6.6, 1]]];
+export function propIcon(k) {
+  if (icons[k]) return icons[k]; const c = canvas(132, 132); const g = c.getContext('2d'); g.scale(3, 3); const z = g.createLinearGradient(0, 0, 0, 44); z.addColorStop(0, '#cdb486'); z.addColorStop(1, '#b59862'); g.fillStyle = z; g.fillRect(0, 0, 44, 44);
+  if (k === 'shrubs') drawBush(g, 21.5, 21.5, 19, 0); else if (k === 'log') drawWood(g, ICON_WOOD, 'icon', true); else if (k === 'piles') { g.scale(1.5, 1.5); drawPile(g, 10.4, 10.6, 7, 3, 2); drawPile(g, 21, 19.6, 5.4, 5, 1.6); drawPile(g, 8.4, 23.6, 3.6, 6, 1); } else if (k === 'moss') { g.scale(1.6, 1.6); drawMoss(g, 13.4, 13.4, 12, 1); } else if (k === 'stones') { drawRock(g, 18, 20, 12.4, 2, true); drawRock(g, 35, 33, 6, 1, true); }
+  else if (k === 'pond') { g.scale(1.26, 1.26); drawPond(g, { x: 17.4, y: 17.4 }, 1); } else if (k === 'hill') { const T = tufts('fresh'); const s = g.createRadialGradient(16, 14, 2, 22, 24, 21); s.addColorStop(0, '#8fbb4c'); s.addColorStop(0.55, '#5c8a30'); s.addColorStop(1, '#2f4d18'); g.fillStyle = 'rgba(30,24,6,.3)'; g.beginPath(); g.ellipse(24, 27, 20, 14.6, 0, 0, TAU); g.fill(); g.fillStyle = s; g.beginPath(); g.ellipse(22, 23.4, 19.6, 15.6, 0, 0, TAU); g.fill(); const rnd = seededRandom('hill-icon'); const P = Array.from({ length: 170 }, () => { const t = rnd() * TAU; const d = sqrt(rnd()); return [22 + cos(t) * d * 19, 23.4 + sin(t) * d * 15, d * cos(t - 0.8)]; }).sort((a, b) => a[1] - b[1]); for (const [x, y, l] of P) g.drawImage(T.c, floor(rnd() * 8) * T.q, (l > 0.35 ? 0 : l > -0.2 ? 2 : 4) * T.q, T.q, T.q, x - 2.2, y - 3.8, 4.4, 4.4); }
+  else if (k === 'twigs') { g.translate(1, 4); drawTwig(g, [[[1, 33, 2.2], [10, 26, 2], [19, 21, 1.7], [28, 17.6, 1.4], [35, 11, 1]], [[10, 26, 1.4], [13, 16, 1.1], [18, 9, 0.8]], [[19, 21, 1.3], [27, 26, 1], [34, 28, 0.7]]], 1); } else if (k === 'plants') { g.scale(1.5, 1.5); drawFlowers(g, 10.4, 10.6, 3.2, 0); drawFlowers(g, 20.6, 19.4, 2.8, 1); drawFlowers(g, 8, 23, 1.9, 2); }
+  return (icons[k] = c);
+}
+export const iconOf = (k) => { const c = canvas(132, 132); c.getContext('2d').drawImage(propIcon(k), 0, 0); return c; };
 
 // 近看畫面的底圖。px：1 mm 幾個實際像素；fast：正在拖曳或縮放
 export function drawYardGround(ctx, px, fast, view) {

@@ -30,7 +30,8 @@ export function piecesOf(save) {
     for (const { nest, n } of placed(save.leaf)) {
       const L = LEAF_BOX[nest.side]; const [gx, gy] = L.gate; const g = gateOf(nest.side); const w = O.wall; const h = 7.4;
       const x = [g.x + g.dx * w, gx + g.dx].sort((a, b) => a - b); const y = [g.y + g.dy * w, gy + g.dy].sort((a, b) => a - b);
-      if (!isOuter(nest.side)) out.push({ id: 'leaflink', n, r: g.dx ? [x[0], gy - h, x[1], gy + h] : [gx - h, y[0], gx + h, y[1]], h: 11, round: g.dx ? 'x' : 'y' });
+      if (nest.tube) { const q = nest.tube.pts; out.push({ id: 'leaflink', n, r: [Math.min(...q.map((p) => p[0])) - h, Math.min(...q.map((p) => p[1])) - h, Math.max(...q.map((p) => p[0])) + h, Math.max(...q.map((p) => p[1])) + h], h: 11, path: q, half: h }); }
+      else if (!isOuter(nest.side)) out.push({ id: 'leaflink', n, r: g.dx ? [x[0], gy - h, x[1], gy + h] : [gx - h, y[0], gx + h, y[1]], h: 11, round: g.dx ? 'x' : 'y' });
       out.push({ id: 'leaf', n, r: [L.x0, L.y0, L.x1, L.y1], ...(nest.kind === 'dark' ? { h: 21, lid: true } : { h: 4, wall: 19 }) });
     }
     for (const d of openDoors(save.leaf)) { const L = doorLine(save.leaf, d); const [a, b] = L.wall; out.push({ id: 'door', r: L.axis === 'h' ? [a - 1, d.t - 7.4, b + 1, d.t + 7.4] : [d.t - 7.4, a - 1, d.t + 7.4, b + 1], h: 11, round: L.axis === 'h' ? 'x' : 'y' }); }
@@ -41,6 +42,10 @@ export function piecesOf(save) {
   }
   return out;
 }
+
+// 彎管：每一點的左右兩側
+const sidesOfPath = (P, h) => P.map(([x, y], i) => { const a = P[Math.max(0, i - 1)]; const b = P[Math.min(P.length - 1, i + 1)]; const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; const n = [-(b[1] - a[1]) / l * h, (b[0] - a[0]) / l * h]; return { p: [x, y], n }; });
+const ribbon = (g, p) => { const q = sidesOfPath(p.path, p.half); g.beginPath(); q.forEach(({ p: [x, y], n }, i) => (i ? g.lineTo(x + n[0], y + n[1]) : g.moveTo(x + n[0], y + n[1]))); for (const { p: [x, y], n } of q.reverse()) g.lineTo(x - n[0], y - n[1]); g.closePath(); };
 
 // 遊戲座標（mm）→ 桌面：自動縮放、置中，任何擺法都放得進桌子
 export function fitOf(pieces) {
@@ -179,7 +184,7 @@ export class RoomView {
     pieces.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     for (const p of pieces) {
       const [x0, y0, x1, y1] = p.r;
-      g.setTransform(q, 0, 0, q, -bx0 * q, -by0 * q); g.save(); g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
+      g.setTransform(q, 0, 0, q, -bx0 * q, -by0 * q); g.save(); if (p.path) ribbon(g, p); else { g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); } g.clip();
       g.fillStyle = p.id === 'plug' ? '#eee8db' : '#d3a263'; g.fillRect(x0, y0, x1 - x0, y1 - y0);      // 透明的地方看得到桌面
       drawPiece(g, p.id, q, pieces.length > 2, save, p.n);
       if (p.id === 'out') for (const kind of ['sugar', 'water']) drawMiniDish(g, kind, save.feeders[kind], save.food, dishCap(save, kind));
@@ -189,7 +194,7 @@ export class RoomView {
     // 影子：窗戶在左邊，落在右側與前方
     const M = 26; const sq = Math.min(2, 700 / (w + 2 * M)); this.shadow.width = Math.ceil((w + 2 * M) * sq); this.shadow.height = Math.ceil((hgt + 2 * M) * sq); const s = this.shadow.getContext('2d'); const far = this.shadow.width * 2;
     s.shadowColor = 'rgba(0,0,0,0.62)'; s.shadowBlur = 9 * sq; s.shadowOffsetX = far + 5 * sq; s.shadowOffsetY = 4 * sq; s.fillStyle = '#000';
-    for (const p of pieces) s.fillRect((p.r[0] - bx0 + M) * sq - far, (p.r[1] - by0 + M) * sq, (p.r[2] - p.r[0]) * sq, (p.r[3] - p.r[1]) * sq);
+    s.lineWidth = 14.8 * sq; s.strokeStyle = '#000'; for (const p of pieces) if (p.path) { s.beginPath(); p.path.forEach(([x, y], i) => { const X = (x - bx0 + M) * sq - far; const Y = (y - by0 + M) * sq; if (i) s.lineTo(X, Y); else s.moveTo(X, Y); }); s.stroke(); } else s.fillRect((p.r[0] - bx0 + M) * sq - far, (p.r[1] - by0 + M) * sq, (p.r[2] - p.r[0]) * sq, (p.r[3] - p.r[1]) * sq);
     const uv = (x, y) => [(x - bx0) / w, (y - by0) / hgt]; const solid = []; const clear = []; const shade = [];
     const vert = (list, x, y, h, c, t) => list.push(...this.at(x, y, h), ...(t || [-1, -1]), ...c);
     const face = (list, pts, c, tex) => { const v = (i) => vert(list, ...pts[i], c, tex ? uv(pts[i][0], pts[i][1]) : null); for (const i of [0, 1, 2, 0, 2, 3]) v(i); };
@@ -197,6 +202,10 @@ export class RoomView {
     const W = [1, 1, 1, 1]; const tint = (rgb, k) => [...rgb.map((v) => v * k), 1];
     for (const p of pieces) {
       const [x0, y0, x1, y1] = p.r; const h = p.h;
+      if (p.path) {
+        const S = 12; const zc = h / 2; const Q = sidesOfPath(p.path, p.half); const pt = (q, i) => { const a = (-35 + 250 * i / S) * RAD; const k = -Math.cos(a); return [q.p[0] + q.n[0] * k, q.p[1] + q.n[1] * k, zc + Math.sin(a) * zc]; };
+        for (let r = 0; r + 1 < Q.length; r++) for (let i = 0; i < S; i++) { const k = 0.8 + 0.2 * Math.max(0, Math.sin((-35 + 250 * (i + 0.5) / S) * RAD)); face(solid, [pt(Q[r], i), pt(Q[r + 1], i), pt(Q[r + 1], i + 1), pt(Q[r], i + 1)], [k, k, k, 1], true); } continue;
+      }
       if (p.round) {
         // 圓管：上半圈貼俯視圖，兩側稍暗。試管底端做成圓頭
         const S = 12; const along = p.round === 'x'; const c = along ? (y0 + y1) / 2 : (x0 + x1) / 2; const R = along ? (y1 - y0) / 2 : (x1 - x0) / 2; const zc = h / 2; const rings = [];

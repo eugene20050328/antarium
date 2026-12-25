@@ -2,7 +2,7 @@
 // ・rot 是整隻的方向，用來讓光永遠從畫面左上來。
 // ・蟋蟀、蟑螂、蜘蛛分成兩層：身體先畫成小圖（方向變了才重畫）；腳和觸角每一格直接畫，腳掌踩在地上不動，身體往前、離太遠了才抬起來跨一步（見 Gait）。
 // ・蚱蜢整隻畫成小圖，方向、腳步或大小變了才重畫。m：{ w 走到第幾步（0～1）、go 走動的幅度、air 跳在空中的程度（後腿伸直） }
-import { preyOf } from './config.js';
+import { WORLD, preyOf } from './config.js';
 import { liftAt } from './yard.js';
 const { sin, cos, PI, hypot, atan2 } = Math; const TAU = PI * 2;
 const ell = (g, x, y, rx, ry, r = 0) => { g.beginPath(); g.ellipse(x, y, rx, ry, r, 0, TAU); };
@@ -121,6 +121,8 @@ function bend(rest, side, toe) {
   const t = atan2(n[1] - A[1], n[0] - A[0]); const q = Math.acos(clamp((l1 * l1 + D * D - l2 * l2) / (2 * l1 * D), -1, 1)); const w = (K[0] - A[0]) * (N[1] - A[1]) - (K[1] - A[1]) * (N[0] - A[0]) > 0 ? -1 : 1;      // 膝蓋原本彎向哪一邊
   return [A, [A[0] + cos(t + q * w) * l1, A[1] + sin(t + q * w) * l1], n, [n[0] + tar[0], n[1] + tar[1]]];
 }
+// 牆邊：腳碰到盒壁就縮回來，不會伸到外面（製作人 12/26 截圖回報）
+const O = WORLD.outworld; const IN = 0.8; const wallX = (v) => clamp(v, O.x0 + IN, O.x1 - IN); const wallY = (v) => clamp(v, O.y0 + IN, O.y1 - IN);
 class Gait {
   constructor(kind) { this.kind = kind; this.feet = null; }
   // x, y, t：身體中心和方向；time：狩獵的秒數（暫停時不動）
@@ -132,7 +134,7 @@ class Gait {
     const h = time - this.time; if (h <= 0) return; this.time = time; const k = 1 - Math.exp(-h / 0.09); const vx = (x - this.at[0]) / h; const vy = (y - this.at[1]) / h; let w = t - this.at[2]; w = atan2(sin(w), cos(w)) / h; this.v[0] += (vx - this.v[0]) * k; this.v[1] += (vy - this.v[1]) * k; this.at = [x, y, t];
     const sp = hypot(...this.v); this.w = (this.w || 0) + (w - (this.w || 0)) * k; const quick = clamp(S.far * 1.2 / Math.max(sp + Math.abs(this.w) * 10, 1), 0.05, S.sec); let down = this.feet.filter((f) => f.u >= 1).length;      // 走得快、轉得快，跨步也快
     const fly = H.air && H.air.z; const live = H.state === 'alive'; if (fly) { for (const f of this.feet) { f.p = homeOf(f); f.u = 1; } return; }
-    const goal = (f) => { const m = homeOf(f); const j = sp > 0.6 ? S.lead / sp : 0; const rx = -(m[1] - y) * w; const ry = (m[0] - x) * w; const z = clamp(quick * 0.9, 0, 0.12); return [m[0] + this.v[0] * j * Math.min(1, sp / 4) + rx * z, m[1] + this.v[1] * j * Math.min(1, sp / 4) + ry * z]; };
+    const goal = (f) => { const m = homeOf(f); const j = sp > 0.6 ? S.lead / sp : 0; const rx = -(m[1] - y) * w; const ry = (m[0] - x) * w; const z = clamp(quick * 0.9, 0, 0.12); return [wallX(m[0] + this.v[0] * j * Math.min(1, sp / 4) + rx * z), wallY(m[1] + this.v[1] * j * Math.min(1, sp / 4) + ry * z)]; };
     const up = [0, 1].map((q) => this.feet.some((f) => f.g === q && f.u < 1));
     for (const f of this.feet) {
       if (f.u < 1) { f.u = Math.min(1, f.u + h / quick); const e = f.u * f.u * (3 - 2 * f.u); const to = goal(f); f.p = [f.a[0] + (to[0] - f.a[0]) * e, f.a[1] + (to[1] - f.a[1]) * e]; continue; }
@@ -148,8 +150,10 @@ class Gait {
       if (live && H.burst > 0) { const z = sin(T * 34 + f.k * 2.1 + f.s) * 1.1; u += z; v += z * 0.5 * f.s; }      // 掙扎：亂踢
       if (raise && f.k === 0) { const a = -f.s * (0.42 - hit * 0.3) + sin(T * 9 + f.s) * 0.05; const e = 1 + hit * 0.12; const p = [rest[3][0], rest[3][1] * f.s]; const X = p[0] - hx; const Y = p[1] - hy; u = hx + (X * cos(a) - Y * sin(a)) * e; v = hy + (X * sin(a) + Y * cos(a)) * e; }      // 蜘蛛生氣：兩隻前腳舉起來
       if (ex && this.kind === 'cricket') { if (f.k === 2) { u = -11.6 - ex * 5.5; v = (7.4 - ex * 3.4) * f.s; } else { u -= ex * 1.6; v *= 1 - ex * 0.18; } }
-      out[f.k + '|' + f.s] = ex && this.kind === 'cricket' && f.k === 2 ? mirror([rest[0], [-6.6 - ex * 1.6, 5.6 - ex * 2.6], [-9.6 - ex * 5, 6.7 - ex * 3], [-11.6 - ex * 5.5, 7.4 - ex * 3.4]], f.s) : bend(rest, f.s, [u, v]);
+      const wall = (p) => { if (ex) return p; const X = x + p[0] * c - p[1] * d; const Y = y + p[0] * d + p[1] * c; const X2 = wallX(X); const Y2 = wallY(Y); return X2 === X && Y2 === Y ? p : [(X2 - x) * c + (Y2 - y) * d, -(X2 - x) * d + (Y2 - y) * c]; }; [u, v] = wall([u, v]);
+      out[f.k + '|' + f.s] = ex && this.kind === 'cricket' && f.k === 2 ? mirror([rest[0], [-6.6 - ex * 1.6, 5.6 - ex * 2.6], [-9.6 - ex * 5, 6.7 - ex * 3], [-11.6 - ex * 5.5, 7.4 - ex * 3.4]], f.s) : bend(rest, f.s, [u, v]).map((p, i) => (i ? wall(p) : p));
     }
+    this.legs = ex ? [] : Object.values(out).flatMap((q) => q.slice(1).map(([a, b]) => [x + a * c - b * d, y + a * d + b * c]));
     return { leg: (k, s) => out[k + '|' + s], feel: (s) => (live ? sin(T * 2.3 + s * 1.3) * 0.13 + sin(T * 5.1 + s) * 0.05 : 0) };
   }
 }
@@ -164,12 +168,13 @@ function sprite(kind, rot, step, go, air, px) {
 const gait = { cricket: new Gait('cricket'), roach: new Gait('roach'), spider: new Gait('spider') };
 // 自我測試用：現在每隻腳踩在哪裡
 export const feetOf = (kind) => gait[kind].feet.map((f) => ({ x: f.p[0], y: f.p[1], up: f.u < 1 }));
+export const legsOf = (kind) => gait[kind].legs || [];
 // H：save.hunt 或 { kind, seg, heading, meat, state }。px：1 mm 幾個實際像素
 export function drawInsect(ctx, H, px) {
   const P = preyOf(H.kind); const S = SIZE[H.kind]; const t = H.heading; const [hx, hy] = H.seg[0]; const x = hx - cos(t) * P.head; const y = hy - sin(t) * P.head; const A = H.air; const u = A && A.z ? min1(A.t / A.T) : 0; const z = A ? A.z * 4 * u * (1 - u) : 0; const two = TWO[H.kind];
   const rot = ((Math.round(t / (PI / 18)) % 36) + 36) % 36; const live = H.state === 'alive'; let go = false; if (!two) { const moved = drawInsect.last && hypot(drawInsect.last[0] - x, drawInsect.last[1] - y) > 0.004; drawInsect.last = [x, y]; if (moved) drawInsect.at = performance.now(); go = live && !A && performance.now() - (drawInsect.at || 0) < 160; }
   const res = RES.find((r) => r >= px * 0.8) || RES[RES.length - 1]; const c = two ? sprite(H.kind, rot, 0, 0, 0, res) : sprite(H.kind, rot, go ? Math.floor((H.gait || 0) * 6) % 6 : 0, go, u ? Math.min(3, Math.round(z / 3)) : 0, res);
-  const lift = liftAt(x, y); ctx.save(); ctx.translate(x, y - lift);
+  const lift = liftAt(x, y); ctx.save(); if (H.id && !z) { ctx.beginPath(); ctx.rect(O.x0, O.y0 - lift, O.x1 - O.x0, O.y1 - O.y0 + lift); ctx.clip(); } ctx.translate(x, y - lift);
   if (z) { ctx.fillStyle = `rgba(26,16,4,${0.26 - z * 0.006})`; ctx.save(); ctx.rotate(t); ctx.beginPath(); ctx.ellipse(-1 + z * 0.1, 0, S * 0.42, S * 0.17, 0, 0, TAU); ctx.fill(); ctx.restore(); ctx.translate(-z * 0.15, -z * 0.75); ctx.scale(1 + z * 0.014, 1 + z * 0.014); }
   if (!live) {      // 搬走的那幾段不畫
     ctx.rotate(t); ctx.beginPath(); const n = P.segs; H.meat.forEach((m, i) => { if (m <= 0) return; const a = P.head - i * P.gap; const l = i === n - 1 ? -S : a - P.gap / 2; const r = i ? a + P.gap / 2 : S; ctx.rect(l, -S, r - l, 2 * S); }); ctx.clip(); ctx.rotate(-t); ctx.globalAlpha *= 0.94;

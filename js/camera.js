@@ -107,7 +107,7 @@ export class Camera {
     if (!Number.isFinite(this.z)) this.z = 1;
     this.z = Math.min(Z_MAX, Math.max(Z_MIN, this.z));
     this.cx = Math.min((this.reach ? Math.max(WORLD.w, this.reach[2]) : WORLD.w) + 40, Math.max((this.reach ? Math.min(0, this.reach[0]) : 0) - 40, Number.isFinite(this.cx) ? this.cx : 290));
-    this.cy = Math.min(WORLD.h + 60, Math.max(-60 + (this.top || 0), Number.isFinite(this.cy) ? this.cy : 55));
+    this.cy = Math.min((this.reach ? Math.max(WORLD.h, this.reach[3]) : WORLD.h) + 60, Math.max(-60 + (this.reach ? Math.min(this.top || 0, this.reach[1]) : this.top || 0), Number.isFinite(this.cy) ? this.cy : 55));
   }
 
   getState() { return { cx: Math.round(this.cx * 100) / 100, cy: Math.round(this.cy * 100) / 100, z: Math.round(this.z * 1000) / 1000 }; }
@@ -125,7 +125,8 @@ const TAP_SLOP = 9;       // CSS 像素：超過就算拖曳
 const TAP_MAX_MS = 600;
 
 export class Gestures {
-  constructor(el, camera, { onTap, onChange, isBlocked }) {
+  constructor(el, camera, { onTap, onChange, isBlocked, onGrab, onDrag, onDrop }) {
+    this.onGrab = onGrab || (() => false); this.onDrag = onDrag; this.onDrop = onDrop; this.held = false;      // 擺放模式：手指按在巢上是拿起來，不是移動畫面
     this.el = el;
     this.cam = camera;
     this.onTap = onTap;
@@ -166,8 +167,9 @@ export class Gestures {
     if (this.pts.size === 1) {
       this.tap = { x: p.x, y: p.y, t: performance.now(), id: e.pointerId };
       this.last = p;
-      this.pinch = null;
+      this.pinch = null; this.held = !!this.onGrab(p.x, p.y); if (this.held) this.tap = null;
     } else if (this.pts.size === 2) {
+      if (this.held) { this.held = false; this.onDrop(true); }
       this.tap = null;
       this.startPinch();
     } else {
@@ -189,6 +191,7 @@ export class Gestures {
     e.preventDefault();
     const p = this.local(e);
     this.pts.set(e.pointerId, p);
+    if (this.held) { this.onDrag(p.x, p.y); this.last = p; return; }
     if (this.pts.size === 1) {
       if (this.tap && Math.hypot(p.x - this.tap.x, p.y - this.tap.y) > TAP_SLOP) this.tap = null;
       if (!this.tap) {
@@ -216,6 +219,7 @@ export class Gestures {
     const p = this.local(e);
     const tap = this.tap;
     this.pts.delete(e.pointerId);
+    if (this.held) { this.held = false; this.last = null; this.snapshot = null; this.onDrop(false); return; }
     if (tap && tap.id === e.pointerId && this.pts.size === 0
       && performance.now() - tap.t < TAP_MAX_MS
       && Math.hypot(p.x - tap.x, p.y - tap.y) <= TAP_SLOP
@@ -236,6 +240,7 @@ export class Gestures {
 
   // 取消進行中的手勢；revert = true 時把鏡頭還原到手勢開始前
   cancel(revert) {
+    if (this.held) { this.held = false; this.onDrop(true); }
     if (this.pts.size === 0 && !this.snapshot) return;
     for (const id of this.pts.keys()) {
       try { this.el.releasePointerCapture(id); } catch (_) { /* 已釋放 */ }

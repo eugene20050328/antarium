@@ -1,8 +1,8 @@
 // 共用幾何：可走區域與螞蟻身體尺寸
 // 繪圖（render.js）、移動（sim.js）與測試都讀這一份資料，不各自寫死數字。
-import { WORLD, DISH, HUNT, LEAF, dishOf } from './config.js';
+import { DESK, WORLD, DISH, HUNT, LEAF, dishOf } from './config.js';
 import { flatAt, useYard, yardHoles, yardKey } from './yard.js';
-import { INNER, LEAF_BOX, PIPE_HALF, isOuter, ROLE_NAME, SLOT, builtRefs, doorLine, isDark, leafDepth, nestCap, nestOf, openDoors, pipeLine, pipePoly, placed, refOf, roomAt, roomFor, roomPoly as leafRoomPoly, roomRole, roomsFor } from './leafnest.js';
+import { GATE, INNER, LEAF_BOX, PIPE_HALF, isOuter, ROLE_NAME, SLOT, builtRefs, doorLine, isDark, leafDepth, nestCap, nestOf, openDoors, pipeLine, pipePoly, placed, refOf, roomAt, roomFor, roomPoly as leafRoomPoly, roomRole, roomsFor } from './leafnest.js';
 
 const T = WORLD.tube;
 
@@ -217,7 +217,7 @@ export function sceneOf(save) {
   if (save && !leaf && save.annex) return out ? 'duo-tube' : 'duo';
   if (!leaf) return save && (save.move || save.colony.nest.type === 'acrylic') ? (out ? 'acrylic' : 'nest') : 'tube';
   const base = save.colony.nest.type === 'leaf' ? 'bare' : save.annex ? (out ? 'duo-tube' : 'duo') : save.colony.nest.type === 'acrylic' ? (out ? 'acrylic' : 'nest') : 'tubes';
-  return `${base}+${placed(leaf).map(({ nest: q, n }) => `${q.side}${n}${q.kind === 'dark' ? 'd' : ''}.${q.built}${q.floor ? 'f' : ''}${q.site ? 's' : ''}@${q.sig}`).join('/')}${yardKey(save.yard)}`;
+  return `${base}+${placed(leaf).map(({ nest: q, n }) => `${q.side}${n}${q.kind === 'dark' ? 'd' : ''}.${q.built}${q.floor ? 'f' : ''}${q.site ? 's' : ''}@${q.sig}${q.off ? ':' + q.off + (q.tube ? q.tube.port + q.tube.pts.length : '') : ''}`).join('/')}${yardKey(save.yard)}`;
 }
 // 這個場景擺了哪些東西
 export function partsOf(scene) {
@@ -226,6 +226,12 @@ export function partsOf(scene) {
 }
 // 桌面後緣在哪裡：左邊或上方有巢、餵食區變大時，桌子要往後延伸
 export const deskTop = (scene) => { const p = partsOf(scene); return /[wn]/.test(p.leaf || '') ? (p.yard ? -220 : -188) : p.yard ? -34 : 0; };
+// 桌面的範圍。巢被拖到遠的地方，桌子就跟著變大；full：正在擺放時整張桌子都看得到
+export function deskRect(scene, leaf = null, full = false) {
+  const P = partsOf(scene); const top = deskTop(scene); const pad = Math.max(top ? 70 : 0, P.outer ? 430 : P.yard ? 290 : /e\d*d/.test(scene) ? 34 : 0); const r = { x0: -pad, y0: top, x1: WORLD.w + pad, y1: WORLD.h };
+  const grow = (x0, y0, x1, y1) => { r.x0 = Math.min(r.x0, x0); r.y0 = Math.min(r.y0, y0); r.x1 = Math.max(r.x1, x1); r.y1 = Math.max(r.y1, y1); }; if (full) grow(DESK.x0, DESK.y0, DESK.x1, DESK.y1);
+  if (leaf) for (const { nest: q } of placed(leaf)) if (q.off) { const B = LEAF_BOX[q.side]; grow(B.x0 - 45, B.y0 - 30, B.x1 + 45, B.y1 + 30); if (q.tube) for (const [x, y] of q.tube.pts) grow(x - 30, y - 24, x + 30, y + 24); } return r;
+}
 const oldGeometry = (scene) => (scene === 'duo' || scene === 'duo-tube' ? duoGeometry(scene === 'duo-tube') : scene === 'acrylic' || scene === 'nest' ? acrylicGeometry(scene === 'acrylic') : tubeGeometry());
 // save 只有葉巢的場景才需要
 export function sceneGeometry(scene, save = null) {
@@ -246,7 +252,7 @@ export function sceneGeometry(scene, save = null) {
 }
 
 // 覓食區的牆上，通往某一側的開口
-export function gateOf(side) { if (isOuter(side)) return gateOf(INNER[side]); const { gate, dir: [dx, dy] } = LEAF_BOX[side]; const O = WORLD.outworld; return { x: dx ? (dx > 0 ? O.x1 : O.x0) : gate[0], y: dx ? gate[1] : dy > 0 ? O.y1 : O.y0, dx, dy }; }
+export function gateOf(side) { if (isOuter(side)) return gateOf(INNER[side]); const { gate, dir: [dx, dy] } = GATE[side]; const O = WORLD.outworld; return { x: dx ? (dx > 0 ? O.x1 : O.x0) : gate[0], y: dx ? gate[1] : dy > 0 ? O.y1 : O.y0, dx, dy }; }
 
 // 葉巢的可走範圍：每一座縫好的房間與通道，加上正在縫的那一間（site：可以進去施工，但不在那裡休息），以及相鄰兩座打通的短管。
 // 一座巢的第一間還沒縫好時（floor），整個盒子的地面都能走
@@ -259,6 +265,7 @@ function leafParts(leaf) {
     nest.pipes.forEach((p, i) => {
       if (p.b >= n || (p.a < 0 && isOuter(nest.side))) return;       // 接在外側的從裡面那一座走進來（短管在下面）
       const L = pipeLine(nest, p); const c = Math.cos(L.t); const s = Math.sin(L.t); const h = PIPE_HALF;
+      if (p.a < 0 && nest.tube) { bentTube(regions, portals, k, nest.tube.pts, L, B.dir, { gx, gy, dx, dy }, id(0)); return; }
       if (p.a < 0) {
         const Z = [L.mouth[0] + dx * 3, L.mouth[1] + dy * 3]; const A = [gx - dx * 2, gy - dy * 2]; const [x0, x1] = dx ? [Math.min(A[0], Z[0]), Math.max(A[0], Z[0])] : [gx - h, gx + h]; const [y0, y1] = dx ? [gy - h, gy + h] : [Math.min(A[1], Z[1]), Math.max(A[1], Z[1])];
         regions.push({ id: 'leaf-in' + k, zone: 'passage', corridor: true, name: '透明管', poly: rectPoly(x0, y0, x1, y1) });
@@ -285,6 +292,19 @@ function leafParts(leaf) {
   });
   return { regions, portals, approach, nests };
 }
+// 拖到別處的巢：從餵食區的門到巢口是一條彎管。每一小段是一個長方形，轉彎的地方補一個圓；走道圖一段接一段
+export const BEND_R = PIPE_HALF; const strip = ([ax, ay], [bx, by], h) => { const l = Math.hypot(bx - ax, by - ay) || 1; const nx = -(by - ay) / l * h; const ny = (bx - ax) / l * h; return [[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]]; };
+function bentTube(regions, portals, k, pts, L, [ex, ey], { gx, gy, dx, dy }, room) {
+  const h = PIPE_HALF; const P = [[gx - dx * 2, gy - dy * 2], ...pts, [L.mouth[0] + ex * 3, L.mouth[1] + ey * 3]]; const n = P.length; const rid = (i) => (i === n - 2 ? 'leaf-in' + k : `TB${k}.${i}`);
+  for (let i = 0; i < n - 1; i++) regions.push({ id: rid(i), zone: 'passage', corridor: true, name: '透明管', poly: strip(P[i], P[i + 1], h) });
+  for (let i = 1; i < n - 1; i++) regions.push({ id: `TC${k}.${i}`, zone: 'passage', corridor: true, name: '透明管', poly: turnPoly(P[i], h) });
+  for (let i = 0; i < n - 1; i++) {
+    const [ax, ay] = P[i]; const [bx, by] = P[i + 1]; const l = Math.hypot(bx - ax, by - ay) || 1;
+    portals.push({ id: rid(i), axis: 'n', nx: -(by - ay) / l, ny: (bx - ax) / l, half: h, a: i ? `TC${k}.${i}` : 'outworld', b: i === n - 2 ? room : `TC${k}.${i + 1}`, pa: i ? P[i] : [gx - dx * (PORTAL_IN + 1), gy - dy * (PORTAL_IN + 1)], pb: i === n - 2 ? L.to : P[i + 1] });
+  }
+}
+// 在不在彎管裡
+export function inTube(leaf, x, y, pad = 8) { return placed(leaf).some(({ nest: q }) => q.tube && q.tube.pts.some((p, i) => { if (!i) return false; const [ax, ay] = q.tube.pts[i - 1]; const vx = p[0] - ax; const vy = p[1] - ay; const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy || 1))); return Math.hypot(ax + vx * t - x, ay + vy * t - y) < pad; })); }
 // 轉彎的地方：一個小圓，蟻后也轉得過去
 export const TURN_R = 7.6;
 export const turnPoly = ([x, y], r = TURN_R) => Array.from({ length: 20 }, (_, i) => [x + Math.cos((i / 20) * Math.PI * 2) * r, y + Math.sin((i / 20) * Math.PI * 2) * r]);
@@ -293,13 +313,14 @@ export const turnPoly = ([x, y], r = TURN_R) => Array.from({ length: 20 }, (_, i
 export function outsideLeaf(a, leaf) {
   const O = WORLD.outworld; const m = a.size * 0.62 + 0.5; const all = placed(leaf).map((q) => q.nest.side); const on = all.filter((k) => !isOuter(k));
   if (all.some((k) => { const B = LEAF_BOX[k]; return isOuter(k) && a.x > B.x0 - 14 && a.x < B.x1 + 14 && a.y > B.y0 - 1 && a.y < B.y1 + 1; })) return false;
+  if (inTube(leaf, a.x, a.y)) return false;
   for (const side of on) {
     const B = LEAF_BOX[side]; if (a.x > B.x0 - 1 && a.x < B.x1 + 1 && a.y > B.y0 - 1 && a.y < B.y1 + 1) return false;                         // 葉巢裡
-    const { x, y, dx, dy } = gateOf(side); const u = (a.x - x) * dx + (a.y - y) * dy; const v = Math.abs((a.x - x) * dy) + Math.abs((a.y - y) * dx); const len = Math.abs((B.gate[0] - x) * dx + (B.gate[1] - y) * dy);
+    if (GATE[side].port !== side) continue; const { x, y, dx, dy } = gateOf(side); const u = (a.x - x) * dx + (a.y - y) * dy; const v = Math.abs((a.x - x) * dy) + Math.abs((a.y - y) * dx); const len = Math.abs((B.gate[0] - x) * dx + (B.gate[1] - y) * dy);
     if (u >= -1 && u <= len + 1 && v < (dx ? (side === 'e' ? 40 : 8) : 8)) return false;
   }
   // 覓食區裡，而且身體沒有卡在別的管口
-  return !(a.x > O.x0 + (on.includes('w') ? 0 : m) && a.x < O.x1 - (on.includes('e') ? 0 : m) && a.y > O.y0 && a.y < O.y1 + (on.includes('s') ? 1 : 0));
+  return !(a.x > O.x0 + (on.some((k) => GATE[k].port === 'w') ? 0 : m) && a.x < O.x1 - (on.some((k) => GATE[k].port === 'e') ? 0 : m) && a.y > O.y0 && a.y < O.y1 + (on.some((k) => GATE[k].port === 's') ? 1 : 0));
 }
 
 // 試管可以收走了嗎：全群已住進新巢，而且沒有任何螞蟻的身體還在試管或管口
@@ -324,8 +345,8 @@ export function blocksGate(x, y, scene = 'tube', R = DISH.r) {
   const O = WORLD.outworld; const parts = partsOf(scene);
   for (const side of parts.leaf || '') {      // 通往葉巢的開口
     const g = gateOf(side); if (g.dy && Math.hypot(x - g.x, Math.max(0, g.dy > 0 ? O.y1 - 8 - y : y - O.y0 - 8)) < R + 6) return true;
-    if (side === 'w' && Math.hypot(Math.max(0, x - (O.x0 + 8)), y - g.y) < R + 6) return true;
-    if (side === 'e' && Math.hypot(Math.max(0, O.x1 - 8 - x), y - g.y) < R + 6) return true;
+    if (g.dx < 0 && Math.hypot(Math.max(0, x - (O.x0 + 8)), y - g.y) < R + 6) return true;
+    if (g.dx > 0 && Math.hypot(Math.max(0, O.x1 - 8 - x), y - g.y) < R + 6) return true;
   }
   if (scene !== 'tube') {
     // 右牆的透明管口要留給蟻后通過；試管還在時，左邊的試管口也要留

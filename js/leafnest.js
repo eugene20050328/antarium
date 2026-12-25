@@ -19,6 +19,10 @@ export const LEAF_BOX = {
   W: { x0: -50, y0: -66, x1: 132, y1: 98, gate: [132, 16], dir: [-1, 0] },
 };
 export const SIDE_NAME = { e: '右邊', s: '下方', w: '左邊', n: '上方', E: '右邊外側', W: '左邊外側' };
+// 每一側原本的位置（沒有被拖動的話）。收在倉庫裡的巢以這裡為準
+export const HOME_BOX = Object.fromEntries(Object.entries(LEAF_BOX).map(([k, q]) => [k, { ...q, gate: [...q.gate] }]));
+// 現在擺的地方怎麼叫：拖到別處的巢依實際的方向，例如「左上」。由 useYard 更新
+export const PLACE_NAME = { ...SIDE_NAME };
 // 外側的位置接在哪一座的外面
 export const INNER = { E: 'e', W: 'w' };
 export const OUTER = { e: 'E', w: 'W' };
@@ -29,6 +33,9 @@ export const TOUCH = [
   { p: ['w', 'n'], axis: 'h', a: 326, b: 338, at: [-66, -9] }, { p: ['n', 'e'], axis: 'v', a: -9, b: 3, at: [452, 540] },
   { p: ['e', 'E'], axis: 'h', a: 634, b: 646, at: [3, 167] }, { p: ['W', 'w'], axis: 'h', a: 132, b: 144, at: [-66, 98] },
 ];
+
+// 餵食區牆上的四個門：預設各通往同一側的巢。自由擺放之後，一座巢可以改接別的門（GATE[side]＝這一側的巢用哪個門）
+export const GATE = Object.fromEntries(['e', 's', 'w', 'n'].map((k) => [k, { gate: [...LEAF_BOX[k].gate], dir: [...LEAF_BOX[k].dir], port: k }]));
 
 // ---------- 好幾座巢 ----------
 // 房間代號 R = 第幾座 × 20 ＋ 第幾間。第一座的代號和以前相同（L0～L9）
@@ -50,7 +57,7 @@ export function siteNest(leaf) { const nest = leaf.on === null ? null : leaf.nes
 export const FACING = { e: 'w', w: 'e', n: 's', s: 'n', E: 'E', W: 'W' };
 export function turnNest(nest, side) {
   if (side === nest.home) return nest.rooms;
-  const A = LEAF_BOX[nest.home]; const B = LEAF_BOX[side]; const r1 = (v) => Math.round(v * 10) / 10;
+  const A = HOME_BOX[nest.home]; const B = HOME_BOX[side]; const r1 = (v) => Math.round(v * 10) / 10;
   return nest.rooms.map((q) => ({ ...q, c: [r1(B.x0 + A.x1 - q.c[0]), r1(B.y0 + A.y1 - q.c[1])] }));
 }
 export const PIPE_HALF = 5.25;      // 通道半寬（mm）：蟻后可以走
@@ -174,7 +181,8 @@ export function planLeaf(seed, side, kind = 'open') {
 // 一條短管接在兩座的牆上，兩邊各縫一段通道到最近的房間。回傳 { a, b, t }：兩邊的房間代號與開孔位置；接不到就回傳 null
 const PORT = 8;                     // 牆內側多深的地方轉彎
 const portIn = (T, side, t) => { const d = side === T.p[0] ? T.a - PORT : T.b + PORT; return T.axis === 'h' ? [d, t] : [t, d]; };
-export function touching(sa, sb) { return TOUCH.find((T) => T.p.includes(sa) && T.p.includes(sb)) || null; }
+// apart：其中一座被拖到別的地方，不再相鄰
+export function touching(sa, sb) { return TOUCH.find((T) => T.p.includes(sa) && T.p.includes(sb) && !T.apart) || null; }
 function reachPort(nest, P) {
   const L = { side: nest.side, rooms: nest.rooms.map((q) => ({ ...q, rim: q.rim || rim(q) })), pipes: isOuter(nest.side) ? nest.pipes.filter((p) => p.a >= 0) : nest.pipes }; const out = [];      // 外側的巢就是從這裡進去，沒有另外的入口
   L.rooms.forEach((q, i) => {

@@ -157,13 +157,13 @@ export class LeafDirector {
     const { save, sim } = this; const leaf = save.leaf; const n = leaf.nests.findIndex((q) => q.side && q.out); if (n < 0 || this.beat % 4) return;
     const nest = leaf.nests[n]; const B = LEAF_BOX[nest.side]; let left = save.colony.brood.filter((b) => b.at && b.at[0] === 'L' && nestOf(leaf, +b.at.slice(1)) === nest).length + (leaf.queen !== null && nestOf(leaf, leaf.queen) === nest ? 1 : 0);
     // 入口的透明管和通往別座的短管也要走空（頭和腹部都算），不然收走時會卡在牆裡
-    const pipes = ['leaf-in' + n, ...openDoors(leaf).flatMap((d, k) => (nestOf(leaf, d.a) === nest || nestOf(leaf, d.b) === nest ? ['LD' + k] : []))]; const at = (x, y) => regionAt(sim.geom, x, y) || '';
+    const pipes = ['leaf-in' + n, ...(nest.tube ? nest.tube.pts.flatMap((_, i) => [`TB${n}.${i}`, `TC${n}.${i}`]) : []), ...openDoors(leaf).flatMap((d, k) => (nestOf(leaf, d.a) === nest || nestOf(leaf, d.b) === nest ? ['LD' + k] : []))]; const at = (x, y) => regionAt(sim.geom, x, y) || '';
     for (const a of save.colony.ants) {
       if (a.x > B.x0 - 2 && a.x < B.x1 + 2 && a.y > B.y0 - 2 && a.y < B.y1 + 2) { left++; if (a.caste === 'worker') sim.wake(a.id); continue; }
       if (a.x < B.x0 - 50 || a.x > B.x1 + 50 || a.y < B.y0 - 50 || a.y > B.y1 + 50) continue;
       const c = Math.cos(a.a) * a.size * 0.5; const s = Math.sin(a.a) * a.size * 0.5; if ([[a.x, a.y], [a.x + c, a.y + s], [a.x - c, a.y - s]].some(([x, y]) => pipes.some((p) => { const id = at(x, y); return id === p || (p[0] === 'L' && id.startsWith(p) && !/\d/.test(id[p.length] || '')); }))) { left++; if (a.caste === 'worker') sim.wake(a.id); }
     }
-    if (!left) { finishStore(save, n, now); out.stored = n; out.scene = true; out.changed = true; }
+    if (!left) { out.from = finishStore(save, n, now); out.stored = n; out.scene = true; out.changed = true; }
   }
 
   // ---------- 蟻后搬進來、換到更好的房間 ----------

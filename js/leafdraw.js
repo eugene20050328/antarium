@@ -179,8 +179,15 @@ function clearPipe(ctx, x0, y0, x1, y1, over = 1.4) {
   ctx.fillStyle = 'rgba(232,248,254,0.92)'; R(a, -h - 1.2, b, -h); R(a, h, b, h + 1.2);
   ctx.fillStyle = 'rgba(150,180,192,0.95)'; for (const u of [a, b - 1.6]) { R(u, -h - 2.2, u + 1.6, -h - 0.2); R(u, h + 0.2, u + 1.6, h + 2.2); }
 }
+// 彎管的中心線：在每一個轉折之間畫圓滑的曲線
+export function tubePath(ctx, pts) { ctx.beginPath(); ctx.moveTo(...pts[0]); for (let i = 1; i < pts.length - 1; i++) { const e = i === pts.length - 2 ? pts[i + 1] : [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2]; ctx.quadraticCurveTo(...pts[i], ...e); } if (pts.length === 2) ctx.lineTo(...pts[1]); }
+export function bentPipe(ctx, pts, ghost = false) {
+  const h = PIPE_HALF; ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round'; const st = (w, c, dx = 0, dy = 0) => { ctx.save(); ctx.translate(dx, dy); ctx.lineWidth = w; ctx.strokeStyle = c; tubePath(ctx, pts); ctx.stroke(); ctx.restore(); };
+  if (ghost) { st(2 * h + 3, 'rgba(255,214,96,0.35)'); ctx.setLineDash([5, 3.4]); st(2 * h, 'rgba(255,248,220,0.8)'); ctx.restore(); return; }
+  st(2 * h + 2.4, 'rgba(50,28,5,0.3)', 1, 2.6); st(2 * h + 3, 'rgba(232,248,254,0.95)'); st(2 * h, '#cbbfa6'); st(2 * h - 2.2, '#d5cab2', 0, 0.8); st(0.9, 'rgba(255,255,255,0.75)', -h * 0.42, -h * 0.42); ctx.restore();
+}
 // 覓食區到葉巢的透明管
-export function drawLeafLink(ctx, side) { const [gx, gy] = LEAF_BOX[side].gate; const g = gateOf(side); clearPipe(ctx, g.x + g.dx * O.wall, g.y + g.dy * O.wall, gx, gy, O.wall); }
+export function drawLeafLink(ctx, side, tube = null) { if (tube) { bentPipe(ctx, tube.pts); return; } const [gx, gy] = LEAF_BOX[side].gate; const g = gateOf(side); clearPipe(ctx, g.x + g.dx * O.wall, g.y + g.dy * O.wall, gx, gy, O.wall); }
 
 // 相鄰兩座打通的短管，和兩邊工蟻縫出來的通道
 export function drawDoors(ctx, leaf) {
@@ -273,7 +280,7 @@ export function drawLid(ctx, side, open = 0) {
 // 每一間寫什麼
 export const roomNames = (leaf, n) => { const q = leaf.nests[n]; return q.rooms.slice(0, q.built + (q.site ? 1 : 0)).map((_, i) => ROLE_NAME[roomRole(leaf, refOf(n, i))]); };
 // 名稱、縫了幾片葉子改變時才需要重畫。shares：每一座正在縫的房間縫了幾成
-export const leafKey = (leaf, shares = {}) => (leaf ? placed(leaf).map(({ nest, n }) => `${nest.sig}|${nest.built}|${nest.site ? floor((shares[n] || 0) * 40) : '-'}${nest.out ? 'x' : ''}`).join('/') + `|${leaf.queen}|${leaf.next}|${leaf.go}|${openDoors(leaf).length}` : '');
+export const leafKey = (leaf, shares = {}) => (leaf ? placed(leaf).map(({ nest, n }) => `${nest.sig}${nest.off ? '@' + nest.off + (nest.tube ? nest.tube.port : '') : ''}|${nest.built}|${nest.site ? floor((shares[n] || 0) * 40) : '-'}${nest.out ? 'x' : ''}`).join('/') + `|${leaf.queen}|${leaf.next}|${leaf.go}|${openDoors(leaf).length}` : '');
 
 // 會動的葉子每一幀都要畫：先各畫成一張小圖，之後只貼圖；影子另外畫，轉向時方向才對
 function sprite(p, stem, k) {

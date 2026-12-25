@@ -7,7 +7,7 @@
 //   工蟻死亡、咬下一份肉、放進巢裡都是「發生當下改一次」，重開只會接著做，不會重算。
 // ・只在遊戲開著、橫放、沒有暫停時推進。播放速度只影響這裡和畫面上的走動，不影響日常成長。
 import { HUNT, WORLD, ANT_MOTION, dishOf, preyOf } from './config.js';
-import { flatAt, has, theYard } from './yard.js';
+import { HOLE, flatAt, has, theYard } from './yard.js';
 import { gateOf, zoneAt, larderSlot, sceneOf, partsOf } from './geometry.js';
 import { LEAF_BOX, builtRefs, nestAtPoint, roomAt, roomRole } from './leafnest.js';
 import { wrapAngle } from './sim.js';
@@ -363,8 +363,8 @@ export class HuntDirector {
   // 蟑螂：離得最近、躲得進去的地方。大石頭底下，或小植物的葉子下（頭和背在葉子底下，尾巴露出來）。i 的編號和 yardHoles 相同：石頭在前、植物在後
   nook() {
     const yard = theYard(); if (!yard) return null; const H = this.save.hunt; const [x, y] = H.seg[0]; let best = null;
-    const n = has(yard, 'stones') ? yard.at.stones.length : 0; const see = ([u, v, r], i, leafy) => { const q = { i, leafy, x: O.x0 + u, y: O.y0 + v, r: leafy ? r * 0.55 : r }; const d = Math.hypot(q.x - x, q.y - y); if (d < 70 && (!best || d < best.d)) best = { ...q, d }; };
-    if (n) yard.at.stones.forEach((q, i) => { if (q[2] >= HUNT.slab) see(q, i, false); }); if (has(yard, 'plants')) yard.at.plants.forEach((q, i) => see(q, n + i, true)); return best;
+const see = ([u, v, r], i, leafy) => { const q = { i, leafy, x: O.x0 + u, y: O.y0 + v, r }; const d = Math.hypot(q.x - x, q.y - y); if (d < 70 && (!best || d < best.d)) best = { ...q, d }; };
+    let n = 0; for (const [k, m] of HOLE) if (has(yard, k)) { yard.at[k].forEach((q, i) => { if (k !== 'stones' || q[2] >= HUNT.slab) see([q[0], q[1], q[2] * m], n + i, k !== 'stones'); }); n += yard.at[k].length; } return best;
   }
   goUnder(q) {
     const { P } = this; const H = this.save.hunt; const t = Math.atan2(q.y - H.seg[0][1], q.x - H.seg[0][0]); H.under = q.i;
