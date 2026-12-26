@@ -7,6 +7,8 @@ import { REFUSE, WORLD, dishOf } from './config.js';
 import { flatAt, theYard } from './yard.js';
 import { gateOf, larders, larderSlot, partsOf, pilePoint, sceneOf, siteInfo, zoneAt, inCorridor } from './geometry.js';
 import { fnv1a } from './util.js';
+import { isAtta } from './species.js';
+import { placed } from './leafnest.js';
 
 const O = WORLD.outworld; const N = WORLD.acrylic; const T = WORLD.tube;
 const { cos, sin, hypot, max, min, sqrt } = Math; const TAU = Math.PI * 2;
@@ -28,6 +30,7 @@ export const pileRadius = (n) => REFUSE.gap * sqrt(max(1, n)) + 1.6;
 // 第 n 格的位置：由中心往外排，每一件稍微歪一點
 export function heapPoint(at, n) {
   const r = REFUSE.gap * sqrt(n + 0.35); const t = n * 2.39996 + 0.6;
+  if (at[0] < O.x0 || at[0] > O.x1 || at[1] < O.y0 || at[1] > O.y1) return { x: r2(at[0] + cos(t) * r * 1.12), y: r2(at[1] + sin(t) * r * 0.84), r: r2(wrap(n * 1.93)) };      // 切葉蟻的垃圾房在巢裡
   return { x: r2(max(O.x0 + 2.4, min(O.x1 - 2.4, at[0] + cos(t) * r * 1.08))), y: r2(max(O.y0 + 2.4, min(O.y1 - 2.4, at[1] + sin(t) * r * 0.92))), r: r2(wrap(n * 1.93)) };
 }
 
@@ -40,7 +43,9 @@ function gatesOf(scene) {
 const clearOf = (p, gates, feeders) => min(...gates.map((g) => hypot(g[0] - p[0], g[1] - p[1])), Infinity) - REFUSE.offGate >= 0 && ['sugar', 'water'].every((k) => hypot(feeders[k].x - p[0], feeders[k].y - p[1]) >= dishOf(feeders[k]).r + REFUSE.offDish) && (!theYard() || flatAt(p[0], p[1], 9));
 // 螞蟻選離出入口和食物最遠的角落。原本的位置還可以就不換；換位置時原本那一堆會重新搬過去
 export function ensurePlace(save, scene = sceneOf(save)) {
-  const R = save.refuse; const gates = gatesOf(scene); if (R.at && clearOf(R.at, gates, save.feeders)) return false;
+  const R = save.refuse; const room = isAtta(save) && save.leaf ? placed(save.leaf).map(({ nest }) => nest).find((q) => q.kind === 'soil' && q.built > 2 && !q.out) : null;
+  if (room) { const [x, y] = room.rooms[2].c; if (R.at && R.at[0] === x && R.at[1] === y) return false; R.at = [x, y]; for (const w of R.items) w.n = null; return true; }      // 切葉蟻：挖好垃圾房就搬進去
+  const gates = gatesOf(scene); if (R.at && clearOf(R.at, gates, save.feeders)) return false;
   const e = REFUSE.inset; let best = null;
   for (const [x, y, k] of [[O.x0 + e, O.y0 + e, 1], [O.x1 - e, O.y0 + e, 1], [O.x0 + e, O.y1 - e, 1], [O.x1 - e, O.y1 - e, 1], [(O.x0 + O.x1) / 2, O.y0 + e, 0.7], [(O.x0 + O.x1) / 2, O.y1 - e, 0.7], [O.x0 + e, (O.y0 + O.y1) / 2, 0.7], [O.x1 - e, (O.y0 + O.y1) / 2, 0.7]]) {
     const g = min(60, ...gates.map((q) => hypot(q[0] - x, q[1] - y))); const f = min(...['sugar', 'water'].map((d) => hypot(save.feeders[d].x - x, save.feeders[d].y - y) - dishOf(save.feeders[d]).r));
@@ -51,6 +56,12 @@ export function ensurePlace(save, scene = sceneOf(save)) {
   return true;
 }
 
+// 挖出來的土堆在哪裡：離巢口近、不擋路、不壓到水和垃圾堆的角落。回傳 [x, y, 最多畫幾顆]
+export function dirtSpot(save, scene = sceneOf(save)) {
+  const gates = gatesOf(scene); const big = O.x1 - O.x0 > 120; const most = big ? 150 : 46; const e = big ? 18 : 11.5; let best = null; const mid = [(O.x0 + O.x1) / 2, (O.y0 + O.y1) / 2];
+  for (const x of [O.x0 + e, mid[0], O.x1 - e]) for (const y of [O.y0 + e, mid[1], O.y1 - e]) { const g = min(...gates.map((q) => hypot(q[0] - x, q[1] - y))); const f = min(...['sugar', 'water'].map((k) => hypot(save.feeders[k].x - x, save.feeders[k].y - y) - dishOf(save.feeders[k]).r)); const w = save.refuse.at ? hypot(save.refuse.at[0] - x, save.refuse.at[1] - y) : 99; const score = -g * 0.4 - (g < e + 8 ? 200 : 0) - (f < e + 3 ? 150 - f : 0) - (w < e + 9 ? 90 : 0) - (theYard() && !flatAt(x, y, 7) ? 60 : 0) - (x === mid[0] && y === mid[1] ? 40 : 0); if (!best || score > best[3]) best = [x, y, most, score]; }
+  return best;
+}
 // 換了餵食區：整堆跟著搬到新的角落，不必一件一件重搬
 export function moveHeap(save) {
   const R = save.refuse; const kept = piled(save).map((w) => [w, w.n]); R.at = null; if (!R.items.length) return; ensurePlace(save); for (const [w, n] of kept) { w.n = n; Object.assign(w, heapPoint(R.at, n)); }

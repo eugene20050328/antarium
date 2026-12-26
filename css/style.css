@@ -445,6 +445,9 @@ body.portrait .rotate-overlay { display: flex; }
 .table-card .good { color: var(--ok); font-weight: 700; }
 .table-card::after { content: ""; position: absolute; left: var(--tail, 50%); bottom: -7px; margin-left: -8px; border: 8px solid transparent; border-top-color: var(--card); border-bottom: 0; }
 .room-hint { left: 50%; bottom: calc(12px + var(--sb)); transform: translateX(-50%); padding: 9px 18px; font-size: 13.5px; font-weight: 700; white-space: nowrap; pointer-events: none; }
+.room-table { left: calc(10px + var(--sl)); bottom: calc(12px + var(--sb)); padding: 9px 15px; min-height: 44px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
+.nowrap { white-space: nowrap; }
+.room-table small { display: block; font-size: 11.5px; font-weight: 600; opacity: 0.72; }
 .room-reset { right: calc(10px + var(--sr)); bottom: calc(12px + var(--sb)); border-radius: 50%; }
 /* 在房間時收起近看的介面；各自原本的顯示狀態不變，回到桌子就恢復 */
 body.in-room #stage, body.in-room #hud, body.in-room #toolbar, body.in-room #huntBar, body.in-room #corner, body.in-room #selCard, body.in-room #needsChip { display: none !important; }

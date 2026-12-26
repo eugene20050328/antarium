@@ -4,6 +4,8 @@ import { icon } from './icons.js';
 import { drawAnt } from './render.js';
 import { dayOf, roster, whyText } from './journal.js';
 import * as Life from './life.js';
+import { ATTA_SHAPE, isAtta } from './species.js';
+import { attaStill, drawLeafBit } from './attadraw.js';
 
 const NS = 'http://www.w3.org/2000/svg'; const { cos, sin, max, min, round, floor, ceil } = Math;
 const el = (name, attrs, ...kids) => { const e = document.createElementNS(NS, name); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); e.append(...kids.filter((k) => k !== null).map((k) => (typeof k === 'string' ? document.createTextNode(k) : k))); return e; };
@@ -22,8 +24,25 @@ const FACTS = {
     rows: [['分布', '台灣、東南亞、沖繩、澳洲北部'], ['環境', '低海拔的疏林、灌叢、草地、農地，還有紅樹林邊'], ['築巢', '多半在樹和灌木的低枝上，用幼蟲吐的絲把葉子縫起來'], ['一窩', '兩百多到一萬隻，常有好幾隻蟻后'], ['食物', '蜜露、植物汁液、小昆蟲'], ['體長', '工蟻 5～8 公釐，蟻后約 9 公釐'], ['習性', '沒有兵蟻；受驚時腹部往前翹']],
     source: '資料：AntWiki、Wong 與 Guénard（Asian Myrmecology 13）、花蓮縣第 65 屆科展',
   },
+  'atta-cephalotes': {
+    name: '切葉蟻', sci: 'Atta cephalotes', castes: [['queen', 22, '蟻后', '一窩一隻'], ['major', 14, '兵蟻', '守門、打架'], ['media', 8, '中型工蟻', '剪葉子、扛葉子'], ['minim', 3, '微型工蟻', '照顧蘑菇、幼蟲']],
+    rows: [['分布', '墨西哥到南美洲'], ['環境', '熱帶雨林'], ['築巢', '挖在土裡，一間一間的房間，用通道連起來'], ['食物', '自己種的蘑菇；葉子是拿來養蘑菇的'], ['一窩', '可以到幾百萬隻，只有一隻蟻后'], ['體長', '工蟻 2～14 公釐，差了七倍'], ['習性', '有專門的垃圾房；最小的工蟻會坐在葉子上回家']],
+    source: '資料：San Diego Zoo、堪薩斯大學、Antstore 飼養資料',
+  },
 };
+// 四個階級，同一個比例
+function castes(F, w, ht) {
+  const H = min(ht, 340); const f = max(11, min(15, w / 16)); const k = min(w * 0.58 / 30, (H - 26) / 47); const row = F.castes.map(([, L]) => max(L * 0.96 * k, f * 2.6)); const gap = max(0, (H - 24 - row.reduce((a, b) => a + b, 0)) / 4);
+  return canvas(w, H, (g) => {
+    let y = 0; F.castes.forEach(([kind, L, name, what], i) => {
+      const S = ATTA_SHAPE[kind]; const m = y + row[i] / 2; const cx = w * 0.29 - (S.mandible - S.gaster.c - S.gaster.rx) / 2 * L * k; attaStill(g, cx, m, -0.1, L * k, kind); if (kind === 'media') drawLeafBit(g, cx + 0.74 * L * k, m - 0.08 * L * k, -0.2, L * k * 0.8, 1);
+      g.fillStyle = '#46371f'; g.font = `700 ${f}px ${FONT}`; g.fillText(name, w * 0.61, m - 1); g.font = `${f - 2}px ${FONT}`; g.fillStyle = '#7a6748'; g.fillText(what, w * 0.61, m + f + 1); y += row[i] + gap;
+    });
+    const yy = H - 6; g.strokeStyle = '#46371f'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(2, yy); g.lineTo(2 + 10 * k, yy); g.moveTo(2, yy - 4); g.lineTo(2, yy + 4); g.moveTo(2 + 10 * k, yy - 4); g.lineTo(2 + 10 * k, yy + 4); g.stroke(); g.fillStyle = '#46371f'; g.font = `${f - 1}px ${FONT}`; g.fillText('10 公釐', 8 + 10 * k, yy + 4);
+  });
+}
 function species(s, w, ht) {
+  if (FACTS[s.colony.species] && FACTS[s.colony.species].castes) { const F = FACTS[s.colony.species]; return [[castes(F, w, ht)], facts(F)]; }
   const F = FACTS[s.colony.species] || FACTS['polyrhachis-dives']; const k = min(19, w / 14.2, ht / 18.4); const W = w; const H = min(ht, k * 18.6);
   const pic = canvas(W, H, (g) => {
     const x = W * 0.46; portrait(g, x, k * 6, -0.42, F.queen, 'queen', k); portrait(g, x, k * 13.2, -0.3, F.worker, 'worker', k, 0.6); const f = max(11, k * 0.72); g.fillStyle = '#46371f'; g.font = `700 ${f + 1}px ${FONT}`; g.fillText('蟻后', 0, f + 4); g.fillText('工蟻', 0, k * 10.2);
@@ -31,8 +50,9 @@ function species(s, w, ht) {
     tag(x - k * 1.4, k * 13.7, x - k * 2.7, k * 16.3, '金色細毛', true); tag(x + k * 0.1, k * 13, x + k * 2.4, k * 16.3, '背上有棘刺');
     const r = W - 4; const y = H - 5; g.strokeStyle = '#46371f'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(r - 5 * k, y); g.lineTo(r, y); g.moveTo(r - 5 * k, y - 4); g.lineTo(r - 5 * k, y + 4); g.moveTo(r, y - 4); g.lineTo(r, y + 4); g.stroke(); g.fillStyle = '#46371f'; g.textAlign = 'right'; g.fillText('5 公釐', r - 5 * k - 6, y + 4);
   });
-  return [[pic], [h('h3', { class: 'book-title' }, F.name, h('i', {}, F.sci)), h('dl', { class: 'facts' }, ...F.rows.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])), h('p', { class: 'book-src' }, F.source)]];
+  return [[pic], facts(F)];
 }
+const facts = (F) => [h('h3', { class: 'book-title' }, F.name, h('i', {}, F.sci)), h('dl', { class: 'facts' }, ...F.rows.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])), h('p', { class: 'book-src' }, F.source)];
 
 const nice = (v, list) => list.find((q) => q >= v) || list[list.length - 1];
 // 每天的工蟻數（最右邊是現在），加上重要時刻的編號
@@ -50,8 +70,8 @@ function chart(s, w, ht, marks, now) {
 function growth(s, w, ht) {
   const now = Date.now(); const J = s.journal; const L = s.life; const R = L.stats.hunts; const list = J.moments.map((m, i) => ({ ...m, n: i + 1 }));
   const tile = (ic, a, b) => h('div', { class: 'book-tile' }, icon(ic, 17), h('small', {}, a), h('b', {}, b));
-  const left = [h('h3', {}, '工蟻數量'), chart(s, w, max(120, ht - 112), list.filter((m) => m.d).map((m) => [m.n, (m.t - L.origin - L.pausedMs) / 86400000]), now), h('div', { class: 'book-tiles' }, tile('egg', '羽化', String(L.stats.eclosed)), tile('hunt', '捕獵', `${R.won} 次`), tile('ant', '犧牲', String(R.lost)))];
-  const right = [h('h3', {}, '重要時刻'), list.length ? h('div', { class: 'moments' }, ...list.map((m) => h('div', { class: 'moment' }, h('span', { class: 'n' }, String(m.n)), h('div', {}, h('b', {}, m.x), h('small', {}, m.d ? `第 ${m.d} 天` : '更早', m.a ? h('em', {}, icon('moon', 12), '你不在時發生') : null, m.s ? h('span', {}, m.s) : null))))) : h('p', { class: 'small muted' }, '還沒有。第一顆卵、第一隻新工蟻、第一次打獵都會記在這裡。')];
+  const left = [h('h3', {}, '工蟻數量'), chart(s, w, max(120, ht - 112), list.filter((m) => m.d).map((m) => [m.n, (m.t - L.origin - L.pausedMs) / 86400000]), now), h('div', { class: 'book-tiles' }, tile('egg', '羽化', String(L.stats.eclosed)), isAtta(s) ? tile('leaf', '搬回葉子', String(round(L.stats.delivered.sugar))) : tile('hunt', '捕獵', `${R.won} 次`), isAtta(s) ? tile('cross', '死亡', String(L.stats.diedWorkers)) : tile('ant', '犧牲', String(R.lost)))];
+  const right = [h('h3', {}, '重要時刻'), list.length ? h('div', { class: 'moments' }, ...list.map((m) => h('div', { class: 'moment' }, h('span', { class: 'n' }, String(m.n)), h('div', {}, h('b', {}, m.x), h('small', {}, m.d ? `第 ${m.d} 天` : '更早', m.a ? h('em', {}, icon('moon', 12), '你不在時發生') : null, m.s ? h('span', {}, m.s) : null))))) : h('p', { class: 'small muted' }, '還沒有。第一顆卵、第一隻新工蟻都會記在這裡。')];
   return [left, right];
 }
 function ants(s, act) {

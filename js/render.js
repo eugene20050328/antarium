@@ -4,14 +4,17 @@
 // 試管的濕棉、棉塞位置與可走區域都來自同一份設定（config.js 的 WORLD.tube → geometry.js）。
 import { DESK, WORLD, MAX_DPR, HUNT, REFUSE, YARD, dishOf, preyOf } from './config.js';
 import { gradAt, heightAt, liftAt, theYard, holeAt, useYard } from './yard.js';
-import { homeTube, yardBox } from './place.js';
+import { turnRooms, yardBox } from './place.js';
 import { drawBowl, drawHillAnt, drawPond, coverOver, drawYardGround, stoneOver } from './yarddraw.js';
 import { drawGap, drawInsect, drawUnder } from './preydraw.js';
-import { deskRect, gateOf, siteInfo, sceneOf, partsOf, larders, leafLarders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
-import { dishCap, nestShare, sewInfo } from './life.js';
-import { LEAF_BOX, isOuter, nestAtPoint, placed } from './leafnest.js';
-import { pileRadius, piled } from './refuse.js';
-import { bentPipe, drawDoors, drawShade, drawLeafNest, drawLeafLink, drawLid, drawSewing, drawSilk, leafKey, roomNames } from './leafdraw.js';
+import { drawBranch, drawDirt, setGarden } from './soildraw.js';
+import { attaNow, casteOf, isAtta } from './species.js';
+import { LEG_COLOR, attaFeelers, attaFront, attaGaster, attaLegs, drawLeafBit, drawPellet } from './attadraw.js';
+import { deskRect, shapeOf, gateOf, siteInfo, sceneOf, partsOf, larders, leafLarders, larderSlot, nestRooms, nestCorridors, plasterRooms, plasterTunnels } from './geometry.js';
+import { dirtCount, dishCap, nestShare, sewInfo } from './life.js';
+import { GATE, LEAF_BOX, nestAtPoint, placed } from './leafnest.js';
+import { dirtSpot, pileRadius, piled } from './refuse.js';
+import { drawDoors, drawEnds, drawLinks, drawShade, drawLeafNest, drawLeafLink, drawLid, drawSewing, drawSilk, leafKey, roomNames } from './leafdraw.js';
 // 每一座正在縫的房間縫了幾成
 export const sharesOf = (leaf) => Object.fromEntries(placed(leaf).filter((q) => q.nest.site).map((q) => [q.n, nestShare(q.nest)]));
 import { seededRandom, fnv1a } from './util.js';
@@ -65,7 +68,7 @@ export class Renderer {
   ensureLayers(scene = 'tube', labels = true, leaf = null, shares = {}) {
     const c = this.cam; const P = partsOf(scene);
     const open = P.acrylic; const duo = P.plaster; const tube = P.tube; const fast = !!leaf && this.fast;
-    const V = this.arrange || null; const key = `${V ? 'A' + V.key : ''}${scene}${labels ? '+' : '-'}${fast ? 'f' : ''}${leafKey(leaf, shares)}|${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
+    const V = this.arrange || null; const dirt = attaNow() ? this.dirt : null; const key = `${dirt ? 'D' + dirt : ''}${V ? 'A' + V.key : ''}${scene}${labels ? '+' : '-'}${fast ? 'f' : ''}${leafKey(leaf, shares)}|${this.cv.width}x${this.cv.height}|${c.cx.toFixed(3)},${c.cy.toFixed(3)},${c.scale.toFixed(4)}`;
     if (this.back.key === key) return;
     const s = c.scale;
     const b = this.back.ctx;
@@ -74,12 +77,13 @@ export class Renderer {
     this.worldTransform(b);
     const [vx0, vy0] = c.screenToWorld(0, 0); const [vx1, vy1] = c.screenToWorld(c.vw, c.vh);
     drawDesk(b, this.grain, s, V ? { x0: DESK.x0 - 900, y0: DESK.y0 - 700, x1: DESK.x1 + 900, y1: DESK.y1 + 700 } : deskRect(scene, leaf));
-    if (!V || !V.yard) drawOutworld(b, s, this.dpr, this.sand, open, tube, P.leaf || '', { fast, view: [vx0, vy0, vx1, vy1] });
+    if (!V || !V.yard) drawOutworld(b, s, this.dpr, this.sand, open, tube, V && V.bare ? '' : P.leaf || '', { fast, view: [vx0, vy0, vx1, vy1] });
+    if (dirt && (!V || !V.yard)) drawDirt(b, dirt, dirt[2]);
     if (tube && !P.plug) drawLoosePlug(b, this.fibers);
     if (open) { drawNest(b, s, this.dpr, labels); drawLink(b); }
     if (leaf) {
-      for (const { nest, n } of placed(leaf)) { drawLeafNest(b, nest, s, this.dpr, { names: labels ? roomNames(leaf, n) : null, share: shares[n] || 0, fast }); if (!isOuter(nest.side) && !(V && V.yard)) drawLeafLink(b, nest.side, nest.tube); }
-      drawDoors(b, leaf);
+      for (const { nest, n } of placed(leaf)) drawLeafNest(b, nest, s, this.dpr, { names: labels ? roomNames(leaf, n) : null, share: shares[n] || 0, fast });
+      if (!(V && V.bare)) drawLinks(b, leaf);
       for (const { nest } of placed(leaf)) if (nest.kind === 'dark') drawShade(b, nest);
     }
     if (duo) { drawPlaster(b, s, this.dpr, labels); drawLink2(b); }
@@ -89,8 +93,8 @@ export class Renderer {
     f.clearRect(0, 0, this.front.c.width, this.front.c.height);
     this.worldTransform(f);
     const sides = P.leaf || ''; const own = !P.yard;                    // 大餵食區是新的，牆上沒有舊的開孔
-    if (tube) drawTubeFront(f, s, this.fibers, !P.plug); else if (own && !sides.includes('w')) drawCork(f);
-    const right = own && !!leaf && !open && this.hole && !sides.includes('e'); if (right) drawCorkRight(f);      // 壓克力巢收走後，右牆的開孔也封住
+    if (tube) drawTubeFront(f, s, this.fibers, !P.plug); else if (own && !usesDoor(sides, 'w') && !attaNow()) drawCork(f);
+    const right = own && !!leaf && !open && this.hole && !usesDoor(sides, 'e'); if (right) drawCorkRight(f);      // 壓克力巢收走後，右牆的開孔也封住
     if (open) drawNestGloss(f);
     if (duo) drawPlasterGloss(f);
     // 三塊互不重疊：試管（或塞子）、壓克力巢與透明管、石膏巢
@@ -102,23 +106,28 @@ export class Renderer {
     this.back.key = key; this.front.key = key;
   }
 
-  // 擺放模式：沒在動的照常畫，拿起來的那一座（或餵食區）跟著手指，管子畫出會怎麼接
+  // 切葉蟻的土堆：在哪裡、畫幾顆。位置只在擺法或盤子改變時重算
+  dirtOf(save) { const k = [sceneOf(save), save.feeders.sugar.x, save.feeders.sugar.y, save.feeders.water.x, save.feeders.water.y, save.refuse.at].join(); if (this.dirtKey !== k) { this.dirtKey = k; this.dirtAt = dirtSpot(save); } const [x, y, most] = this.dirtAt; return [x, y, Math.min(most, Math.floor(dirtCount(save) / 3) * 3)]; }
+  // 擺放模式：拿起來的那一座（或餵食區）跟著手指，所有的管子照「放在這裡會怎麼接」即時畫出來
   drawArrange(A, lid = 1) {
-    A.think(); const D = A.save; useYard(D); const { ctx, cam } = this; const s = cam.scale; const d = A.drag; const hide = d ? d.ids : []; const yard = !!d && d.what === 'yard'; const live = !d || Math.hypot(...d.by) >= 1.5; const scene = sceneOf(D);
-    this.arrange = { key: `${A.v}|${hide}|${yard}`, yard }; const leaf = { ...D.leaf, nests: D.leaf.nests.map((q, i) => (hide.includes(i) ? { ...q, side: null } : q)), doors: D.leaf.doors.filter((q) => ![q.a, q.b].some((R) => hide.includes(Math.floor(R / 20)))) };
-    this.fast = true; try { this.ensureLayers(scene, false, leaf, {}); } finally { this.fast = false; } this.arrange = null;
+    A.think(); const D = A.save; useYard(D); if (isAtta(D)) { setGarden(D); this.dirt = this.dirtOf(D); } const { ctx, cam } = this; const s = cam.scale; const d = A.drag; const yard = !!d && d.what === 'yard'; const hold = d && !yard ? d.what : -1; const plan = d && d.plan; const look = d && d.look; const all = placed(D.leaf);
+    const FLAG = { to: -1, pts: [], a: { w: [0, 0], d: [0, 0] }, b: { w: [0, 0], d: [0, 0], R: -1 } }; const flip = D.leaf.nests.map((q, i) => !!look && !!look.D.leaf.nests[i].turn !== !!q.turn); const nests = D.leaf.nests.map((q, i) => (!d ? q : { ...q, ...(flip[i] && i !== hold ? { turn: !q.turn, rooms: turnRooms(q.rooms, LEAF_BOX[q.side]) } : {}), ...(q.kind === 'soil' ? {} : { tube: (look ? look.D.leaf.nests[i].tube : q.tube) ? FLAG : undefined }) })); const leaf = { ...D.leaf, nests: nests.map((q, i) => (i === hold ? { ...q, side: null } : q)) };
+    this.arrange = { key: d ? `${A.v}|${hold}|${yard}|${nests.map((q, i) => (q.tube ? 1 : 0) + (flip[i] ? 2 : 0)).join('')}` : `${A.v}`, yard, bare: !!d }; this.fast = true; try { this.ensureLayers(sceneOf(D), false, leaf, {}); } finally { this.fast = false; } this.arrange = null;
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(this.back.c, 0, 0); this.worldTransform(ctx); const O2 = WORLD.outworld; const inYard = (a) => a.x > O2.x0 && a.x < O2.x1 && a.y > O2.y0 && a.y < O2.y1; const inBox = (a, n) => { const B = LEAF_BOX[D.leaf.nests[n].side]; return a.x > B.x0 && a.x < B.x1 && a.y > B.y0 && a.y < B.y1; };
-    const dishes = () => { for (const k of ['sugar', 'water']) drawDish(ctx, k, D.feeders[k], D.food, false, s, dishCap(D, k)); }; const ants = (want) => { for (const a of D.colony.ants) if (want(a)) { const pose = A.sim.pose(a.id); if (inYard(a) && raise(a) !== a) drawAnt(ctx, raise(a), s, false, pose && { ...pose, gy: pose.gy - liftAt(pose.gx, pose.gy), ga: tilt(pose.gx, pose.gy, pose.ga) }); else drawAnt(ctx, a, s, false, pose); } };
-    drawAnt.crowd = true; if (!yard) dishes(); ants((a) => (inYard(a) ? !yard : !hide.some((n) => inBox(a, n)) && (!yard || placed(D.leaf).some(({ n }) => inBox(a, n)))));
-    const shut = (n) => { const q = D.leaf.nests[n]; if (q.kind === 'dark') drawLid(ctx, q.side, lid); }; for (const { n } of placed(leaf)) shut(n);
-    const frame = (B, c, w = 2) => { ctx.save(); ctx.strokeStyle = c; ctx.lineWidth = w / s; ctx.setLineDash([7 / s, 5 / s]); ctx.strokeRect(B.x0 - 3, B.y0 - 3, B.x1 - B.x0 + 6, B.y1 - B.y0 + 6); ctx.restore(); }; const grip = (B, c) => { const x = (B.x0 + B.x1) / 2; const y = (B.y0 + B.y1) / 2; const r = 15 / s; ctx.save(); ctx.fillStyle = 'rgba(60,40,16,0.72)'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = c; ctx.lineWidth = 2 / s; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; for (let k = 0; k < 4; k++) { ctx.save(); ctx.translate(x, y); ctx.rotate(k * Math.PI / 2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(r * 0.62, 0); ctx.moveTo(r * 0.38, -r * 0.22); ctx.lineTo(r * 0.62, 0); ctx.lineTo(r * 0.38, r * 0.22); ctx.stroke(); ctx.restore(); } ctx.restore(); };
-    const YB = yardBox(); if (!d) { for (const { nest } of placed(D.leaf)) { frame(LEAF_BOX[nest.side], 'rgba(255,246,220,0.75)'); if (!isOuter(nest.side)) grip(LEAF_BOX[nest.side], '#fff3cf'); } frame(YB, 'rgba(255,246,220,0.75)'); grip(YB, '#fff3cf'); return; }
-    // 拿在手上的
-    const bad = !!d.why; const by = d.at || d.by; const tone = bad ? '#ff7a5c' : '#ffd65f'; if (d.plan && live) { if (yard) { ctx.save(); ctx.translate(...by); for (const [n, m] of Object.entries(d.plan.moves)) if (m.tube) bentPipe(ctx, m.tube.pts, true); else bentPipe(ctx, homeTube(m.side), true); ctx.restore(); } else if (d.plan.tube) bentPipe(ctx, d.plan.tube.pts, true); }
-    ctx.save(); ctx.translate(...by); if (d.turn) { ctx.translate(...d.c); ctx.rotate(Math.PI); ctx.translate(-d.c[0], -d.c[1]); } ctx.save(); ctx.globalAlpha = 0.24; ctx.fillStyle = '#2a1804'; const lift = 7; const up = d.turn ? -1 : 1; for (const B of yard ? [YB] : hide.map((n) => LEAF_BOX[D.leaf.nests[n].side])) ctx.fillRect(B.x0 + lift * up, B.y0 + lift * 1.4 * up, B.x1 - B.x0, B.y1 - B.y0); ctx.restore();
-    if (yard) { drawOutworld(ctx, s, this.dpr, this.sand, false, false, '', { fast: true }); dishes(); ants(inYard); frame(YB, tone, 3); }
-    else { for (const n of hide) { drawLeafNest(ctx, D.leaf.nests[n], s, this.dpr, { fast: true }); } ants((a) => !inYard(a) && hide.some((n) => inBox(a, n))); for (const n of hide) { shut(n); frame(LEAF_BOX[D.leaf.nests[n].side], tone, 3); } } ctx.restore();
-    if (bad) { const B = yard ? YB : LEAF_BOX[D.leaf.nests[d.what].side]; const x = (B.x0 + B.x1) / 2 + by[0]; const y = (B.y0 + B.y1) / 2 + by[1]; ctx.save(); ctx.font = `700 ${15 / s}px sans-serif`; const w = ctx.measureText(d.why).width; ctx.fillStyle = 'rgba(150,44,24,0.92)'; ctx.beginPath(); ctx.rect(x - w / 2 - 10 / s, y - 14 / s, w + 20 / s, 28 / s); ctx.fill(); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(d.why, x, y); ctx.restore(); }
+    const dishes = () => { for (const k of ['sugar', 'water']) drawDish(ctx, k, D.feeders[k], D.food, false, s, dishCap(D, k)); }; const ants = (want) => { for (const a of D.colony.ants) if (want(a)) { const pose = A.sim.pose(a.id); if (inYard(a) && raise(a) !== a) drawAnt(ctx, raise(a), s, false, pose && { ...pose, gy: pose.gy - liftAt(pose.gx, pose.gy), ga: tilt(pose.gx, pose.gy, pose.ga) }); else drawAnt(ctx, a, s, false, pose); } }; drawAnt.crowd = true;
+    const shut = (n) => { const q = D.leaf.nests[n]; if (q.kind === 'dark') drawLid(ctx, q.side, lid); }; const frame = (B, c, w = 2) => { ctx.save(); ctx.strokeStyle = c; ctx.lineWidth = w / s; ctx.setLineDash([7 / s, 5 / s]); ctx.strokeRect(B.x0 - 3, B.y0 - 3, B.x1 - B.x0 + 6, B.y1 - B.y0 + 6); ctx.restore(); }; const grip = (B, c) => { const x = (B.x0 + B.x1) / 2; const y = (B.y0 + B.y1) / 2; const r = 15 / s; ctx.save(); ctx.fillStyle = 'rgba(60,40,16,0.72)'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = c; ctx.lineWidth = 2 / s; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; for (let k = 0; k < 4; k++) { ctx.save(); ctx.translate(x, y); ctx.rotate(k * Math.PI / 2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(r * 0.62, 0); ctx.moveTo(r * 0.38, -r * 0.22); ctx.lineTo(r * 0.62, 0); ctx.lineTo(r * 0.38, r * 0.22); ctx.stroke(); ctx.restore(); } ctx.restore(); };
+    const YB = yardBox(); if (!d) { dishes(); ants(() => true); for (const { n } of all) shut(n); for (const { nest } of all) { frame(LEAF_BOX[nest.side], 'rgba(255,246,220,0.75)'); grip(LEAF_BOX[nest.side], '#fff3cf'); } frame(YB, 'rgba(255,246,220,0.75)'); grip(YB, '#fff3cf'); return; }
+    // 拿在手上的：別座先畫好，再畫影子和它自己、管子（放不下的地方不畫它的管子），最後是它裡面的螞蟻
+    const bad = !!d.why; const by = d.at || d.by; const tone = bad ? '#ff7a5c' : '#ffd65f'; const HB = yard ? YB : LEAF_BOX[D.leaf.nests[hold].side]; // 遠看的螞蟻小圖直接給完整的座標轉換（drawAnt.base），所以移動和轉半圈也要告訴它：s 是負的就是轉半圈
+    const shift = (dx, dy, f, k = 1) => { const b = drawAnt.base; drawAnt.base = { s: b.s * k, x: b.x + b.s * dx, y: b.y + b.s * dy }; ctx.save(); ctx.translate(dx, dy); if (k < 0) ctx.rotate(Math.PI); f(); ctx.restore(); drawAnt.base = b; };
+    const held = (f) => shift(...by, f); const spin = (n, f) => { const B = LEAF_BOX[D.leaf.nests[n].side]; if (flip[n]) shift(B.x0 + B.x1, B.y0 + B.y1, f, -1); else f(); };
+    if (!yard) { dishes(); ants(inYard); } for (const { n } of all) if (n !== hold) spin(n, () => ants((a) => !inYard(a) && inBox(a, n))); for (const { n } of all) if (n !== hold) shut(n);
+    held(() => { ctx.save(); ctx.globalAlpha = 0.24; ctx.fillStyle = '#2a1804'; ctx.fillRect(HB.x0 + 7, HB.y0 + 9.8, HB.x1 - HB.x0, HB.y1 - HB.y0); ctx.restore(); if (yard) drawOutworld(ctx, s, this.dpr, this.sand, false, false, '', { fast: true }); else spin(hold, () => drawLeafNest(ctx, nests[hold], s, this.dpr, { fast: true })); });
+    const live = plan ? plan.D : { ...D, leaf: { ...D.leaf, nests: D.leaf.nests.map((q, i) => (bad && (i === hold || yard || (q.tube && q.tube.to === hold)) ? { ...q, side: null } : q)), doors: bad ? D.leaf.doors.filter((q) => !yard && ![q.a, q.b].some((R) => Math.floor(R / 20) === hold)) : D.leaf.doors } };
+    if (!(bad && yard)) { ctx.save(); if (yard && plan) ctx.translate(...by); useYard(live); const p = partsOf(sceneOf({ ...D, yard: live.yard, leaf: live.leaf })); drawHoles(ctx, p.leaf || ''); drawLinks(ctx, live.leaf, true); ctx.restore(); useYard(D); }
+    if (yard) held(() => { dishes(); ants(inYard); }); else held(() => spin(hold, () => ants((a) => !inYard(a) && inBox(a, hold))));
+    held(() => { if (!yard) shut(hold); frame(HB, tone, 3); });
+    if (bad) { const x = (HB.x0 + HB.x1) / 2 + by[0]; const y = (HB.y0 + HB.y1) / 2 + by[1]; ctx.save(); ctx.font = `700 ${15 / s}px sans-serif`; const w = ctx.measureText(d.why).width; ctx.fillStyle = 'rgba(150,44,24,0.92)'; ctx.beginPath(); ctx.rect(x - w / 2 - 10 / s, y - 14 / s, w + 20 / s, 28 / s); ctx.fill(); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(d.why, x, y); ctx.restore(); }
   }
 
   // 前景（玻璃、塞子、反光）只貼有東西又看得到的那幾塊，不必每次都疊一整張透明圖
@@ -145,6 +154,7 @@ export class Renderer {
     const save = state && state.save;
     const sewn = save && save.leaf ? sewInfo(save) : null; const weaver = (state && state.weaver) || null;
     this.hole = !!save && save.colony.equipment.some((q) => q.type === 'acrylic');
+    if (save && isAtta(save)) { setGarden(save); this.dirt = this.dirtOf(save); }
     this.ensureLayers(sceneOf(save), !(save && save.settings && save.settings.nestLabels === false), save && save.leaf, save && save.leaf ? sharesOf(save.leaf) : {});
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.back.c, 0, 0);
@@ -156,7 +166,7 @@ export class Renderer {
       const ants = state.save.colony.ants;
       // 食物盤、卵堆在螞蟻底下
       if (state.save.feeders) for (const kind of ['sugar', 'water']) drawDish(ctx, kind, state.save.feeders[kind], state.save.food, state.placing === kind, s, dishCap(state.save, kind));
-      if (save.leaf) for (const { nest, n } of placed(save.leaf)) if (nest.site) drawSewing(ctx, nest, nestShare(nest), sewn && sewn.n === n && weaver ? weaver.leaves : null, s * this.dpr);
+      if (save.leaf) for (const { nest, n } of placed(save.leaf)) if (nest.site && nest.kind !== 'soil') drawSewing(ctx, nest, nestShare(nest), sewn && sewn.n === n && weaver ? weaver.leaves : null, s * this.dpr);
       drawLarder(ctx, state.save, weaver);
       const bin = state.refuse || null; const held = bin ? bin.carried() : new Map(); this.drawRefuse(ctx, state.save, s, bin, held);
       this.drawBrood(ctx, state.save, false, weaver);
@@ -174,15 +184,16 @@ export class Renderer {
       for (const a of ants) if (a.caste !== 'queen' && seen(a)) {
         this.drawn++; const pose = sim && sim.pose(a.id); const up = raise(a);
         if (up === a) drawAnt(ctx, a, s, a.id === sel, pose);
-        else if (a.size * s >= (drawAnt.crowd ? 62 : 30)) drawHillAnt(ctx, a, pose, PARTS, a.id === sel, s);      // 拉近看：站在坡面上
+        else if (!attaNow() && a.size * s >= (drawAnt.crowd ? 62 : 30)) drawHillAnt(ctx, a, pose, PARTS, a.id === sel, s);      // 拉近看：站在坡面上
         else drawAnt(ctx, up, s, a.id === sel, pose && { ...pose, gy: pose.gy - liftAt(pose.gx, pose.gy), ga: tilt(pose.gx, pose.gy, pose.ga) });
-        if (carry && carry.has(a.id)) drawDroplet(ctx, up, carry.get(a.id));
+        if (carry && carry.has(a.id)) { if (attaNow() && carry.get(a.id) === 'sugar') carryLeaf(ctx, up, s); else drawDroplet(ctx, up, carry.get(a.id)); }
         if (glow.size && glow.has(a.id)) drawGlow(ctx, a, pose, glow.get(a.id), s);
       }
       if (state.save.move || Object.keys(state.save.tend.carry).length || (weaver && weaver.weave.size)) this.drawBrood(ctx, state.save, true, weaver);   // 正在搬運、吐絲的畫在工蟻嘴邊
       for (const w of state.save.refuse.items) if (held.has(w.id)) { const p = bin.spot(w, held.get(w.id)); drawWaste(ctx, w, p && { ...p, y: p.y - liftAt(p.x, p.y) }); }      // 咬在嘴邊的
       // 互相餵食：嘴邊一小滴糖水
       if (state.chores) for (const j of state.chores.jobs) if (j.on && j.kind === 'feed') { const a = ants.find((q) => q.id === j.ids[1]); if (a && seen(a)) drawDroplet(ctx, raise(a), 'sugar', 0.055); }
+      if (weaver && weaver.pellets) for (const id of weaver.pellets()) { const a = ants.find((q) => q.id === id); if (a && seen(a)) { const u = raise(a); const d = u.size * styleOf(a).S.mandible + 0.5; drawPellet(ctx, u.x + Math.cos(u.a) * d, u.y + Math.sin(u.a) * d, Math.max(0.75, a.size * 0.17), id.charCodeAt(id.length - 1)); } }
       if (weaver) for (const a of ants) {
         const w = weaver.weave.get(a.id); const tk = w && w.s === 'sew' && sim && sim.taskOf(a.id);
         if (tk && tk.docked) drawSilk(ctx, a.x + Math.cos(a.a) * a.size * 0.62, a.y + Math.sin(a.a) * a.size * 0.62, a.a, performance.now() / 1000, a.size * 9);
@@ -627,10 +638,20 @@ const frac = (v) => v - Math.floor(v);
 const tilt = (x, y, a) => { const [dx, dy] = gradAt(x, y, 1.6); return dx || dy ? Math.atan2(Math.sin(a) - YARD.lift * (dx * Math.cos(a) + dy * Math.sin(a)), Math.cos(a)) : a; };
 function raise(a) { const h = theYard() ? heightAt(a.x, a.y) : 0; return h < 0.05 ? a : { ...a, y: a.y - h * YARD.lift, a: tilt(a.x, a.y, a.a), size: a.size * (1 + h * 0.004) }; }
 
+// 黑棘蟻和切葉蟻（依階級）的畫法放在同一個格式裡：身體比例、腳、腹部、頭胸、觸角
+const styles = new Map();
+function styleOf(a) {
+  const q = a.caste === 'queen'; const kind = attaNow() ? casteOf(a) : q ? 'q' : 'w'; let st = styles.get(kind); if (st) return st; const S = shapeOf(a);
+  st = attaNow() ? { kind, S, L: { minim: 3.2, media: 5.8, major: 9.3, queen: 12.6 }[kind], legs: attaLegs(kind), reach: 1, leg: LEG_COLOR, body: '#5a2a14', gaster: (g, L) => attaGaster(g, L, kind), front: (g, L) => attaFront(g, L, kind), feel: (g, L, ap) => attaFeelers(g, L, kind, ap), box: 0.62, back: 0.56, near: S.mandible + 0.05, far: Math.max(S.mandible, S.hx + S.hl * 0.42 + 0.17) + 0.06 }
+    : { kind, S, L: 6.8, legs: LEGS, reach: q ? 0.88 : 1, leg: [LEG], body: BODY, gaster: (g, L, rx, ry, sel, s) => drawGaster(g, L, q, rx, ry, sel, s), front: (g, L) => drawFrontBody(g, L, q, S), feel: (g, L, ap) => drawAntennae(g, L, ap, S), box: 0.48, back: 0.5, near: 0.58, far: 0.86 };
+  styles.set(kind, st); return st;
+}
+const ringOn = (ctx, rx, ry, s) => { ctx.strokeStyle = 'rgba(255,214,120,0.6)'; ctx.lineWidth = Math.max(0.3, 1.2 / s); ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.stroke(); };
+
 export function drawAnt(ctx, a, s, selected, pose) {
   const L = a.size;
-  const q = a.caste === 'queen';
-  const S = ANT_SHAPE[q ? 'queen' : 'worker'];
+  const q = a.caste === 'queen'; const st = styleOf(a);
+  const S = st.S;
   const gx = pose ? pose.gx : a.x - Math.cos(a.a) * S.gaster.c * L;
   const gy = pose ? pose.gy : a.y - Math.sin(a.a) * S.gaster.c * L;
   const ga = pose ? pose.ga : a.a;
@@ -640,7 +661,7 @@ export function drawAnt(ctx, a, s, selected, pose) {
 
   // 遠景簡化：螢幕上小於 9 像素時只畫輪廓（資料不變）
   if (L * s < 9) {
-    ctx.fillStyle = BODY;
+    ctx.fillStyle = st.body;
     ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
     ctx.beginPath(); ctx.ellipse(0, 0, grx, gry, 0, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
@@ -653,7 +674,7 @@ export function drawAnt(ctx, a, s, selected, pose) {
   // 拉近但畫面裡螞蟻很多時：身體和腳用較細的分格，觸角照常逐幀畫。
   const far = L * s < 26;
   if (!q && !selected && drawAnt.base && (far || (drawAnt.crowd && L * s < 110))) {
-    const F = antFrames(s, far); const k = L / F.L;
+    const F = antFrames(s, far, st); const k = L / F.L;
     const n = Math.floor(frac(gait) * F.gaits) % F.gaits + (far ? F.gaits * (Math.floor(frac(ap / 6.2832) * F.feels) % F.feels) : 0);
     const i = n % F.cols; const j = (n / F.cols) | 0;
     const cg = Math.cos(ga) * k; const sg = Math.sin(ga) * k; const ca = Math.cos(a.a) * k; const sa = Math.sin(a.a) * k;
@@ -661,7 +682,7 @@ export function drawAnt(ctx, a, s, selected, pose) {
     const b = drawAnt.base;
     ctx.setTransform(b.s * ca, b.s * sa, -b.s * sa, b.s * ca, b.s * a.x + b.x, b.s * a.y + b.y);
     ctx.drawImage(F.c, i * F.fw, j * F.fh, F.fw, F.fh, F.fx, F.fy, F.fW, F.fH);
-    if (!far) { ctx.lineCap = 'round'; ctx.lineJoin = 'round'; drawAntennae(ctx, F.L, ap, S); }
+    if (!far) { ctx.lineCap = 'round'; ctx.lineJoin = 'round'; st.feel(ctx, F.L, ap); }
     ctx.setTransform(b.s * cg, b.s * sg, -b.s * sg, b.s * cg, b.s * gx + b.x, b.s * gy + b.y);
     ctx.drawImage(F.c, 0, F.gy, F.gw, F.gh, F.gx, F.gY, F.gW, F.gH);
     ctx.setTransform(b.s, 0, 0, b.s, b.x, b.y);
@@ -679,39 +700,45 @@ export function drawAnt(ctx, a, s, selected, pose) {
 
   // 足（在胸部座標系）
   ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
-  drawLegs(ctx, L, q, gait);
+  drawLegs(ctx, L, st, gait);
   ctx.restore();
 
   if (!q && !selected && L * s < 34) {
-    const sp = antSprite(L, s);
+    const sp = antSprite(L, s, st);
     ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
     ctx.drawImage(sp.gaster.c, sp.gaster.x, sp.gaster.y, sp.gaster.w, sp.gaster.h);
     ctx.restore();
     ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
     ctx.drawImage(sp.front.c, sp.front.x, sp.front.y, sp.front.w, sp.front.h);
-    drawAntennae(ctx, L, ap, S);
+    st.feel(ctx, L, ap);
     ctx.restore();
     return;
   }
 
   // 腹部
   ctx.save(); ctx.translate(gx, gy); ctx.rotate(ga);
-  drawGaster(ctx, L, q, grx, gry, selected, s);
+  st.gaster(ctx, L, grx, gry, selected, s); if (selected && attaNow()) ringOn(ctx, grx, gry, s);
   ctx.restore();
 
   // 腹柄、胸、頭、觸角
   ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.a);
-  drawFront(ctx, L, q, ap, S);
+  st.front(ctx, L); st.feel(ctx, L, ap);
   ctx.restore();
 }
 
-function drawLegs(ctx, L, q, gait) {
+// 扛著葉子：葉片咬在嘴上，舉在頭的前上方；有些葉子上坐著一隻微型工蟻
+function carryLeaf(ctx, a, s) {
+  const n = parseInt(a.id.slice(-3), 36) || 0; const k = 0.62; const x = a.x + Math.cos(a.a) * a.size * k; const y = a.y + Math.sin(a.a) * a.size * k; const size = Math.max(4.6, a.size * (0.9 + (n % 4) * 0.07)); drawLeafBit(ctx, x, y, a.a + (n % 3 - 1) * 0.4, size, n);
+  if (n % 4 === 0 && a.size > 4.2) drawAnt(ctx, { x: x + Math.cos(a.a) * 0.4, y: y + Math.sin(a.a) * 0.4, a: a.a + 2.2, size: 2.4, caste: 'worker', id: 'rider' }, s, false, null);
+}
+
+function drawLegs(ctx, L, st, gait) {
   const stride = 0.2 * L;
-  const reach = q ? 0.88 : 1;
+  const { reach } = st;
   // 六隻腳分成粗、中、細三段，各用一條路徑一次畫完（外觀相同，筆畫數由 18 減為 3）
   const seg = [];
   for (const side of [-1, 1]) {
-    for (const [pair, bx, by, tx, ty] of LEGS) {
+    for (const [pair, bx, by, tx, ty] of st.legs) {
       // 三腳交替：左前、右中、左後一組；右前、左中、右後一組
       const groupA = (side < 0 && pair !== 1) || (side > 0 && pair === 1);
       const u = frac(gait + (groupA ? 0 : 0.5));
@@ -725,26 +752,25 @@ function drawLegs(ctx, L, q, gait) {
       seg.push([B0, B1, K0, K1, P0, P1, P0 + ((P0 - K0) / vl) * 0.07 * L, P1 + ((P1 - K1) / vl) * 0.07 * L]);
     }
   }
-  ctx.strokeStyle = LEG;
-  for (const [w, i] of [[0.05, 0], [0.034, 2], [0.018, 4]]) {
+  for (const [n, color] of st.leg.entries()) { ctx.strokeStyle = color; for (const [w, i] of n ? [[0.016, 0], [0.012, 2]] : attaNow() ? [[0.036, 0], [0.027, 2], [0.016, 4]] : [[0.05, 0], [0.034, 2], [0.018, 4]]) {
     ctx.lineWidth = w * L;
     ctx.beginPath();
     for (const g of seg) { ctx.moveTo(g[i], g[i + 1]); ctx.lineTo(g[i + 2], g[i + 3]); }
     ctx.stroke();
-  }
+  } }
 }
 
 // 遠看時（螢幕上小於約 34 px）腹部與頭胸改用預先畫好的小圖，只有腳和觸角逐幀畫。
 // 用的是同一組繪圖函式，外觀相同；個體很多時負擔小很多。
 const spriteCache = new Map();
-function antSprite(L, s) {
+function antSprite(L, s, st) {
   const bucket = Math.ceil(Math.log(s) / Math.log(1.2));
-  const key = `${L}|${bucket}`;
+  const key = `${st.kind}${L}|${bucket}`;
   let sp = spriteCache.get(key);
   if (sp) return sp;
   if (spriteCache.size > 160) spriteCache.clear();
   const k = Math.pow(1.2, bucket) * MAX_DPR;            // 每 mm 幾個像素
-  const S = ANT_SHAPE.worker; const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
+  const { S } = st; const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
   const mk = (x0, y0, x1, y1, fn) => {
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.ceil((x1 - x0) * k)); c.height = Math.max(1, Math.ceil((y1 - y0) * k));
@@ -753,8 +779,8 @@ function antSprite(L, s) {
     return { c, x: x0, y: y0, w: c.width / k, h: c.height / k };
   };
   sp = {
-    gaster: mk(-grx * 1.15, -gry * 1.15, grx * 1.15, gry * 1.15, (g) => drawGaster(g, L, false, grx, gry, false, s)),
-    front: mk(-0.16 * L, -0.22 * L, 0.52 * L, 0.22 * L, (g) => drawFrontBody(g, L, false, S)),
+    gaster: mk(-grx * 1.15, -gry * 1.15, grx * 1.15, gry * 1.15, (g) => st.gaster(g, L, grx, gry, false, s)),
+    front: mk(-0.16 * L, -0.26 * L, Math.max(0.52, st.near) * L, 0.26 * L, (g) => st.front(g, L)),
   };
   spriteCache.set(key, sp);
   return sp;
@@ -763,13 +789,13 @@ function antSprite(L, s) {
 // 分格小圖：步態 × 觸角的每一格都用同一組繪圖函式畫在一張大圖上，不同體長用縮放。
 // 全部放在同一張圖，手機的繪圖晶片可以一次處理完，不必一直換圖。
 const frameCache = new Map();
-function antFrames(s, far) {
-  const bucket = Math.round(Math.log(s) / Math.log(1.12)); const key = (far ? 'f' : 'n') + bucket;
+function antFrames(s, far, st) {
+  const bucket = Math.round(Math.log(s) / Math.log(1.12)); const key = st.kind + (far ? 'f' : 'n') + bucket;
   let f = frameCache.get(key); if (f) return f;
-  if (frameCache.size > 6) frameCache.clear();
+  if (frameCache.size > 9) frameCache.clear();
   const gaits = far ? 8 : 16; const feels = far ? 4 : 1; const cols = far ? 8 : 4; const rows = gaits * feels / cols;
-  const L = 6.8; const k = Math.pow(1.12, bucket) * MAX_DPR; const S = ANT_SHAPE.worker; const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
-  const F = { x: -0.5 * L, y: -0.48 * L, w: (far ? 1.36 : 1.08) * L, h: 0.96 * L };   // 頭胸、腳（遠看含觸角）的範圍（公釐）
+  const { L, S } = st; const k = Math.pow(1.12, bucket) * MAX_DPR; const grx = S.gaster.rx * L; const gry = S.gaster.ry * L;
+  const F = { x: -st.back * L, y: -st.box * L, w: (st.back + (far ? st.far : st.near)) * L, h: 2 * st.box * L };   // 頭胸、腳（遠看含觸角）的範圍（公釐）
   const Gb = { x: -grx * 1.35, y: -gry * 1.45, w: grx * 2.7, h: gry * 2.9 };           // 腹部的範圍
   const fw = Math.ceil(F.w * k) + 2; const fh = Math.ceil(F.h * k) + 2; const gw = Math.ceil(Gb.w * k) + 2; const gh = Math.ceil(Gb.h * k) + 2;
   const c = document.createElement('canvas'); c.width = Math.max(fw * cols, gw); c.height = fh * rows + gh;
@@ -778,11 +804,11 @@ function antFrames(s, far) {
   const shade = (x, rx, ry) => { g.fillStyle = 'rgba(0,0,0,0.16)'; g.beginPath(); g.ellipse(x, 0, rx, ry, 0, 0, Math.PI * 2); g.fill(); };
   for (let n = 0; n < gaits * feels; n++) cell((n % cols) * fw, ((n / cols) | 0) * fh, F, () => {
     shade(0.2 * L, 0.3 * L, 0.14 * L);
-    drawLegs(g, L, false, (n % gaits + 0.5) / gaits);
-    drawFrontBody(g, L, false, S);
-    if (far) drawAntennae(g, L, (((n / gaits) | 0) / feels) * 6.2832, S);
+    drawLegs(g, L, st, (n % gaits + 0.5) / gaits);
+    st.front(g, L);
+    if (far) st.feel(g, L, (((n / gaits) | 0) / feels) * 6.2832);
   });
-  cell(0, fh * rows, Gb, () => { shade(0, grx * 1.25, gry * 1.35); drawGaster(g, L, false, grx, gry, false, s); });
+  cell(0, fh * rows, Gb, () => { shade(0, grx * 1.25, gry * 1.35); st.gaster(g, L, grx, gry, false, s); });
   const p = 1 / k;   // 每像素幾公釐
   f = { L, c, gaits, feels, cols, fw, fh, gw, gh, gy: fh * rows, fx: F.x - p, fy: F.y - p, fW: fw * p, fH: fh * p, gx: Gb.x - p, gY: Gb.y - p, gW: gw * p, gH: gh * p };
   frameCache.set(key, f);
@@ -817,10 +843,6 @@ function drawGaster(ctx, L, q, rx, ry, selected, s) {
 
 // 山坡上的螞蟻用同一套身體畫法（yarddraw.js）
 const PARTS = { LEGS, gaster: drawGaster, front: drawFrontBody, antennae: drawAntennae };
-function drawFront(ctx, L, q, ap, S) {
-  drawFrontBody(ctx, L, q, S);
-  drawAntennae(ctx, L, ap, S);
-}
 
 function drawFrontBody(ctx, L, q, S) {
   const th = S.thorax; const hd = S.head;
@@ -972,8 +994,13 @@ function drawOutworld(ctx, s, dpr, sand, open, tube, sides = '', { fast = false,
   }
   ctx.fillStyle = '#a88a5e';
   if (open) ctx.fillRect(O.x1 - 0.2, N.link[1], w + 0.6, N.link[3] - N.link[1]);
-  for (const side of sides) { const g = gateOf(side); if (g.dx) ctx.fillRect(g.dx > 0 ? g.x - 0.2 : g.x - w - 0.4, g.y - 5, w + 0.6, 10); else ctx.fillRect(g.x - 5, g.dy > 0 ? g.y - 0.2 : g.y - w - 0.4, 10, w + 0.6); }
+  drawHoles(ctx, sides);
 }
+// 餵食區牆上通往各座巢的開孔
+function drawHoles(ctx, sides) { const w = O.wall; ctx.fillStyle = '#a88a5e'; for (const side of sides) { const g = gateOf(side); if (g.dx) ctx.fillRect(g.dx > 0 ? g.x - 0.2 : g.x - w - 0.4, g.y - 5, w + 0.6, 10); else ctx.fillRect(g.x - 5, g.dy > 0 ? g.y - 0.2 : g.y - w - 0.4, 10, w + 0.6); } }
+
+// 有沒有哪一座還接在原本的那個門（拖到別處的，開口跟著換了地方）
+const usesDoor = (sides, side) => { const y = side === 'w' ? T.cy : (N.link[1] + N.link[3]) / 2; return [...sides].some((k) => { const g = gateOf(k); return (GATE[k] && GATE[k].port === side) || (g.dx === (side === 'w' ? -1 : 1) && Math.abs(g.y - y) < 15); }); };
 
 // 封住舊試管開孔的透明塞子
 function drawCork(ctx) {
@@ -1024,6 +1051,7 @@ function drawDish(ctx, kind, f, food, placing, s, cap) {
   const { r: R, liquid } = dishOf(f);
   const amount = kind === 'sugar' ? food.sugarWater : food.water;
   const frac = Math.max(0, Math.min(1, amount / cap));
+  if (kind === 'sugar' && attaNow()) { drawBranch(ctx, f, frac); if (!placing) return; }
   if (f.k === 'pond') { drawPond(ctx, f, frac); return; }
   if (f.k) drawBowl(ctx, kind, f, frac); else {
   ctx.fillStyle = 'rgba(0,0,0,0.25)';
@@ -1406,7 +1434,7 @@ Renderer.prototype.drawRefuse = function drawRefuse(ctx, save, s, bin, held) {
       const c = (this.heap && this.heap.c) || document.createElement('canvas'); c.width = c.height = Math.ceil(2 * r * k); const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, (r - R.at[0]) * k, (r - R.at[1]) * k); g.lineCap = 'round'; g.lineJoin = 'round';
       drawHeap(g, R.at, still); this.heap = { key, c };
     }
-    ctx.save(); ctx.beginPath(); ctx.rect(O.x0, O.y0, O.x1 - O.x0, O.y1 - O.y0); ctx.clip(); ctx.drawImage(this.heap.c, R.at[0] - r, R.at[1] - r, 2 * r, 2 * r); ctx.restore();
+    ctx.save(); if (R.at[0] > O.x0 && R.at[0] < O.x1 && R.at[1] > O.y0 && R.at[1] < O.y1) { ctx.beginPath(); ctx.rect(O.x0, O.y0, O.x1 - O.x0, O.y1 - O.y0); ctx.clip(); } ctx.drawImage(this.heap.c, R.at[0] - r, R.at[1] - r, 2 * r, 2 * r); ctx.restore();
   }
   for (const w of now) { const p = bin ? bin.spot(w, null) : w; const up = p ? liftAt(p.x, p.y) : 0; drawWaste(ctx, w, up ? { ...p, y: p.y - up } : p); }
 };
@@ -1499,7 +1527,7 @@ export function drawPiece(ctx, id, s, open = true, save = null, n = 0) {
   else if (id === 'out') { ctx.beginPath(); ctx.rect(O.x0 - O.wall - 0.5, O.y0 - O.wall - 0.5, O.x1 - O.x0 + 2 * O.wall + 1, O.y1 - O.y0 + 2 * O.wall + 1); ctx.clip(); const P = save && partsOf(sceneOf(save)); drawOutworld(ctx, s, 1, sand, P ? P.acrylic : open, false, (P && P.leaf) || ''); } else if (id === 'nest') { roundRect(ctx, N.x0, N.y0, N.x1 - N.x0, N.y1 - N.y0, 3); ctx.clip(); drawNest(ctx, s, 1, false); drawNestGloss(ctx); } else if (id === 'plaster') { roundRect(ctx, PL.x0, PL.y0, PL.x1 - PL.x0, PL.y1 - PL.y0, 4); ctx.clip(); drawPlaster(ctx, s, 1, false); } else if (id === 'link') drawLink(ctx);
   else if (id === 'link2') drawLink2(ctx); else if (id === 'leaflink') drawLeafLink(ctx, save.leaf.nests[n].side, save.leaf.nests[n].tube);
   else if (id === 'door') drawDoors(ctx, save.leaf);
-  else if (id === 'leaf') { const q = save.leaf.nests[n]; if (q.kind === 'dark') drawLid(ctx, q.side, 0); else { drawLeafNest(ctx, q, s, 1, { share: nestShare(q), mini: true }); drawDoors(ctx, save.leaf); } }
+  else if (id === 'leaf') { setGarden(save); const q = save.leaf.nests[n]; if (q.kind === 'dark') drawLid(ctx, q.side, 0); else { drawLeafNest(ctx, q, s, 1, { share: nestShare(q), mini: true }); drawEnds(ctx, save.leaf, n); drawDoors(ctx, save.leaf); } }
   ctx.restore();
 }
 export function drawMiniDish(ctx, kind, f, food, cap) { drawDish(ctx, kind, f, food, false, 4, cap); }

@@ -2,6 +2,7 @@
 // 餵食區變大後，四座巢往外移。繪圖、尋路、結算都讀 WORLD.outworld、LEAF_BOX、TOUCH，所以換存檔時由 useYard 把這三份改成那一份存檔的擺法。
 // 這個檔案只有規則與幾何，不碰畫面。
 import { WORLD, YARD } from './config.js';
+import { liveSpecies, setSpecies } from './species.js';
 import { GATE, HOME_BOX, INNER, LEAF_BOX, PLACE_NAME, SIDE_NAME, TOUCH, isOuter } from './leafnest.js';
 import { seededRandom } from './util.js';
 
@@ -107,26 +108,30 @@ export const yardKey = (yard) => (yard ? '~' + yard.floor[0] + PROPS.map((k) => 
 export const theYard = () => live; let liveNests = [];
 // 換成這一份存檔的擺法。回傳原本的擺法，讓只是要檢查另一份存檔的地方可以換回來
 export function useYard(save) {
+  const sp = liveSpecies(); if (save && save.colony) setSpecies(save.colony.species); else if (save && save.sp) setSpecies(save.sp);
   const yard = (save && save.yard) || null; const gates = [null, null]; const list = ((save && save.leaf && Array.isArray(save.leaf.nests) && save.leaf.nests) || []).filter(Boolean);
   for (const q of list) if (isOuter(q.side || q.home) && (q.side || gates[q.home === 'E' ? 0 : 1] === null) && Number.isFinite(q.gate)) gates[(q.side || q.home) === 'E' ? 0 : 1] = q.gate;
-  const before = { yard: live, leaf: { nests: liveNests } };
+  const before = { yard: live, leaf: { nests: liveNests }, sp };
   // 被拖到別處的：off 是離原本位置多遠，tube 是接到餵食區的彎管
-  const moved = list.filter((q) => q.side && LEAF_BOX[q.side] && Array.isArray(q.off) && q.off.every(Number.isFinite)); const off = Object.fromEntries(moved.map((q) => [q.side, q.off])); for (const k of ['E', 'W']) if (!off[k] && off[INNER[k]]) off[k] = off[INNER[k]];
-  const key = keyOf(yard, gates, moved.map((q) => `${q.side}${q.off}${q.tube ? q.tube.port : ''}`).join()); if (key === liveKey) return before;
+  const moved = list.filter((q) => q.side && LEAF_BOX[q.side] && Array.isArray(q.off) && q.off.every(Number.isFinite)); const off = Object.fromEntries(moved.map((q) => [q.side, q.off])); for (const k of ['E', 'W']) if (!off[k] && off[INNER[k]] && !list.some((q) => q.side === k)) off[k] = off[INNER[k]];
+  const key = keyOf(yard, gates, moved.map((q) => `${q.side}${q.off}${q.tube ? `${q.tube.to}:${q.tube.a.w}:${q.tube.b.w}` : ''}`).join()); if (key === liveKey) return before;
   if ((yard ? yard.seed + yard.props : '') !== (live ? live.seed + live.props : '')) field = null;
   liveKey = key; live = yard; const g = YARD.grow; const x0 = BASE.out.x0 - g.x; const y0 = BASE.out.y0 - g.y;
   Object.assign(O, yard ? { x0, y0, x1: x0 + YARD.w, y1: y0 + YARD.h } : BASE.out);
   for (const [side, q] of Object.entries(BASE.box)) { const [sx, sy] = shiftOf(side, yard); const [ox, oy] = off[side] || [0, 0]; const dx = sx + ox; const dy = sy + oy; Object.assign(HOME_BOX[side], { x0: q.x0 + sx, y0: q.y0 + sy, x1: q.x1 + sx, y1: q.y1 + sy, gate: [q.gate[0] + sx, q.gate[1] + sy] }); Object.assign(LEAF_BOX[side], { x0: q.x0 + dx, y0: q.y0 + dy, x1: q.x1 + dx, y1: q.y1 + dy, gate: [q.gate[0] + dx, q.gate[1] + dy] }); }
   gates.forEach((v, i) => { if (v !== null) LEAF_BOX[i ? 'W' : 'E'].gate[1] = v; });
-  for (const side of Object.keys(GATE)) { const q = moved.find((n) => n.side === side && n.tube); const port = (q && q.tube.port) || side; const b = BASE.box[port]; const [dx, dy] = shiftOf(port, yard); Object.assign(GATE[side], { gate: [b.gate[0] + dx, b.gate[1] + dy], dir: [...b.dir], port }); }
+  delete GATE.E; delete GATE.W; for (const side of Object.keys(GATE)) { const b = BASE.box[side]; const [dx, dy] = shiftOf(side, yard); Object.assign(GATE[side], { gate: [b.gate[0] + dx, b.gate[1] + dy], dir: [...b.dir], port: side }); }
+  // 拖到別處的巢：巢和餵食區的開口都跟著彎管走
+  for (const q of moved) if (q.tube) { Object.assign(LEAF_BOX[q.side], { gate: [...q.tube.b.w], dir: q.tube.b.d.map((v) => -v || 0) }); if (q.tube.to < 0) GATE[q.side] = Object.assign(GATE[q.side] || {}, { gate: [...q.tube.a.w], dir: [...q.tube.a.d], port: '*' }); }
+  for (const [side, q] of Object.entries(BASE.box)) if (!moved.some((k) => k.side === side && k.tube)) LEAF_BOX[side].dir = [...q.dir];
   TOUCH.forEach((T, i) => {
     const q = BASE.touch[i]; const A = shiftOf(q.p[0], yard); const B = shiftOf(q.p[1], yard); const h = q.axis === 'h'; const oa = off[q.p[0]] || [0, 0]; const ob = off[q.p[1]] || [0, 0]; T.apart = Math.abs(oa[0] - ob[0]) > 0.05 || Math.abs(oa[1] - ob[1]) > 0.05;
     T.a = q.a + A[h ? 0 : 1] + oa[h ? 0 : 1]; T.b = q.b + B[h ? 0 : 1] + ob[h ? 0 : 1]; T.at = q.at.map((v) => v + A[h ? 1 : 0] + oa[h ? 1 : 0]);
   });
   // 每一座怎麼叫。兩座在同一個方向時，遠的那座叫外側
   Object.assign(PLACE_NAME, SIDE_NAME); const cx = (O.x0 + O.x1) / 2; const cy = (O.y0 + O.y1) / 2; const taken = {}; const far = (B) => hypot((B.x0 + B.x1) / 2 - cx, (B.y0 + B.y1) / 2 - cy);
-  if (moved.length) for (const { side, off: o } of list.filter((q) => q.side && !isOuter(q.side)).sort((a, b) => far(LEAF_BOX[a.side]) - far(LEAF_BOX[b.side]))) { const B = LEAF_BOX[side]; const dx = (B.x0 + B.x1) / 2 - cx; const dy = (B.y0 + B.y1) / 2 - cy; const h = abs(dx) > (O.x1 - O.x0) * 0.42; const v = abs(dy) > (O.y1 - O.y0) * 0.5; let t = !o ? SIDE_NAME[side] : h && v ? (dx < 0 ? '左' : '右') + (dy < 0 ? '上' : '下') : h || !v ? (dx < 0 ? '左邊' : '右邊') : dy < 0 ? '上方' : '下方'; while (taken[t]) t += '外側'; taken[t] = 1; PLACE_NAME[side] = t; }
-  for (const k of ['E', 'W']) PLACE_NAME[k] = PLACE_NAME[INNER[k]] + '外側';
+  if (moved.length) for (const { side, off: o } of list.filter((q) => q.side && (!isOuter(q.side) || q.tube)).sort((a, b) => far(LEAF_BOX[a.side]) - far(LEAF_BOX[b.side]))) { const B = LEAF_BOX[side]; const dx = (B.x0 + B.x1) / 2 - cx; const dy = (B.y0 + B.y1) / 2 - cy; const h = abs(dx) > (O.x1 - O.x0) * 0.42; const v = abs(dy) > (O.y1 - O.y0) * 0.5; let t = !o ? SIDE_NAME[side] : h && v ? (dx < 0 ? '左' : '右') + (dy < 0 ? '上' : '下') : h || !v ? (dx < 0 ? '左邊' : '右邊') : dy < 0 ? '上方' : '下方'; while (taken[t]) t += '外側'; taken[t] = 1; PLACE_NAME[side] = t; }
+  for (const k of ['E', 'W']) if (!moved.some((q) => q.side === k && q.tube)) PLACE_NAME[k] = PLACE_NAME[INNER[k]] + '外側';
   liveNests = list.filter((q) => q.side || isOuter(q.home)).map((q) => ({ side: q.side, home: q.home, gate: q.gate, off: q.off, tube: q.tube })); return before;
 }
 

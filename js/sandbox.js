@@ -1,7 +1,8 @@
 // 測試用存檔：檢查 19／20 隻的邊界、比較少量與較多工蟻的狩獵、接第二座巢與大族群，不必等正式族群長大。
 // 使用另一個資料庫（config.js 的 SANDBOX），不會讀寫正式族群。
 import { WORLD, LIFE } from './config.js';
-import { createNewSave } from './schema.js';
+import { createAttaSave, createNewSave } from './schema.js';
+import { SPECIES_OF, ATTA, casteOf } from './species.js';
 import { newEconomy, rand, buyLeaf, sewInfo, dishCap, tickAt } from './life.js';
 import { moveYard, newYard, useYard } from './yard.js';
 import { addWaste, ensurePlace, putIn } from './refuse.js';
@@ -23,12 +24,16 @@ export const SANDBOX_KINDS = {
   y0: { workers: 150, coins: 2500, name: '餵食區：自己挑', nests: [['s', 'open', 8], ['e', 'dark', 5]] },
   y1: { workers: 170, coins: 1500, name: '大餵食區', nests: [['s', 'open', 8], ['e', 'dark', 5]], yard: ['grass', ['hill', 'pond', 'stones', 'log', 'plants']] },
   o1: { workers: 170, coins: 1500, name: '外側的巢', nests: [['e', 'open', 8], ['s', 'dark', 5], ['E', 'open', 0]], yard: ['sand', ['hill', 'pond', 'stones']] },
+  o2: { workers: 210, coins: 1500, name: '外側的巢：縫好了', nests: [['e', 'open', 8], ['s', 'dark', 5], ['E', 'open', 6]], yard: ['sand', ['hill', 'pond', 'stones']] },
   p1: { workers: 184, coins: 1500, name: '手札和獵物', nests: [['s', 'open', 9], ['e', 'dark', 5]], yard: ['gravel', ['pond', 'stones', 'plants']], tale: true },
   x280: { workers: 280, coins: 900, name: '大族群：280 隻', nest: 'acrylic', annex: true, pupae: 16 },
+  a0: { atta: 0, name: '切葉蟻：剛開始' },
+  a1: { atta: 70, coins: 1500, built: 4, yard: ['rain', ['shrubs', 'log', 'piles', 'moss', 'stones']], name: '切葉蟻：第五間快挖好' },
+  a2: { atta: 230, coins: 1500, built: 9, yard: ['rain', ['shrubs', 'log', 'piles', 'moss', 'stones']], second: 0, name: '切葉蟻：第二座土巢' },
 };
 
 export function makeSandboxSave(kind, now = Date.now()) {
-  const K = SANDBOX_KINDS[kind]; useYard(null);
+  const K = SANDBOX_KINDS[kind]; useYard(null); if (K.atta !== undefined) return attaBox(kind, K, now);
   const T = WORLD.tube;
   const s = createNewSave(K.name, now);
   const [queen, ...rest] = s.colony.ants;
@@ -146,4 +151,17 @@ function manyNests(s, kind, K, now) {
   const leaf = s.leaf; leaf.on = last < 0 ? null : last; leaf.queen = 0; moveIn(s, bestRoom(leaf), now);
   if (last >= 0) almost(s);
   s.economy = newEconomy(K.coins);
+}
+
+// 切葉蟻的測試存檔。n 隻工蟻依體型分到各房間：微型在蘑菇田，兵蟻在兵蟻室
+function attaBox(kind, K, now) {
+  const s = createAttaSave(K.name, now); if (!K.atta) { s.economy = newEconomy(60); s.life.firstEggLaid = true; for (const [st, n, r] of [['egg', 3, LIFE.egg], ['larva', 2, LIFE.larva], ['pupa', 1, LIFE.pupa]]) for (let i = 0; i < n; i++) s.colony.brood.push({ id: 'b' + s.life.nextId++, stage: st, age: 0, dur: r[1], hungry: 0, at: 'L1' }); s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' }); return s; }
+  s.colonyId = 'col-00000000-0000-4000-8000-00000000a' + kind.slice(1).padStart(3, '0'); const at = SPECIES_OF[ATTA].size; const C = s.colony; const q = C.ants[0]; C.ants = [q]; C.equipment = []; s.leaf = null; C.nest = { type: 'test-tube', id: 'x' }; s.economy = newEconomy(9000); buyLeaf(s, now, { kind: 'soil', side: 'e' }); C.nest = { type: 'leaf', id: 'leaf-1' };
+  const nest = s.leaf.nests[0]; Object.assign(nest, { built: K.built, site: false, work: 0, floor: false, seen: now }); s.leaf.on = null; s.leaf.queen = 1; if (K.yard) { moveYard(s, newYard(K.yard[0], K.yard[1], 'test' + kind, now, 0)); }
+  if (K.second !== undefined) { if (!buyLeaf(s, now, { kind: 'soil', side: 's' })) throw new Error('買不到第二座土巢'); } else if (K.built < nest.rooms.length) { nest.site = true; s.leaf.on = 0; }
+  if (s.leaf.on !== null) almost(s); const g = nest.rooms[1]; Object.assign(q, { x: Math.round(g.c[0] * 10) / 10, y: Math.round((g.c[1] - g.ry * 0.26) * 10) / 10, a: 0 });
+  const gardens = [1, 3, 5, 7].filter((i) => i < K.built); const rest = [0, 4, 6, 8].filter((i) => i < K.built); const put = (a, i, k, n) => { const r = nest.rooms[i]; const t = k * 2.39996; const d = (0.24 + 0.4 * Math.sqrt((k % n + 0.5) / n)) * (a.size > 8 ? 0.6 : 1); a.x = Math.round((r.c[0] + Math.cos(t) * d * r.rx) * 10) / 10; a.y = Math.round((r.c[1] + Math.sin(t) * d * r.ry) * 10) / 10; a.a = Math.round(((k * 1.7) % 6 - 3) * 100) / 100; };
+  for (let i = 0; i < K.atta; i++) { const u = (i * 0.618) % 1; const [lo, hi] = u < 0.42 ? at.minim : u > 0.93 ? at.major : at.media; const a = { id: 'ant-a' + String(i).padStart(9, '0'), caste: 'worker', size: Math.round((lo + (hi - lo) * ((i * 0.37) % 1)) * 10) / 10, x: 0, y: 0, a: 0 }; const c = casteOf(a); const list = c === 'major' && rest.includes(4) ? [4] : c === 'minim' ? gardens : [...rest, ...gardens]; put(a, list[i % list.length], i, 30); C.ants.push(a); }
+  for (const [st, n, r] of [['egg', 6, LIFE.egg], ['larva', 8, LIFE.larva], ['pupa', 5, LIFE.pupa]]) for (let i = 0; i < n; i++) { const R = st === 'egg' ? null : roomFor(s.leaf, st); C.brood.push({ id: 'b' + s.life.nextId++, stage: st, age: 0, dur: r[1], hungry: 0, at: 'L' + (R === null ? 1 : R) }); }
+  const stock = Math.round(K.atta * 0.7); C.store = { sugar: stock, water: stock, protein: 0 }; s.food.sugarWater = dishCap(s, 'sugar'); s.food.water = dishCap(s, 'water'); s.economy = newEconomy(K.coins); s.life.firstEggLaid = true; for (const m of ['firstEgg', 'firstLarva', 'firstPupa', 'firstWorker', 'firstDelivery']) s.life.milestones[m] = now; s.events.push({ t: now, type: 'sandbox', text: '這是測試存檔，與正式族群分開' }); return s;
 }

@@ -9,6 +9,9 @@ import { finishLeaf, finishStore, queenOf, sewInfo, counts } from './life.js';
 import { NavField } from './nav.js';
 import { star } from './journal.js';
 import { LeafHaul } from './leafhaul.js';
+import { casteOf, isAtta } from './species.js';
+import { DIG_GROW, digStep } from './leafnest.js';
+import { dirtSpot } from './refuse.js';
 
 const TAU = Math.PI * 2;
 const near = (a, p, r) => (a.x - p[0]) ** 2 + (a.y - p[1]) ** 2 <= r * r;
@@ -157,7 +160,7 @@ export class LeafDirector {
     const { save, sim } = this; const leaf = save.leaf; const n = leaf.nests.findIndex((q) => q.side && q.out); if (n < 0 || this.beat % 4) return;
     const nest = leaf.nests[n]; const B = LEAF_BOX[nest.side]; let left = save.colony.brood.filter((b) => b.at && b.at[0] === 'L' && nestOf(leaf, +b.at.slice(1)) === nest).length + (leaf.queen !== null && nestOf(leaf, leaf.queen) === nest ? 1 : 0);
     // 入口的透明管和通往別座的短管也要走空（頭和腹部都算），不然收走時會卡在牆裡
-    const pipes = ['leaf-in' + n, ...(nest.tube ? nest.tube.pts.flatMap((_, i) => [`TB${n}.${i}`, `TC${n}.${i}`]) : []), ...openDoors(leaf).flatMap((d, k) => (nestOf(leaf, d.a) === nest || nestOf(leaf, d.b) === nest ? ['LD' + k] : []))]; const at = (x, y) => regionAt(sim.geom, x, y) || '';
+    const pipes = ['leaf-in' + n, ...(nest.tube ? ['LO' + n, ...nest.tube.pts.flatMap((_, i) => [`TB${n}.${i}`, `TC${n}.${i}`]), `TC${n}.${nest.tube.pts.length}`] : []), ...openDoors(leaf).flatMap((d, k) => (nestOf(leaf, d.a) === nest || nestOf(leaf, d.b) === nest ? ['LD' + k] : []))]; const at = (x, y) => regionAt(sim.geom, x, y) || '';
     for (const a of save.colony.ants) {
       if (a.x > B.x0 - 2 && a.x < B.x1 + 2 && a.y > B.y0 - 2 && a.y < B.y1 + 2) { left++; if (a.caste === 'worker') sim.wake(a.id); continue; }
       if (a.x < B.x0 - 50 || a.x > B.x1 + 50 || a.y < B.y0 - 50 || a.y > B.y1 + 50) continue;
@@ -307,6 +310,37 @@ export class LeafDirector {
     return C.ants.every((a) => (a.caste === 'queen' || a.base === 'leaf') && !outsideLeaf(a, leaf));
   }
 }
+
+// 切葉蟻：不拉葉子，改挖土。工蟻走到正在挖的地方，咬下一顆土，一路咬到餵食區的土堆放下，再回來。
+// 挖多快一樣由 life.js 依時間結算；這裡只指揮畫面上的工蟻，不存檔
+export class DigDirector extends LeafDirector {
+  constructor(save, sim) { super(save, sim); this.leaves = { ids: () => [], leave() {}, reset() {}, tick() {}, step() {}, jobs: new Map() }; sim.onStep = null; this.dig = new Map(); this.spotAt = null; this.dropped = 0; }
+  busy(id) { return super.busy(id) || (!!this.dig && this.dig.has(id)); }
+  place() { if (this.dig && (!this.spotAt || this.spotKey !== this.sim.geom.id)) { this.spotKey = this.sim.geom.id; this.spotAt = dirtSpot(this.save); } return this.spotAt; }
+  // 嘴上咬著土的工蟻
+  pellets() { const out = []; if (this.dig) for (const [id, j] of this.dig) if (j.s === 'out') out.push(id); return out; }
+  sewers(free, ok) {
+    const { save, sim, dig } = this; if (!dig) return; const info = sewInfo(save); const on = info && !info.stopped; const at = this.place(); const nest = info && save.leaf.nests[info.n]; const q = on && nest.rooms[info.i];
+    for (const [id, j] of dig) if (!ok.has(id) || super.busy(id) || (!on && j.s !== 'out')) { dig.delete(id); this.drop(id); }
+    const want = on ? Math.max(2, Math.min(12, Math.round(1 + free.length * 0.11))) : 0;
+    if (on && this.beat % 3 === 0 && dig.size < want) {
+      // 中型的搬土；小族群時誰有空誰去
+      let best = null; let bd = Infinity; for (const a of free) { if (this.busy(a.id)) continue; const c = casteOf(a); const d = Math.hypot(a.x - q.c[0], a.y - q.c[1]) + (c === 'media' ? 0 : c === 'minim' ? 70 : 160) + sim.rnd() * 40; if (d < bd) { bd = d; best = a; } } if (best) dig.set(best.id, { s: 'go', t: 0, k: this.n = (this.n || 0) + 1 });
+    }
+    const p = on && nest.pipes.find((x) => x.b === info.i); const L = p && pipeLine(nest, p);
+    for (const [id, j] of dig) {
+      const a = free.find((x) => x.id === id); j.t++;
+      if (j.s === 'go' || j.s === 'bite') {
+        const k = DIG_GROW[digStep(info.share)]; const t = L.t + ((j.k * 0.618) % 1 - 0.5) * 3.6; const o = [q.c[0] + Math.cos(t) * (q.rx * k - a.size * 0.5 - 1.2), q.c[1] + Math.sin(t) * (q.ry * k - a.size * 0.5 - 1.2)];
+        if (j.s === 'go') { sim.setTask(id, o[0], o[1], `leaf:dig:${info.R}:${digStep(info.share)}:${j.k}`); if (near(a, o, 0.5 * a.size + 2.2)) { j.s = 'bite'; j.t = 0; } else if (j.t > 700) { dig.delete(id); this.drop(id); } } else if (j.t > 10 + (j.k % 5) * 3) { j.s = 'out'; j.t = 0; }
+      } else {
+        const R = 2 + 1.1 * Math.sqrt(Math.min(at[2], 30 + this.dropped)); const t = (j.k * 2.39996) % TAU; const o = [at[0] + Math.cos(t) * R, at[1] + Math.sin(t) * R * 0.86]; sim.setTask(id, o[0], o[1], `leaf:dump:${j.k}`);
+        if (near(a, o, 0.5 * a.size + 2.5) || j.t > 900) { this.dropped++; if (on && sim.rnd() < 0.7) { j.s = 'go'; j.t = 0; j.k = this.n = this.n + 1; } else { dig.delete(id); this.drop(id); } }
+      }
+    }
+  }
+}
+export const directorFor = (save, sim) => (isAtta(save) ? new DigDirector(save, sim) : new LeafDirector(save, sim));
 
 // 開啟時第一間剛好在關閉期間縫好：原本在外面地上的工蟻直接排進房間裡，不必在牆外卡住
 export function tidyFloor(save) {

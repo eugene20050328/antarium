@@ -1,6 +1,7 @@
 // 葉巢的畫面：盒子、枝條、散落的葉子、縫好的房間與絲。全部用程式畫，沒有圖檔。
 // 形狀來自 leafnest.js，和尋路用的是同一份，所以看到的房間就是走得到的房間。
-import { LEAF_BOX, PIPE_HALF, ROLE_NAME, doorLine, isBuilt, openDoors, pipeLine, pipePoly, placed, reach, refOf, roomPoly, roomRole } from './leafnest.js';
+import { drawSoilNest, gardenLevel } from './soildraw.js';
+import { HOME_BOX, LEAF_BOX, PIPE_HALF, endsOf, isOuter, nestOf, tubeEnd, roleName, doorLine, isBuilt, openDoors, pipeLine, pipePoly, placed, reach, refOf, roomPoly, roomRole } from './leafnest.js';
 import { gateOf, turnPoly, TURN_R } from './geometry.js';
 import { WORLD } from './config.js';
 import { fnv1a } from './util.js';
@@ -47,8 +48,15 @@ const cloud = (r, x, y, rx, ry, n, len) => Array.from({ length: n }, () => { con
 
 // ---------- 每一窩的細節：由代號決定，算一次就記住 ----------
 const cache = new Map();
+// 原本筆直的入口：從盒子原本的開口到第一間
+function oldWay(leaf, p) {
+  if (!leaf.tube) return { ...pipeLine(leaf, p), gate: LEAF_BOX[leaf.side].gate }; const H = HOME_BOX[leaf.side]; const off = leaf.off || [0, 0]; const [dx, dy] = H.dir; const gate = [H.gate[0] + off[0], isOuter(leaf.side) ? leaf.gate : H.gate[1] + off[1]]; const q = leaf.rooms[p.b]; const back = dx ? q.rx : q.ry;
+  return { t: Math.atan2(dy, dx), gate, mouth: dx ? [q.c[0] - dx * back, gate[1]] : [gate[0], q.c[1] - dy * back] };
+}
+const skipWay = (leaf, p) => p.a < 0 && !!leaf.tube;
+const endKey = (leaf) => (leaf.tube ? (leaf.site ? `${leaf.tube.b.w}` : 'T') : '');
 export function detailOf(leaf) {
-  const B = LEAF_BOX[leaf.side]; const id = `${leaf.sig}@${B.x0},${B.y0}`; let D = cache.get(id); if (D) return D;
+  const B = LEAF_BOX[leaf.side]; const id = `${leaf.sig}@${B.x0},${B.y0}|${endKey(leaf)}${leaf.turn ? 't' : ''}`; let D = cache.get(id); if (D) return D;
   const r = rng(seedOf(leaf.sig)); const W = B.x1 - B.x0; const H = B.y1 - B.y0;
   const mk = (x, y, a, L, wd, tone) => ({ x, y, a, L, W: wd, tone, bend: (r() - 0.5) * 0.5 });
   D = { grit: [], twigs: [], loose: [], rooms: [], pipes: [] };
@@ -72,7 +80,7 @@ export function detailOf(leaf) {
     D.rooms.push({ wall, seam, bits, web: cloud(r, q.c[0], q.c[1], q.rx * 0.95, q.ry * 0.95, 56, 9) });
   });
   leaf.pipes.forEach((p) => {
-    const L = pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const A = p.a < 0 ? LEAF_BOX[leaf.side].gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1; const len = sqrt((Z[0] - A[0]) ** 2 + (Z[1] - A[1]) ** 2); const list = []; const web = [];
+    const L = p.a < 0 ? oldWay(leaf, p) : pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const A = p.a < 0 ? L.gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1; const len = sqrt((Z[0] - A[0]) ** 2 + (Z[1] - A[1]) ** 2); const list = []; const web = [];
     if (p.a >= 0) for (const u of [0.25, 0.75]) for (const m of [-1, 1]) list.push(mk(A[0] + (Z[0] - A[0]) * u - s * m * 7, A[1] + (Z[1] - A[1]) * u + c * m * 7, L.t + (r() - 0.5) * 0.5, 10 + r() * 3, 5.2, floor(r() * 6)));
     for (let u = 0; u <= len; u += 3) web.push(...cloud(r, A[0] + c * u, A[1] + s * u, 4.6, 4.6, 8, 6));
     D.pipes.push({ leaves: list, web });
@@ -89,7 +97,7 @@ export function leafEdge(p, u, side) { const s = max(0.06, min(0.94, u / p.L + 0
 // 靠近入口的那幾片外面站不下工蟻，也一開工就會縫到，所以不從外面拖（D.plan 沒有這一片），改由裡面的工蟻拉
 function plan(leaf, D) {
   const q = leaf.rooms[0]; const B = LEAF_BOX[leaf.side]; const wall = D.rooms[0].wall; const HP = Math.PI / 2;
-  D.from0 = pipeLine(leaf, leaf.pipes.find((p) => p.b === 0)).t + Math.PI; D.plan = {}; D.used = new Set();
+  D.from0 = oldWay(leaf, leaf.pipes.find((p) => p.b === 0)).t + Math.PI; D.plan = {}; D.used = new Set();
   const wrap = (a) => (((a + Math.PI) % TAU) + TAU) % TAU - Math.PI; const rel = (x, y) => wrap(Math.atan2(y - q.c[1], x - q.c[0]) - D.from0);
   // 三隻工蟻站在葉子這一側時，身體都在盒子裡面
   const fits = (p, h) => [-5.2, 0, 5.2].every((u) => [5, 9.6].every((d) => { const x = p.x + cos(h + HP) * u - cos(h) * d; const y = p.y + sin(h + HP) * u - sin(h) * d; return x > B.x0 + 4.2 && x < B.x1 - 4.2 && y > B.y0 + 4.2 && y < B.y1 - 4.2; }));
@@ -103,8 +111,9 @@ function plan(leaf, D) {
     D.plan[j] = { x: best.f.p.x, y: best.f.p.y, a: best.f.p.a, L: best.f.p.L, W: best.f.p.W, i: best.f.i, side };
   });
   // 被通道蓋住的葉子不必拉
-  leaf.rooms.forEach((r, i) => { const near = leaf.pipes.filter((p) => p.b === i || p.a === i); D.rooms[i].wall.forEach((p) => { p.covered = near.some((k) => k.b <= i && inBand(leaf, k, p.x, p.y, PIPE_HALF + 1.5)); }); });
+  leaf.rooms.forEach((r, i) => { const near = leaf.pipes.filter((p) => (p.b === i || p.a === i) && !skipWay(leaf, p)); const e = leaf.tube && leaf.tube.b.R === i && tubeEnd(leaf, leaf.tube.b); D.rooms[i].wall.forEach((p) => { p.covered = near.some((k) => k.b <= i && inBand(leaf, k, p.x, p.y, PIPE_HALF + 1.5)) || (!!e && onWay(e, p.x, p.y, PIPE_HALF + 1.5)); }); });
 }
+const onWay = (e, x, y, w) => { const c = cos(e.t); const s = sin(e.t); const u = (x - e.m[0]) * c + (y - e.m[1]) * s; return u > -4 && u < sqrt((e.P[0] - e.m[0]) ** 2 + (e.P[1] - e.m[1]) ** 2) + 4 && abs(-(x - e.m[0]) * s + (y - e.m[1]) * c) < w; };
 function inBand(leaf, p, x, y, w) { const L = pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const A = p.a < 0 ? LEAF_BOX[leaf.side].gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1; const u = (x - A[0]) * c + (y - A[1]) * s; const v = -(x - A[0]) * s + (y - A[1]) * c; return u > -4 && u < sqrt((Z[0] - A[0]) ** 2 + (Z[1] - A[1]) ** 2) + 4 && abs(v) < w; }
 
 const trace = (ctx, P) => { P.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
@@ -133,7 +142,8 @@ function offFloor(ctx, leaf, D, i, rim = 1.1) {
   if (!D[M] || D[M].key !== key) {
     const out = []; const q = leaf.rooms[i]; const around = (P) => { const m = new Path2D(); m.rect(B.x0 - 20, B.y0 - 20, B.x1 - B.x0 + 40, B.y1 - B.y0 + 40); P.forEach(([x, y], k) => (k ? m.lineTo(x, y) : m.moveTo(x, y))); m.closePath(); out.push(m); };
     for (let k = 0; k <= max(i, leaf.built - 1); k++) if (sqrt((leaf.rooms[k].c[0] - q.c[0]) ** 2 + (leaf.rooms[k].c[1] - q.c[1]) ** 2) < 78) around(roomPoly(leaf.rooms[k], k === i ? rim : 1.1));
-    for (const p of leaf.pipes) if (p.b <= i && (p.b === i || p.a === i)) {
+    if (leaf.tube && leaf.tube.b.R === i) { const e = tubeEnd(leaf, leaf.tube.b); const c = cos(e.t); const s = sin(e.t); const h = PIPE_HALF + 1.1; around([[e.m[0] - c * 3 + s * h, e.m[1] - s * 3 - c * h], [e.P[0] + s * h, e.P[1] - c * h], [e.P[0] - s * h, e.P[1] + c * h], [e.m[0] - c * 3 - s * h, e.m[1] - s * 3 + c * h]]); around(turnPoly(e.P, TURN_R + 1.1)); }
+    for (const p of leaf.pipes) if (p.b <= i && (p.b === i || p.a === i) && !skipWay(leaf, p)) {
       const L = pipeLine(leaf, p); const c = cos(L.t); const s = sin(L.t); const h = PIPE_HALF + 1.1; const A = p.a < 0 ? LEAF_BOX[leaf.side].gate : L.m0; const Z = p.a < 0 ? L.mouth : L.m1;
       around([[A[0] - c * 3 + s * h, A[1] - s * 3 - c * h], [Z[0] + c * 3 + s * h, Z[1] + s * 3 - c * h], [Z[0] + c * 3 - s * h, Z[1] + s * 3 + c * h], [A[0] - c * 3 - s * h, A[1] - s * 3 + c * h]]);
     }
@@ -164,8 +174,8 @@ const drawSeams = (ctx, D, i, share) => strands(ctx, D.rooms[i].seam.filter((q) 
 function drawRim(ctx, leaf) {
   const B = LEAF_BOX[leaf.side]; const W = B.x1 - B.x0; const H = B.y1 - B.y0; const [gx, gy] = B.gate; const e = leaf.side === 'e';
   for (const [w, o, c] of [[1.5, 0.7, 'rgba(236,250,255,0.92)'], [0.5, 1.8, 'rgba(60,90,104,0.45)']]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.strokeRect(B.x0 + o, B.y0 + o, W - 2 * o, H - 2 * o); }
-  // 入口的開口
-  const [dx, dy] = B.dir; ctx.fillStyle = '#d3c7af'; const u = 3.2;
+  // 入口的開口（有彎管的由 drawDoors 畫）
+  if (leaf.tube) return; const [dx, dy] = B.dir; ctx.fillStyle = '#d3c7af'; const u = 3.2;
   if (dx) ctx.fillRect(dx > 0 ? gx - 0.2 : gx - u + 0.2, gy - PIPE_HALF, u, 2 * PIPE_HALF); else ctx.fillRect(gx - PIPE_HALF, dy > 0 ? gy - 0.2 : gy - u + 0.2, 2 * PIPE_HALF, u);
 }
 
@@ -187,37 +197,50 @@ export function bentPipe(ctx, pts, ghost = false) {
   st(2 * h + 2.4, 'rgba(50,28,5,0.3)', 1, 2.6); st(2 * h + 3, 'rgba(232,248,254,0.95)'); st(2 * h, '#cbbfa6'); st(2 * h - 2.2, '#d5cab2', 0, 0.8); st(0.9, 'rgba(255,255,255,0.75)', -h * 0.42, -h * 0.42); ctx.restore();
 }
 // 覓食區到葉巢的透明管
-export function drawLeafLink(ctx, side, tube = null) { if (tube) { bentPipe(ctx, tube.pts); return; } const [gx, gy] = LEAF_BOX[side].gate; const g = gateOf(side); clearPipe(ctx, g.x + g.dx * O.wall, g.y + g.dy * O.wall, gx, gy, O.wall); }
+export function drawLeafLink(ctx, side, tube = null) {
+  if (tube) { const P = tube.pts; if (P.length === 2 && (P[0][0] === P[1][0] || P[0][1] === P[1][1])) clearPipe(ctx, ...P[0], ...P[1], O.wall); else bentPipe(ctx, P); return; }
+  const [gx, gy] = LEAF_BOX[side].gate; const g = gateOf(side); clearPipe(ctx, g.x + g.dx * O.wall, g.y + g.dy * O.wall, gx, gy, O.wall); }
+
+// 開口到房間的一段：工蟻縫的通道，兩旁是葉子。e：{ m 接到房間的地方, P 牆內轉彎的地方, w 牆上的開口, t 方向 }；lite：手指正在拖，只畫地面
+function drawWay(ctx, nest, e, seed, lite) {
+  const h = PIPE_HALF; const c = cos(e.t); const s = sin(e.t); const B = LEAF_BOX[nest.side]; const len = sqrt((e.P[0] - e.m[0]) ** 2 + (e.P[1] - e.m[1]) ** 2); const from = [e.m[0] - c * 4, e.m[1] - s * 4];
+  ctx.save(); ctx.beginPath(); ctx.rect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0); ctx.clip(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+  const shape = (grow, col, dx = 0, dy = 0) => { ctx.save(); ctx.translate(dx, dy); ctx.strokeStyle = ctx.fillStyle = col; ctx.lineWidth = 2 * h + grow * 2; ctx.beginPath(); ctx.moveTo(...from); ctx.lineTo(...e.P); ctx.stroke(); ctx.beginPath(); ctx.moveTo(...e.P); ctx.lineTo(...e.w); ctx.stroke(); ctx.beginPath(); turnPoly(e.P, TURN_R + grow).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.fill(); ctx.restore(); };
+  if (nest.kind === 'soil') { if (lite) shape(0, '#80603f'); ctx.restore(); return; }                    // 土巢的通道和房間一起畫在底圖上
+  if (!lite) {
+    const r = rng(seedOf(seed)); ctx.save(); ctx.beginPath(); ctx.rect(B.x0 + 1, B.y0 + 1, B.x1 - B.x0 - 2, B.y1 - B.y0 - 2); ctx.clip();
+    for (let u = 4; u < len - 1; u += 7.5) for (const m of [-1, 1]) drawLeaf(ctx, { x: e.m[0] + c * u - s * m * 7.4, y: e.m[1] + s * u + c * m * 7.4, a: e.t + (r() - 0.5) * 0.5, L: 11 + r() * 3, W: 5.6, tone: floor(r() * 6), bend: (r() - 0.5) * 0.5 });
+    for (let k = 0; k < 9; k++) { const a = k / 9 * TAU; if (cos(a) * (e.m[0] - e.P[0]) + sin(a) * (e.m[1] - e.P[1]) > 0.4 * len) continue; drawLeaf(ctx, { x: e.P[0] + cos(a) * (TURN_R + 2.6), y: e.P[1] + sin(a) * (TURN_R + 2.6), a: a + 1.57 + (r() - 0.5) * 0.5, L: 11 + r() * 3, W: 5.8, tone: floor(r() * 6), bend: (r() - 0.5) * 0.5 }); }
+    ctx.restore();
+  }
+  shape(1.1, 'rgba(255,253,243,0.9)'); shape(0, '#8d7a58'); shape(-0.9, '#c9b78f', 0.7, 1.2); shape(-1.9, '#ddcda8', 1, 1.7);
+  if (!lite) { const r = rng(seedOf(seed + '|web')); const web = []; for (let u = -4; u <= len; u += 3) web.push(...cloud(r, e.m[0] + c * u, e.m[1] + s * u, 4.6, 4.6, 8, 6)); web.push(...cloud(r, e.P[0], e.P[1], 6, 6, 18, 6)); strands(ctx, web, 0.42); }
+  ctx.restore();
+}
+// 牆上的開口
+function drawPort(ctx, [x, y], [dx, dy], col = '#d3c7af', deep = 3.2) { ctx.fillStyle = col; const h = PIPE_HALF; if (dx) ctx.fillRect(dx > 0 ? x - deep + 0.2 : x - 0.2, y - h, deep, 2 * h); else ctx.fillRect(x - h, dy > 0 ? y - deep + 0.2 : y - 0.2, 2 * h, deep); }
 
 // 相鄰兩座打通的短管，和兩邊工蟻縫出來的通道
-export function drawDoors(ctx, leaf) {
+export function drawDoors(ctx, leaf, lite = false) {
   for (const d of openDoors(leaf)) {
-    const L = doorLine(leaf, d); const [w0, w1] = L.wall; const h = PIPE_HALF; const ends = [L.a, L.b].filter((e) => isBuilt(leaf, e.R));      // 外側的巢還是空盒子時，只有短管
-    for (const e of ends) {
-      const c = cos(e.t); const s = sin(e.t); const B = LEAF_BOX[leaf.nests[floor(e.R / 20)].side]; const len = sqrt((e.P[0] - e.m[0]) ** 2 + (e.P[1] - e.m[1]) ** 2); const r = rng(seedOf(`${d.a}|${d.b}|${e.R}|${d.t}`));
-      ctx.save(); ctx.beginPath(); ctx.rect(B.x0 + 1, B.y0 + 1, B.x1 - B.x0 - 2, B.y1 - B.y0 - 2); ctx.clip();
-      // 兩旁的葉子
-      for (let u = 4; u < len - 1; u += 7.5) for (const m of [-1, 1]) drawLeaf(ctx, { x: e.m[0] + c * u - s * m * 7.4, y: e.m[1] + s * u + c * m * 7.4, a: e.t + (r() - 0.5) * 0.5, L: 11 + r() * 3, W: 5.6, tone: floor(r() * 6), bend: (r() - 0.5) * 0.5 });
-      for (let k = 0; k < 9; k++) { const a = k / 9 * TAU; if (cos(a) * (e.m[0] - e.P[0]) + sin(a) * (e.m[1] - e.P[1]) > 0.4 * len) continue; drawLeaf(ctx, { x: e.P[0] + cos(a) * (TURN_R + 2.6), y: e.P[1] + sin(a) * (TURN_R + 2.6), a: a + 1.57 + (r() - 0.5) * 0.5, L: 11 + r() * 3, W: 5.8, tone: floor(r() * 6), bend: (r() - 0.5) * 0.5 }); }
-      ctx.restore();
-    }
+    const L = doorLine(leaf, d); const [w0, w1] = L.wall; const ends = [L.a, L.b].filter((e) => isBuilt(leaf, e.R));      // 外側的巢還是空盒子時，只有短管
     const bore = L.axis === 'h' ? [[w0, d.t], [w1, d.t]] : [[d.t, w0], [d.t, w1]]; clearPipe(ctx, ...bore[0], ...bore[1], 2.4);
-    for (const e of ends) {
-      const c = cos(e.t); const s = sin(e.t); const from = [e.m[0] - c * 4, e.m[1] - s * 4]; const W = e.P[L.axis === 'h' ? 0 : 1] < w0 ? w0 : w1; const port = L.axis === 'h' ? [W, e.P[1]] : [e.P[0], W];
-      ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-      const shape = (grow, col, dx = 0, dy = 0) => { ctx.save(); ctx.translate(dx, dy); ctx.strokeStyle = ctx.fillStyle = col; ctx.lineWidth = 2 * h + grow * 2; ctx.beginPath(); ctx.moveTo(...from); ctx.lineTo(...e.P); ctx.stroke(); ctx.beginPath(); ctx.moveTo(...e.P); ctx.lineTo(...port); ctx.stroke(); ctx.beginPath(); turnPoly(e.P, TURN_R + grow).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.fill(); ctx.restore(); };
-      ctx.beginPath(); const B = LEAF_BOX[leaf.nests[floor(e.R / 20)].side]; ctx.rect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0); ctx.clip();
-      shape(1.1, 'rgba(255,253,243,0.9)'); shape(0, '#8d7a58'); shape(-0.9, '#c9b78f', 0.7, 1.2); shape(-1.9, '#ddcda8', 1, 1.7);
-      const r = rng(seedOf(`${d.b}|${d.a}|${e.R}|web`)); const web = []; const len = sqrt((e.P[0] - from[0]) ** 2 + (e.P[1] - from[1]) ** 2); for (let u = 0; u <= len; u += 3) web.push(...cloud(r, from[0] + c * u, from[1] + s * u, 4.6, 4.6, 8, 6)); web.push(...cloud(r, e.P[0], e.P[1], 6, 6, 18, 6)); strands(ctx, web, 0.42);
-      ctx.restore();
-    }
+    for (const e of ends) { const W = e.P[L.axis === 'h' ? 0 : 1] < w0 ? w0 : w1; drawWay(ctx, nestOf(leaf, e.R), { ...e, w: L.axis === 'h' ? [W, e.P[1]] : [e.P[0], W] }, `${d.a}|${d.b}|${e.R}|${d.t}`, lite); }
   }
+}
+// 第 n 座身上，彎管的開口和裡面那一段通道
+export function drawEnds(ctx, leaf, n, lite = false) {
+  const nest = leaf.nests[n]; const B = LEAF_BOX[nest.side]; for (const e of endsOf(leaf, n)) { if (nest.kind !== 'soil') drawPort(ctx, e.w, e.d); if (isBuilt(leaf, refOf(n, e.i))) drawWay(ctx, nest, e, `${nest.id || nest.sig}|${e.i}|${Math.round(e.w[0] - B.x0)}|${Math.round(e.w[1] - B.y0)}`, lite); }
+}
+// 所有接在一起的東西：到餵食區的管子、兩座之間的管子、打通的短管
+export function drawLinks(ctx, leaf, lite = false) {
+  const P = placed(leaf); for (const { nest } of P) if (!isOuter(nest.side) || nest.tube) drawLeafLink(ctx, nest.side, nest.tube); drawDoors(ctx, leaf, lite); for (const { n } of P) drawEnds(ctx, leaf, n, lite);
 }
 
 // 縫好的部分先畫成一張圖，拖曳、縮放時直接貼上，不必每次重畫幾百片葉子
 const sheets = new Map();
 const SHEET = 6;                         // 每 mm 幾個像素
-const painted = (leaf) => { const n = leaf.built; const pipes = leaf.pipes.map((p, k) => (p.b < n ? k : -1)).filter((k) => k >= 0); return { rooms: leaf.rooms.map((_, i) => i).filter((i) => i < n), pipes }; };
+const painted = (leaf) => { const n = leaf.built; const pipes = leaf.pipes.map((p, k) => (p.b < n && !skipWay(leaf, p) ? k : -1)).filter((k) => k >= 0); return { rooms: leaf.rooms.map((_, i) => i).filter((i) => i < n), pipes }; };
 function paintBuilt(ctx, leaf, D, s) {
   drawGround(ctx, leaf, D, s, 0); const { rooms, pipes } = painted(leaf); const B = LEAF_BOX[leaf.side];
   ctx.save(); ctx.beginPath(); ctx.rect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0); ctx.clip();
@@ -228,7 +251,7 @@ function paintBuilt(ctx, leaf, D, s) {
   ctx.restore();
 }
 function sheetOf(leaf, D) {
-  const B = LEAF_BOX[leaf.side]; const key = `${leaf.sig}@${B.x0},${B.y0}|${leaf.built}|${leaf.site}`; const at = leaf.id || leaf.side; let q = sheets.get(at); if (q && q.key === key) return q.c;
+  const B = LEAF_BOX[leaf.side]; const key = `${leaf.sig}@${B.x0},${B.y0}|${leaf.built}|${leaf.site}|${endKey(leaf)}${leaf.turn ? 't' : ''}`; const at = leaf.id || leaf.side; let q = sheets.get(at); if (q && q.key === key) return q.c;
   if (!q) { if (sheets.size > 6) sheets.clear(); q = { key: '', c: document.createElement('canvas') }; sheets.set(at, q); }
   const c = q.c; c.width = Math.ceil((B.x1 - B.x0) * SHEET); c.height = Math.ceil((B.y1 - B.y0) * SHEET);
   const g = c.getContext('2d'); g.setTransform(SHEET, 0, 0, SHEET, -B.x0 * SHEET, -B.y0 * SHEET); paintBuilt(g, leaf, D, SHEET); q.key = key; return c;
@@ -237,11 +260,12 @@ function sheetOf(leaf, D) {
 // 不動的部分。share：正在縫的那一間縫了幾成；fast：正在拖曳或縮放；mini：房間裡的縮小模型（只畫盒子本身）
 // names：每一間寫什麼（null 不寫）
 export function drawLeafNest(ctx, leaf, s, dpr, { names = null, share = 0, fast = false, mini = false } = {}) {
+  if (leaf.kind === 'soil') { drawSoilNest(ctx, leaf, s, dpr, { names, mini }); return; }
   const D = detailOf(leaf); const B = LEAF_BOX[leaf.side]; const W = B.x1 - B.x0; const H = B.y1 - B.y0;
   if (!mini) { ctx.save(); const OFF = 4000 / s; ctx.shadowColor = 'rgba(20,10,0,0.4)'; ctx.shadowBlur = min(60, 8 * s * dpr); ctx.shadowOffsetX = (OFF + 2.5) * s * dpr; ctx.shadowOffsetY = 6 * s * dpr; ctx.fillStyle = '#000'; ctx.fillRect(B.x0 - OFF, B.y0, W, H); ctx.restore(); }
   if (fast || mini || s * dpr <= SHEET * 1.12) ctx.drawImage(sheetOf(leaf, D), B.x0, B.y0, W, H); else paintBuilt(ctx, leaf, D, s);
   if (leaf.site) {
-    const i = leaf.built; const pipes = leaf.pipes.map((p, k) => (p.b === i ? k : -1)).filter((k) => k >= 0);
+    const i = leaf.built; const pipes = leaf.pipes.map((p, k) => (p.b === i && !skipWay(leaf, p) ? k : -1)).filter((k) => k >= 0);
     ctx.save(); ctx.beginPath(); ctx.rect(B.x0, B.y0, W, H); ctx.clip();
     if (share > 0.1) for (const k of pipes) for (const p of D.pipes[k].leaves) drawLeaf(ctx, p);
     share = floor(share * 40) / 40; ctx.save(); offFloor(ctx, leaf, D, i); drawWall(ctx, D, i, share); ctx.restore();
@@ -278,9 +302,9 @@ export function drawLid(ctx, side, open = 0) {
   ctx.restore();
 }
 // 每一間寫什麼
-export const roomNames = (leaf, n) => { const q = leaf.nests[n]; return q.rooms.slice(0, q.built + (q.site ? 1 : 0)).map((_, i) => ROLE_NAME[roomRole(leaf, refOf(n, i))]); };
+export const roomNames = (leaf, n) => { const q = leaf.nests[n]; return q.rooms.slice(0, q.built + (q.site ? 1 : 0)).map((_, i) => roleName(roomRole(leaf, refOf(n, i)))); };
 // 名稱、縫了幾片葉子改變時才需要重畫。shares：每一座正在縫的房間縫了幾成
-export const leafKey = (leaf, shares = {}) => (leaf ? placed(leaf).map(({ nest, n }) => `${nest.sig}${nest.off ? '@' + nest.off + (nest.tube ? nest.tube.port : '') : ''}|${nest.built}|${nest.site ? floor((shares[n] || 0) * 40) : '-'}${nest.out ? 'x' : ''}`).join('/') + `|${leaf.queen}|${leaf.next}|${leaf.go}|${openDoors(leaf).length}` : '');
+export const leafKey = (leaf, shares = {}) => (leaf ? (leaf.nests.some((q) => q.kind === 'soil') ? 'G' + gardenLevel() : '') + placed(leaf).map(({ nest, n }) => `${nest.sig}${nest.off ? '@' + nest.off + (nest.tube ? `:${nest.tube.to}:${nest.tube.a.w}:${nest.tube.b.w}:${nest.tube.pts.length}` : '') + (nest.turn ? 't' : '') : ''}|${nest.built}|${nest.site ? floor((shares[n] || 0) * 40) : '-'}${nest.out ? 'x' : ''}`).join('/') + `|${leaf.queen}|${leaf.next}|${leaf.go}|${openDoors(leaf).length}` : '');
 
 // 會動的葉子每一幀都要畫：先各畫成一張小圖，之後只貼圖；影子另外畫，轉向時方向才對
 function sprite(p, stem, k) {

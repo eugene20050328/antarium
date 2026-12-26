@@ -1,5 +1,7 @@
 // 大餵食區的畫面：地面、小山、水池、石頭、枯木、植物，以及在山坡上的螞蟻。全部用程式畫，沒有圖檔。
 // 地形來自 yard.js，和走路用的是同一份。先畫成一張圖存著，拖曳時直接貼上；停下來而且拉得很近時，再把看得到的草重畫清楚。
+import { attaNow } from './species.js';
+import { drawBranch } from './soildraw.js';
 import { WORLD, YARD } from './config.js';
 import { S as GS, grid, has, heightAt, smooth, terrain, terrainOf, theYard, woodAt, woodOf, woodsOf } from './yard.js';
 import { drawRock, drawWood } from './relief.js';
@@ -163,7 +165,7 @@ const keyOf = (y) => [y.floor, y.props.join(), y.seed, y.at.pond, y.at.bowl].joi
 function sheet(yard, F, q) { const C = compose(yard, F, q); const c = canvas(ceil(W * q), ceil(H * q)); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(C.base, 0, 0, c.width, c.height); g.setTransform(q, 0, 0, q, 0, 0); drawBits(g, C, yard); return { ...C, c }; }
 export function yardSheet() { const yard = theYard(); if (!yard) return null; const key = keyOf(yard); if (!kept || kept.key !== key) kept = { key, ...sheet(yard, terrain(), FULL) }; return kept; }
 // 商店裡的預覽：勾一項就重畫一次，所以畫小一點
-export function yardPreview(yard, q = 2.6) { const c = sheet(yard, terrainOf(yard), q).c; const g = c.getContext('2d'); g.setTransform(q, 0, 0, q, 0, 0); g.translate(-O.x0, -O.y0); const at = ([x, y]) => ({ x: O.x0 + x, y: O.y0 + y }); drawBowl(g, 'sugar', at(yard.at.bowl), 1); if (has(yard, 'pond')) drawPond(g, at(yard.at.pond), 1); else drawBowl(g, 'water', at(yard.at.pond), 1); return c; }
+export function yardPreview(yard, q = 2.6) { const c = sheet(yard, terrainOf(yard), q).c; const g = c.getContext('2d'); g.setTransform(q, 0, 0, q, 0, 0); g.translate(-O.x0, -O.y0); const at = ([x, y]) => ({ x: O.x0 + x, y: O.y0 + y }); if (attaNow()) drawBranch(g, at(yard.at.bowl), 1); else drawBowl(g, 'sugar', at(yard.at.bowl), 1); if (has(yard, 'pond')) drawPond(g, at(yard.at.pond), 1); else drawBowl(g, 'water', at(yard.at.pond), 1); return c; }
 
 // 選單上的小圖：每一種造景一張，只畫一次
 const icons = {}; const ICON_WOOD = [[[7, 25, 6.4], [15, 24.4, 6.8], [23, 22, 5.6], [31, 18.4, 4], [40, 13.6, 1.8]], [[8, 25, 4.6], [4, 31, 3.4], [2.6, 36, 1.8]], [[8, 25, 4.4], [4, 19, 3.2], [3, 13.4, 1.8]], [[24, 21.6, 3.2], [30, 27, 2.2], [34, 32, 1.2]], [[29, 19, 2.6], [31, 12, 1.8], [32.6, 6.6, 1]]];

@@ -1165,7 +1165,7 @@ def day14(browser, origin, base):
         record('P97', '搬垃圾', False, '搬完、清得掉', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P98 狩獵：打獵時先停手，打完留下外殼再搬；盤子不能放在垃圾堆上；房間裡看得到
     try:
-        ctx, pg = fakepage('c1', 'waste-hunt'); go(pg, 'feed'); pg.click('#btnMove-water'); pg.clock.run_for(200); x, y = pg.evaluate("window.__antarium.state.save.refuse.at"); pg.evaluate(f"window.__antarium.camera.setState({{ cx: {x} + 20, cy: {y} + 14, z: 3 }})"); pg.clock.run_for(200); sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({x}, {y})"); pg.mouse.click(sx, sy); pg.clock.run_for(300); no = pg.text_content('#toast') or ''; pg.evaluate("window.__antarium.state.placing && document.querySelector('#banners [data-key=placing] .btn').click()"); pg.clock.run_for(300)
+        ctx, pg = fakepage('c1', 'waste-hunt'); pg.evaluate("(() => { const t = document.querySelector('#toast'); window.__toasts = []; new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true }); })()"); go(pg, 'feed'); pg.click('#btnMove-water'); pg.clock.run_for(200); x, y = pg.evaluate("window.__antarium.state.save.refuse.at"); pg.evaluate(f"window.__antarium.camera.setState({{ cx: {x} + 20, cy: {y} + 14, z: 3 }})"); pg.clock.run_for(200); sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({x}, {y})"); pg.mouse.click(sx, sy); pg.clock.run_for(300); no = '；'.join(pg.evaluate('window.__toasts')); pg.evaluate("window.__antarium.state.placing && document.querySelector('#banners [data-key=placing] .btn').click()"); pg.clock.run_for(300)
         go(pg, 'feed'); pg.click('#btnPrey'); pg.click('[data-prey=mealworm]'); pg.clock.run_for(300); put = False
         for px, py in ((385, 48), (380, 76), (400, 44), (392, 78), (408, 80)):
             sx, sy = pg.evaluate(f"window.__antarium.camera.worldToScreen({px}, {py})"); pg.mouse.click(sx, sy); pg.clock.run_for(600)
@@ -1246,7 +1246,7 @@ def day15(browser, origin, base, last):
         record('P103', '大餵食區狩獵', False, '抓得到', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
     # P105 自由擺放：用手指拖巢和餵食區；取消什麼都不變；放好後螞蟻跟著走，重開後一樣。左上角的牌子裝得下「100 隻適應中」
     try:
-        ctx, pg = fakepage('y1', 'arrange'); SW = """(() => { const A = window.__antarium, s = A.state.save, st = A.state.sim.stats; const at = {}; for (const a of s.colony.ants) { const k = s.leaf.nests.findIndex(q => { const m = window.__box(q.side); return a.x > m.x0 && a.x < m.x1 && a.y > m.y0 && a.y < m.y1; }); at[a.id] = k; } return { sides: s.leaf.nests.map(q => q.side).join(), off: JSON.stringify(s.leaf.nests.map(q => q.off || null)), tubes: s.leaf.nests.map(q => q.tube ? q.tube.port : '-').join(), built: s.leaf.nests.map(q => q.built).join(), queen: s.leaf.queen, at, n: s.colony.ants.length, coins: s.economy.coins, rep: st.repairs, tele: st.teleports, pen: s.colony.ants.filter(a => A.state.sim.outsideParts(a.id).length).length, kept: A.state.backups.map(b => b.reason).join() }; })()"""
+        ctx, pg = fakepage('y1', 'arrange'); SW = """(() => { const A = window.__antarium, s = A.state.save, st = A.state.sim.stats; const at = {}; for (const a of s.colony.ants) { const k = s.leaf.nests.findIndex(q => { const m = window.__box(q.side); return a.x > m.x0 && a.x < m.x1 && a.y > m.y0 && a.y < m.y1; }); at[a.id] = k; } return { sides: s.leaf.nests.map(q => q.side).join(), off: JSON.stringify(s.leaf.nests.map(q => q.off || null)), tubes: s.leaf.nests.map(q => q.tube ? 'T' + q.tube.pts.length : '-').join(), built: s.leaf.nests.map(q => q.built).join(), queen: s.leaf.queen, at, n: s.colony.ants.length, coins: s.economy.coins, rep: st.repairs, tele: st.teleports, pen: s.colony.ants.filter(a => A.state.sim.outsideParts(a.id).length).length, kept: A.state.backups.map(b => b.reason).join() }; })()"""
         BOX = "(async () => { const m = await import('./js/leafnest.js'), y = await import('./js/yard.js'); window.__box = (k) => { y.useYard(window.__antarium.state.save); return m.LEAF_BOX[k]; }; window.__pt = (what) => { const A = window.__antarium.state.arrange; y.useYard(A.save); const b = what === 'yard' ? { x0: 306, x1: 472, y0: -8, y1: 116 } : m.LEAF_BOX[A.save.leaf.nests[what].side]; return window.__antarium.camera.worldToScreen((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2); }; })()"; pg.evaluate(BOX); a = pg.evaluate(SW)
         def enter(n): go(pg, 'shop'); pg.clock.run_for(200); pg.click(f'[data-swap="{n}"]'); pg.clock.run_for(400)
         def drag(what, dx, dy, shot=None):
@@ -1342,6 +1342,101 @@ def day15(browser, origin, base, last):
         record('P104', '從上一版更新後買大餵食區', False, '同一窩', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
 
 
+def day16(browser, origin, base, last=None):
+    """0.14.29：第二張桌子和切葉蟻、共用錢包、自由擺放重做"""
+    size = {'viewport': {'width': 736, 'height': 414}, 'device_scale_factor': 2, 'has_touch': True, 'is_mobile': True}
+    def wait_play(pg):
+        for _ in range(60):
+            if pg.evaluate("!!window.__antarium && window.__antarium.state.phase === 'play'"): return
+            try: pg.clock.run_for(300)
+            except Exception: pass
+            time.sleep(.15)
+        raise RuntimeError('沒有開起來')
+    def fakepage(sb, name):
+        ctx = browser.new_context(**size, service_workers='block'); pg = ctx.new_page(); attach(pg, name); pg.clock.install(); pg.goto(base + f'?sandbox={sb}'); wait_play(pg); pg.clock.run_for(800); return ctx, pg
+    def go(pg, name): pg.evaluate(f"window.__antarium.showPanel('{name}')"); pg.clock.run_for(400)
+    INFO = """(() => { const A = window.__antarium, s = A.state.save, st = A.state.sim.stats; return { name: s.colony.name, sp: s.colony.species, n: s.colony.ants.length, coins: s.economy.coins, second: !!s.second, rep: st.repairs, tele: st.teleports, pen: s.colony.ants.filter(a => A.state.sim.outsideParts(a.id).length).length, built: s.leaf.nests.map(q => q.built).join(), dig: A.state.weaver.dropped || 0, waste: s.refuse.items.filter(w => w.n !== null).length, id: s.colonyId, ids: s.colony.ants.map(a => a.id).join() }; })()"""
+    CUT = """(() => [...document.querySelectorAll('.card b, .card small, .btn, .feed-name, .feed-mid small, .stage, .box small, .book-title, .facts dd')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.slice(0, 12)))()"""
+    # P111 買第二張桌子、換過去、換回來，兩邊各自存檔
+    try:
+        ctx, pg = fakepage('b4', 'second'); a = pg.evaluate(INFO); go(pg, 'shop'); note = pg.text_content('#secondHint'); pg.click('#btnSecond'); pg.clock.run_for(400); pg.fill('#secondName', '剪刀隊'); pg.screenshot(path=str(OUT / 'second_ask.png')); pg.click('#secondConfirm .btn.primary'); pg.clock.run_for(1200); time.sleep(.6); pg.clock.run_for(600)
+        with pg.expect_navigation(timeout=20000): pg.click('#secondDone .btn.primary'); pg.clock.run_for(800); time.sleep(.5); pg.clock.run_for(800)
+        wait_play(pg); pg.clock.run_for(30000); b = pg.evaluate(INFO); pg.screenshot(path=str(OUT / 'atta_start.png')); u = pg.url; pg.evaluate("window.__antarium.saveNow('t')"); time.sleep(.5); pg.goto(u); wait_play(pg); c = pg.evaluate(INFO)
+        go(pg, 'shop'); pg.click('#btnTableOne')
+        for _ in range(12):
+            pg.clock.run_for(400); time.sleep(.2)
+            if 'table=2' not in pg.url: break
+        wait_play(pg); d = pg.evaluate(INFO); go(pg, 'shop'); again = pg.text_content('#btnSecond'); ctx.close()
+        ok = '再擺一張' in note and b['sp'] == 'atta-cephalotes' and b['name'] == '剪刀隊' and b['n'] == 9 and 0 <= b['coins'] - (a['coins'] - 500) < 60 and c['ids'] == b['ids'] and c['rep'] == 0 and d['id'] == a['id'] and d['second'] and b['coins'] <= c['coins'] <= d['coins'] < b['coins'] + 120 and d['ids'] == a['ids'] and '過去看看' in again and all(q['pen'] == 0 and q['tele'] == 0 for q in (b, c, d))
+        record('P111', '商店買第二張桌子：扣 500 金幣、取名字，換過去是切葉蟻，金幣跟著過去；重開還在；換回第一張，金幣再帶回來，原本的族群一隻都不變', ok, '族群各自一份存檔，金幣共用', f"第一張 {a['coins']} → {d['coins']} 金幣；第二張「{b['name']}」{b['n'] - 1} 隻工蟻、{b['coins']} 金幣；重開修正 {c['rep']}；穿牆 {b['pen'] + c['pen'] + d['pen']}", '測試模式「巢：四個方向」→ 商店 → 切葉蟻')
+    except Exception as e:
+        record('P111', '第二張桌子', False, '買得到、換得過去', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P112 切葉蟻每一頁：三種螢幕都放得下；沒有獵物和蛋白質
+    try:
+        ctx, pg = fakepage('a1', 'atta-pages'); bad = {}; text = {}
+        for wd, ht in ((736, 414), (568, 320), (844, 390)):
+            pg.set_viewport_size({'width': wd, 'height': ht}); pg.clock.run_for(600)
+            for name in ('feed', 'colony', 'shop'): go(pg, name); bad[f'{wd}{name}'] = pg.evaluate(CUT); text[name] = pg.text_content('#panelBody'); pg.screenshot(path=str(OUT / f'atta_{name}_{wd}.png'))
+            go(pg, 'journal'); pg.click('.book-tabs >> text=物種'); pg.clock.run_for(500); bad[f'{wd}book'] = pg.evaluate(CUT); text['book'] = pg.text_content('.book'); pg.screenshot(path=str(OUT / f'atta_book_{wd}.png')); pg.evaluate("document.querySelector('#panelBack').click()"); pg.clock.run_for(300); pg.evaluate("document.querySelector('#panelClose').click()"); pg.clock.run_for(300)
+        hud = pg.evaluate("[...document.querySelectorAll('.colony-chip .meter')].filter(e => e.offsetParent).map(e => e.id).join()"); ctx.close(); cut = {k: v for k, v in bad.items() if v}
+        record('P112', '切葉蟻的餵食、族群、商店、手札：寫的是葉子和蘑菇田，沒有獵物和蛋白質；三種螢幕大小字都不超出', not cut and '葉子' in text['feed'] and '蛋白質' not in text['feed'] and '微型' in text['colony'] and '兵蟻' in text['colony'] and '土巢' in text['shop'] and '獵物' not in text['shop'] and 'Atta cephalotes' in text['book'] and hud == 'mSugar,mWater,mClean', '字不超出；左上角三條', f"超出的 {cut or '沒有'}；左上角 {hud}", '測試模式「切葉蟻：70 隻」')
+    except Exception as e:
+        record('P112', '切葉蟻的頁面', False, '放得下', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P113 挖土、剪葉子、垃圾房：在畫面上跑兩分鐘；房間裡看得到
+    try:
+        ctx, pg = fakepage('a1', 'atta-dig'); a = pg.evaluate(INFO); seen = set()
+        for k in range(24):
+            pg.clock.run_for(5000); seen |= set(pg.evaluate("[...(window.__antarium.state.carry || new Map()).values()]"))
+            if k == 12: pg.screenshot(path=str(OUT / 'atta_work.png'))
+        b = pg.evaluate(INFO); pg.evaluate("window.__antarium.saveNow('t')"); time.sleep(.5); pg.goto(base + '?sandbox=a1'); wait_play(pg); pg.clock.run_for(600); c = pg.evaluate(INFO); ctx.close()
+        record('P113', '切葉蟻在畫面上工作兩分鐘：挖好第五間、把土搬出去、剪葉子扛回家；不穿牆；重開後位置不變', a['built'] == '4' and b['built'] == '5' and b['dig'] >= 3 and 'sugar' in seen and all(q['pen'] == 0 and q['tele'] == 0 for q in (b, c)) and c['rep'] == 0 and c['ids'] == b['ids'], '挖好一間；搬出 3 顆以上', f"{a['built']} → {b['built']} 間；搬出 {b['dig']} 顆土；扛過 {sorted(seen)}；穿牆 {b['pen'] + c['pen']}、瞬移 {b['tele']}、重開修正 {c['rep']}", '測試模式「切葉蟻：70 隻」')
+    except Exception as e:
+        record('P113', '切葉蟻工作', False, '挖得動', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+
+    HELP = """(async () => { const m = await import('./js/leafnest.js'), y = await import('./js/yard.js'), P = await import('./js/place.js'); const A = window.__antarium; const box = (s, n) => { y.useYard(s); const b = m.LEAF_BOX[s.leaf.nests[n].side]; return [b.x0, b.y0, b.x1, b.y1].map(v => Math.round(v * 10) / 10); }; const len = (t) => t ? Math.round(t.pts.reduce((k, p, i) => i ? k + Math.hypot(p[0] - t.pts[i - 1][0], p[1] - t.pts[i - 1][1]) : 0, 0)) : 0; const O = () => { y.useYard(A.state.arrange ? A.state.arrange.save : A.state.save); const b = P.yardBox(); return [b.x0, b.y0, b.x1, b.y1]; };
+      window.__h = { box, len, yard: O, boxes: (s) => s.leaf.nests.map((q, i) => (q.side ? box(s, i) : null)), tubes: (s) => s.leaf.nests.map((q) => len(q.tube)), mid: (n) => { const b = n === 'yard' ? O() : box(A.state.arrange.save, n); return A.camera.worldToScreen((b[0] + b[2]) / 2, (b[1] + b[3]) / 2); }, k: () => { const a = A.camera.worldToScreen(0, 0), b = A.camera.worldToScreen(100, 0); return (b[0] - a[0]) / 100; }, live: () => { const d = A.state.arrange.drag; const p = d && d.plan; return { why: d ? d.why : '', len: p && p.nests ? p.nests.map((q) => len(q.tube)) : null }; } }; })()"""
+    def lift(pg, n): x, y = pg.evaluate(f"window.__h.mid({json.dumps(n)})"); pg.mouse.move(x, y); pg.mouse.down(); return x, y
+    def to(pg, x, y, dx, dy): k = pg.evaluate("window.__h.k()"); pg.mouse.move(x + dx * k, y + dy * k, steps=5); pg.clock.run_for(200)
+    # P114 自由擺放重做：靠近餵食區管子就短、拉開就跟著變長；拖一座別座不動
+    try:
+        ctx, pg = fakepage('b4', 'tubes'); pg.evaluate(HELP); go(pg, 'shop'); pg.click('[data-swap="0"]'); pg.clock.run_for(400); q0 = pg.evaluate("window.__h.boxes(window.__antarium.state.arrange.save)"); O = pg.evaluate("window.__h.yard()"); B = q0[2]; lens = []; near = []
+        # 左邊那一座：往左拉開 20、80、150 mm，再拿到上面靠近餵食區
+        gap0 = O[0] - B[2]; x, y = lift(pg, 2)
+        for d in (20, 80, 150):
+            to(pg, x, y, -d, -6); v = pg.evaluate("window.__h.live()"); lens.append((round(gap0 + d), (v['len'] or [0, 0, -1])[2], v['why']))
+            if d == 80: pg.screenshot(path=str(OUT / 'tube_pull.png'))
+        pg.mouse.up(); pg.clock.run_for(300); q1 = pg.evaluate("window.__h.boxes(window.__antarium.state.arrange.save)")
+        x, y = lift(pg, 3); to(pg, x, y, 120, -120); far = pg.evaluate("window.__h.live()"); pg.mouse.up(); pg.clock.run_for(300); q2 = pg.evaluate("window.__h.boxes(window.__antarium.state.arrange.save)"); pg.screenshot(path=str(OUT / 'tube_set.png'))
+        pg.click('#banners [data-key=arrange] >> text=放好了'); pg.clock.run_for(800); time.sleep(.6); pg.clock.run_for(800); q3 = pg.evaluate("window.__h.boxes(window.__antarium.state.save)"); pg.clock.run_for(60000); w = pg.evaluate(INFO); ctx.close(); same = lambda a, b, but: all(a[i] == b[i] for i in range(4) if i != but) and a[but] != b[but]
+        record('P114', '自由擺放重做：一座往外拉，中間的管子剛好跟著變長，不繞路；拖一座，別座的位置完全不動；放好後走一分鐘不穿牆', all(v[2] == '' and v[0] - 1 <= v[1] <= v[0] * 1.12 + 6 for v in lens) and same(q0, q1, 2) and same(q1, q2, 3) and q3 == q2 and far['why'] == '' and w['pen'] == 0 and w['tele'] == 0 and w['rep'] == 0, '管子和實際距離差不多長', '；'.join(f"離餵食區 {a} mm → 管子 {b} mm" for a, b, _ in lens) + f"；穿牆 {w['pen']}、瞬移 {w['tele']}", '測試模式「巢：四個方向」→ 商店 → 換位置')
+    except Exception as e:
+        record('P114', '自由擺放重做', False, '管子不繞路', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P116 外側的巢和裡面那座：各拖各的，中間的管子伸縮；放好後兩邊都有螞蟻走動
+    try:
+        ctx, pg = fakepage('o2', 'outer2'); pg.evaluate(HELP); go(pg, 'shop'); pg.click('[data-swap="0"]'); pg.clock.run_for(400); BX = "window.__h.boxes(window.__antarium.state.arrange.save)"; q0 = pg.evaluate(BX); got = []
+        for d in (40, 110): x, y = lift(pg, 2); to(pg, x, y, 40 if d == 40 else 70, 0); v = pg.evaluate("window.__h.live()"); pg.mouse.up(); pg.clock.run_for(300); got.append(((v['len'] or [0, 0, -1])[2], v['why']))
+        q1 = pg.evaluate(BX); x, y = lift(pg, 0); to(pg, x, y, 20, 90); v = pg.evaluate("window.__h.live()"); pg.screenshot(path=str(OUT / 'tube_outer.png')); pg.mouse.up(); pg.clock.run_for(300); q2 = pg.evaluate(BX); pg.click('#banners [data-key=arrange] >> text=放好了'); pg.clock.run_for(800); time.sleep(.6); pg.clock.run_for(60000); q3 = pg.evaluate("window.__h.boxes(window.__antarium.state.save)"); w = pg.evaluate(INFO); pg.screenshot(path=str(OUT / 'tube_outer_done.png')); ctx.close()
+        only = lambda a, b, k: all(a[i] == b[i] for i in range(3) if i != k) and a[k] != b[k]
+        record('P116', '外側的巢和裡面那座各拖各的：拖外側，裡面那座不動，管子變長；拖裡面那座，外側不動；放好後走一分鐘不穿牆', only(q0, q1, 2) and only(q1, q2, 0) and q3 == q2 and all(b == '' for _, b in got) and v['why'] == '' and 45 <= got[0][0] <= 70 and 115 <= got[1][0] <= 145 and w['pen'] == 0 and w['tele'] == 0 and w['rep'] == 0, '只有手上那座在動', f"外側拉開 52、122 mm → 管子 {got[0][0]}、{got[1][0]} mm；再拖裡面那座，外側沒動；穿牆 {w['pen']}、瞬移 {w['tele']}", '測試模式「外側的巢：縫好了」→ 商店 → 換位置')
+    except Exception as e:
+        record('P116', '外側的巢各拖各的', False, '只有手上那座在動', repr(e)[:300] + traceback.format_exc(limit=2), '測試模式')
+    # P115 0.14.25 擺過的存檔更新過來：位置不變，管子變短
+    if not last or not pathlib.Path(last, 'index.html').exists():
+        record('P115', '從 0.14.25 更新，擺過的巢', '未測', '位置不變', '未提供 0.14.25（設定 ANTARIUM_FREE_BUILD）', '—'); return
+    try:
+        last_v = re.search(r"APP_VERSION = '([^']+)'", pathlib.Path(last, 'js/config.js').read_text(encoding='utf-8')).group(1); cur_v = re.search(r"APP_VERSION = '([^']+)'", (SRC / 'js/config.js').read_text(encoding='utf-8')).group(1); cur = BUILDS / 'cur16'
+        if cur.exists(): shutil.rmtree(cur)
+        shutil.copytree(SRC, cur, ignore=IGNORE); deploy(pathlib.Path(last), 'p115'); url = origin + '/p115/?sandbox=y1'; ctx = browser.new_context(**size); pg = ctx.new_page(); attach(pg, 'p115'); pg.goto(url)
+        real = lambda q: [time.sleep(.3) for _ in range(100) if not q.evaluate("!!window.__antarium && window.__antarium.state.phase === 'play'")]; real(pg); pg.wait_for_function("document.querySelector('#offlineChip').dataset.state === 'ready'", timeout=20000); time.sleep(1.5); pg.evaluate(HELP); pg.evaluate("window.__antarium.showPanel('shop')"); time.sleep(.5); pg.click('[data-swap="0"]'); time.sleep(.8)
+        O = pg.evaluate("window.__h.yard()"); B = pg.evaluate("window.__h.boxes(window.__antarium.state.arrange.save)")[0]; k = pg.evaluate("window.__h.k()"); x, y = pg.evaluate("window.__h.mid(0)"); pg.mouse.move(x, y); pg.mouse.down(); dx = O[0] - 14 - B[2]; dy = (O[1] + O[3] - B[1] - B[3]) / 2; pg.mouse.move(x + dx * k, y + dy * k, steps=6); time.sleep(.5); pg.mouse.up(); time.sleep(.5); pg.click('text=放好了'); time.sleep(3); pg.evaluate("window.__antarium.saveNow('t')"); time.sleep(.8)
+        SNAP = "(() => { const s = window.__antarium.state.save; return { v: s.formatVersion, boxes: window.__h.boxes(s), tubes: window.__h.tubes(s), ids: s.colony.ants.map(a => a.id).join() }; })()"; a = pg.evaluate(SNAP); pg.screenshot(path=str(OUT / 'tube_old.png')); deploy(cur, 'p115'); pg.evaluate("window.__antarium.pwa.checkForUpdate()"); pg.wait_for_function("(document.querySelector('#banners [data-key=update]') || {}).textContent && document.querySelector('#banners [data-key=update]').textContent.includes('新版本已完整下載')", timeout=30000)
+        with pg.expect_navigation(timeout=20000): pg.click('#banners [data-key=update] .btn.primary')
+        pg.wait_for_function(f"window.__antarium && window.__antarium.version === '{cur_v}' && window.__antarium.state.phase === 'play'", timeout=30000); time.sleep(1.5); pg.evaluate(HELP); time.sleep(.3); b = pg.evaluate(SNAP); pg.screenshot(path=str(OUT / 'tube_new.png')); time.sleep(5); w = pg.evaluate(INFO); kept = pg.evaluate("window.__antarium.state.backups.map(b => b.reason).join()"); ctx.close(); gap = round(O[0] - a['boxes'][0][2])
+        record('P115', f'{last_v} 擺過的存檔更新到 {cur_v}：巢的位置和螞蟻都不變，繞遠路的管子自動變短；升級前自動備份', a['v'] == 11 and b['v'] == FMT and a['boxes'] == b['boxes'] and a['ids'] == b['ids'] and a['tubes'][0] > 100 and 0 < b['tubes'][0] < gap * 1.2 + 8 and w['pen'] == 0 and w['tele'] == 0 and 'before' in kept, '管子變短，位置不變', f"離餵食區 {gap} mm：管子 {a['tubes'][0]} → {b['tubes'][0]} mm；穿牆 {w['pen']}、瞬移 {w['tele']}；備份 {kept}", f'{last_v} 測試存檔 → 換位置 → 更新')
+    except Exception as e:
+        record('P115', '從 0.14.25 更新，擺過的巢', False, '位置不變、管子變短', repr(e)[:300] + traceback.format_exc(limit=2), '更新')
+
+
 def run():
     # ---------- 準備網站 ----------
     SRV.mkdir(parents=True)
@@ -1390,7 +1485,9 @@ def run():
             day14(browser, origin, base)
         if os.environ.get('ANTARIUM_ONLY_DAY15'):
             day15(browser, origin, base, os.environ.get('ANTARIUM_LAST_BUILD'))
-        if any(os.environ.get(f'ANTARIUM_ONLY_DAY{n}') for n in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)):
+        if os.environ.get('ANTARIUM_ONLY_DAY16'):
+            day16(browser, origin, base, os.environ.get('ANTARIUM_FREE_BUILD'))
+        if any(os.environ.get(f'ANTARIUM_ONLY_DAY{n}') for n in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)):
             browser.close(); httpd.shutdown()
             return
         ctx = browser.new_context(viewport={'width': 736, 'height': 414}, device_scale_factor=2, accept_downloads=True)
@@ -2399,6 +2496,7 @@ def run():
         day13(browser, origin, base, os.environ.get('ANTARIUM_LAST_BUILD'))
         day14(browser, origin, base)
         day15(browser, origin, base, os.environ.get('ANTARIUM_LAST_BUILD'))
+        day16(browser, origin, base, os.environ.get('ANTARIUM_FREE_BUILD'))
         browser.close()
     httpd.shutdown()
 

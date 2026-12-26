@@ -25,6 +25,7 @@ export function watch(save, type, text, t, away) {
   else if (type === 'worker') { moment(save, 'worker', '第一隻新工蟻出生', t, away); m = /增加到 (\d+) 隻/.exec(text); const n = SIZES.filter((v) => m && +m[1] >= v).pop(); if (n) moment(save, 'n' + n, `工蟻達到 ${n} 隻`, t, away); } else if (type === 'hunt' && text.startsWith('狩獵結束') && (!H || H.state === 'dead')) {
     const kind = H ? H.kind : 'mealworm'; m = /損失 (\d+) 隻/.exec(text); moment(save, 'prey-' + kind, `第一次抓到${preyOf(kind).name}`, t, away, `${H && H.maxGrip ? `最多 ${H.maxGrip} 隻一起咬住，` : ''}${m ? `犧牲 ${m[1]} 隻` : '沒有損失'}`);
   } else if (text.startsWith('蟻后搬進有蓋子的')) moment(save, 'dark', '蟻后搬進蟻后巢', t, away); else if (text.startsWith('蟻后搬進葉巢')) moment(save, 'leaf', '蟻后搬進第一座葉巢', t, away);
+  else if (text === '第一隻兵蟻出生') moment(save, 'major', text, t, away, '頭很大，負責守巢'); else if (type === 'leaf' && text.startsWith('工蟻挖好') && text.endsWith('：蘑菇田')) moment(save, 'garden', '種了第二片蘑菇田', t, away); else if (type === 'leaf' && text.endsWith('：垃圾房')) moment(save, 'dump', '挖好垃圾房', t, away);
   else if (text.includes('兩座巢打通了')) moment(save, 'door', '兩座巢打通了', t, away); else if (text.startsWith('購買大餵食區')) moment(save, 'yard', '換成大餵食區', t, away); else if (type === 'annex' && text.includes('那一座的外側')) moment(save, 'outer', '外側接上第一座巢', t, away);
 }
 

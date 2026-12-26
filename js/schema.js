@@ -4,10 +4,12 @@ import { DESK,
   MAX_EVENTS, NAME_MAX_LEN,
 } from './config.js';
 import { newColonyId, newAntId, seededRandom, cleanName, deepClone } from './util.js';
-import { newLife, newEconomy, defaultFeeders } from './life.js';
+import { NEST_TYPE, buyLeaf, newLife, newEconomy, defaultFeeders } from './life.js';
 import { feederAllowed } from './geometry.js';
 import { LIFE, NESTS, ECON, HUNT, PREY, preyOf, LEAF, dishOf } from './config.js';
-import { HOME_BOX, LEAF_BOX, SLOT, isOuter } from './leafnest.js';
+import { ATTA, SPECIES_OF } from './species.js';
+import { HOME_BOX, INNER, LEAF_BOX, SLOT, isOuter } from './leafnest.js';
+import { retube } from './place.js';
 import { useYard, validYard } from './yard.js';
 import { newRefuse, validRefuse } from './refuse.js';
 import { newJournal, rebuild, validJournal, watch } from './journal.js';
@@ -76,6 +78,17 @@ export function createNewSave(name, now = Date.now()) {
   };
 }
 
+// 第二張桌子：切葉蟻。蟻后已經在土裡挖好入口和第一間蘑菇田，帶著幾隻小工蟻
+export function createAttaSave(name, now = Date.now()) {
+  const s = createNewSave(name, now); const P = SPECIES_OF[ATTA]; const C = s.colony; C.species = ATTA; s.economy = newEconomy(NEW_COINS + 240); const rnd = seededRandom(s.colonyId + '|atta');
+  const small = [[3.1, 5.4], [5.6], [3.3], [5.2], [3], [6], [3.4]].flat(); const q = C.ants[0]; q.size = P.queen; C.ants = [q, ...small.map((size) => ({ id: newAntId(), caste: 'worker', size, x: 0, y: 0, a: 0 }))]; useYard(s);
+  buyLeaf(s, now, { kind: 'soil', side: 'e' }); const nest = s.leaf.nests[0]; Object.assign(nest, { built: 2, site: false, work: 0, floor: false, seen: now }); s.leaf.on = null; s.leaf.queen = 1; C.nest = { type: 'leaf', id: nest.id }; C.equipment = C.equipment.filter((k) => k.id === nest.id).map((k) => ({ ...k, price: 0 })); s.economy = newEconomy(NEW_COINS);
+  const g = nest.rooms[1]; Object.assign(q, { x: r1(g.c[0]), y: r1(g.c[1] - g.ry * 0.26), a: 0 }); C.ants.slice(1).forEach((a, i) => { const t = i * 2.39996; const k = 0.3 + 0.07 * i; a.x = r1(g.c[0] + Math.cos(t) * g.rx * k * 0.8); a.y = r1(g.c[1] + g.ry * 0.12 + Math.sin(t) * g.ry * k * 0.62); a.a = Math.round((rnd() * 6 - 3) * 100) / 100; });
+  s.feeders = defaultFeeders(); s.events = [{ t: now, type: 'founded', text: `建立族群「${name}」：切葉蟻一后${C.ants.length - 1}工，住進土巢` }]; C.store = { sugar: 12, water: 12, protein: 0 }; return s;
+}
+const NEW_COINS = 0;      // 兩張桌子共用金幣，從第一張帶過來
+ const r1 = (v) => Math.round(v * 10) / 10;
+
 export function countAnts(save) {
   let queens = 0; let workers = 0;
   for (const a of save.colony.ants) {
@@ -122,6 +135,8 @@ function checkSave(save, yardOk) {
     : fmt;
   const e = [];
   if (!yardOk || save.yard === undefined || (save.yard && (!save.colony || !save.colony.nest || save.colony.nest.type !== 'leaf'))) e.push('餵食區資料無效');
+  if (save.second !== undefined && save.second !== null && (!save.second || !SPECIES_OF[save.second.species] || !isTime(save.second.t))) e.push('第二張桌子的資料無效');
+  if (save.purse !== undefined && !(save.purse && typeof save.purse.k === 'string' && isCount(save.purse.n, 1e12) && [1, 2].includes(save.purse.to))) e.push('錢包資料無效'); if (save.purseIn !== undefined && typeof save.purseIn !== 'string') e.push('錢包資料無效');
   if (typeof save.gameVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(save.gameVersion)) e.push('遊戲版本欄位無效');
   if (typeof save.colonyId !== 'string' || !/^col-[0-9a-f-]{16,64}$/i.test(save.colonyId)) e.push('族群編號無效');
   for (const k of ['createdAt', 'savedAt', 'lastSettledAt']) if (!isTime(save[k])) e.push(`時間欄位 ${k} 無效`);
@@ -134,10 +149,11 @@ function checkSave(save, yardOk) {
   }
   const nm = cleanName(c.name, NAME_MAX_LEN);
   if (!nm.ok || nm.name !== c.name) e.push('族群名稱無效');
-  if (c.species !== SPECIES.id) e.push('物種不符');
+  if (!SPECIES_OF[c.species]) e.push('物種不符');
+  if (c.species === ATTA && (!save.leaf || !save.leaf.nests || !save.leaf.nests.every((q) => q && q.kind === 'soil') || save.hunt || save.move || save.annex)) e.push('切葉蟻的巢資料無效');
   if (!c.nest || !NESTS[c.nest.type] || typeof c.nest.id !== 'string') e.push('巢位資料無效');
-  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && q.type !== 'leaf' && q.type !== 'dark')))
-    || new Set(c.equipment.map((q) => q.id)).size !== c.equipment.length || (c.nest && !c.equipment.some((q) => q.id === c.nest.id && q.type === c.nest.type))) e.push('設備資料無效');
+  if (!Array.isArray(c.equipment) || c.equipment.length < 1 || !c.equipment.every((q) => q && typeof q.id === 'string' && NESTS[q.type] && (q.stored === undefined || (isTime(q.stored) && !['leaf', 'dark', 'soil'].includes(q.type))))
+    || new Set(c.equipment.map((q) => q.id)).size !== c.equipment.length || (c.nest && !c.equipment.some((q) => q.id === c.nest.id && (q.type === c.nest.type || (q.type === 'soil' && c.nest.type === 'leaf'))))) e.push('設備資料無效');
 
   if (!Array.isArray(c.ants)) e.push('個體清單無效');
   else {
@@ -299,9 +315,11 @@ function validateAnnex(save, e) {
 // 葉巢：房間都在盒子裡，縫好的才住得進去。房間代號＝第幾座 × 20 ＋ 第幾間
 const leafRef = (save, R) => { const q = save.leaf && Array.isArray(save.leaf.nests) && save.leaf.nests[Math.floor(R / SLOT)]; return !!q && !!q.side && R % SLOT < q.built; };
 const leafRoom = (save, key) => /^L\d{1,3}$/.test(key || '') && leafRef(save, +key.slice(1));
-// 拖到別處的巢：離原本的位置多遠、彎管從哪一個門出去
+// 拖到別處的巢：離原本的位置多遠、管子接到誰、兩頭的開口在哪裡
+const onDesk = (p) => Array.isArray(p) && p.length === 2 && isNum(p[0]) && isNum(p[1]) && p[0] > DESK.x0 && p[0] < DESK.x1 && p[1] > DESK.y0 && p[1] < DESK.y1;
+const validEnd = (e, room) => !!e && onDesk(e.w) && Array.isArray(e.d) && e.d.length === 2 && Math.abs(e.d[0]) + Math.abs(e.d[1]) === 1 && (room ? Number.isInteger(e.R) && e.R >= 0 && e.R < SLOT : e.R === undefined);
 const validPlace = (q) => (q.off === undefined || (!!q.side && Array.isArray(q.off) && q.off.length === 2 && q.off.every((v) => isNum(v) && Math.abs(v) < 2000)))
-  && (q.tube === undefined || (!!q.off && !isOuter(q.home) && !!q.tube && ['e', 's', 'w', 'n'].includes(q.tube.port) && Array.isArray(q.tube.pts) && q.tube.pts.length > 1 && q.tube.pts.length < 40 && q.tube.pts.every((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && p[0] > DESK.x0 && p[0] < DESK.x1 && p[1] > DESK.y0 && p[1] < DESK.y1)));
+  && (q.turn === undefined || (q.turn === true && !!q.tube)) && (q.tube === undefined || (!!q.off && !!q.tube && Number.isInteger(q.tube.to) && q.tube.to >= -1 && validEnd(q.tube.a, q.tube.to >= 0) && validEnd(q.tube.b, true) && Array.isArray(q.tube.pts) && q.tube.pts.length > 1 && q.tube.pts.length < 60 && q.tube.pts.every(onDesk)));
 function validNest(q) {
   const K = q && LEAF.kinds[q.kind]; const B = q && (q.side ? LEAF_BOX : HOME_BOX)[q.home]; if (!K || !B || !(q.side === null || q.side === q.home) || !validPlace(q)) return false;
   const n = K.sizes.length;
@@ -317,12 +335,14 @@ function validateLeaf(save, e) {
     || typeof leaf.go !== 'boolean' || !Array.isArray(leaf.escort) || ![leaf.queen, leaf.next].every((v) => v === null || isCount(v, SLOT * 12))
     || !Array.isArray(leaf.doors) || !leaf.doors.every((d) => d && isNum(d.t) && typeof d.s === 'string' && [d.a, d.b].every((R) => Number.isInteger(R) && leaf.nests[Math.floor(R / SLOT)] && leaf.nests[Math.floor(R / SLOT)].side && R % SLOT < leaf.nests[Math.floor(R / SLOT)].rooms.length))) { e.push('葉巢資料無效'); return; }
   const on = leaf.nests.filter((q) => q.side); if (!on.length || new Set(on.map((q) => q.side)).size !== on.length) e.push('葉巢的位置重複');
-  { const ports = on.filter((q) => !isOuter(q.side)).map((q) => (q.tube ? q.tube.port : q.side)); const B = on.map((q) => LEAF_BOX[q.side]); if (new Set(ports).size !== ports.length || B.some((a, i) => B.some((b, j) => j > i && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1))) e.push('葉巢疊在一起或接到同一個門'); }
+  { const B = on.map((q) => LEAF_BOX[q.side]); if (B.some((a, i) => B.some((b, j) => j > i && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1))) e.push('葉巢疊在一起'); }
+  // 管子：巢那一頭在自己的牆上、通到有的房間；另一頭接在餵食區或裡面那一座
+  for (const q of on) { const T = q.tube; if (!T) { if (q.off && !isOuter(q.side) && q.off.some((v) => Math.abs(v) > 0.05)) e.push('搬開的巢沒有接管子'); continue; } const at = (w, B) => Math.min(Math.abs(w[0] - B.x0), Math.abs(w[0] - B.x1), Math.abs(w[1] - B.y0), Math.abs(w[1] - B.y1)) < 0.3; const P = T.to >= 0 ? leaf.nests[T.to] : null; if (!at(T.b.w, LEAF_BOX[q.side]) || T.b.R >= q.rooms.length || (P ? !P.side || P === q || !isOuter(q.side) || P.side !== INNER[q.side] || T.a.R >= P.rooms.length || !at(T.a.w, LEAF_BOX[P.side]) : T.to !== -1)) e.push('巢的管子接錯地方'); }
   if ([leaf.queen, leaf.next].some((v) => v !== null && !leafRef(save, v))) e.push('蟻后的房間還沒縫好');
   if (leaf.go && leaf.next === null) e.push('蟻后換房間的資料無效');
   if (c.nest && c.nest.type === 'leaf' && (leaf.queen === null || save.annex)) e.push('葉巢的住處資料無效');
   if (save.move) e.push('搬家與葉巢施工不能同時進行');
-  if (Array.isArray(c.equipment) && !leaf.nests.every((n) => c.equipment.some((q) => q && q.id === n.id && q.type === (n.kind === 'dark' ? 'dark' : 'leaf')))) e.push('葉巢不在設備清單');
+  if (Array.isArray(c.equipment) && !leaf.nests.every((n) => c.equipment.some((q) => q && q.id === n.id && q.type === NEST_TYPE[n.kind]))) e.push('葉巢不在設備清單');
   if (Array.isArray(c.ants)) { const workers = new Set(c.ants.filter((a) => a && a.caste === 'worker').map((a) => a.id)); if (!leaf.escort.every((id) => workers.has(id))) e.push('陪同蟻后的工蟻不存在'); }
 }
 
@@ -419,8 +439,10 @@ export const MIGRATIONS = {
     s.formatVersion = 10;
     return s;
   },
-  // v10 → v11（0.14.25）：巢可以離開原本的位置（off、tube）、餵食區只記有勾的造景。舊的擺法照舊，不用改
+  // v10 → v11（0.14.24）：巢可以離開原本的位置（off、tube）、餵食區只記有勾的造景。舊的擺法照舊，不用改
   10: (s) => { s.formatVersion = 11; return s; },
+  // v11 → v12（0.14.29）：管子兩頭的開口可以沿著牆移動、外側的巢自己一座。擺過的位置不變，管子重新接成最短的
+  11: (s) => { if (s.leaf) for (const q of s.leaf.nests) delete q.tube; const before = useYard(s); try { if (!retube(s)) throw new Error('管子接不起來'); } finally { useYard(before); } s.formatVersion = 12; return s; },
 };
 
 // 在副本上轉換；原物件不會被修改。失敗會丟出錯誤。

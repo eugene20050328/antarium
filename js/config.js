@@ -1,8 +1,8 @@
 // 蟻境 Antarium — 全域設定
 // 每次發布新版時，APP_VERSION 必須和 sw.js 的 VERSION 一致（tools/check_build.py 會檢查）。
 
-export const APP_VERSION = '0.14.25';
-export const FORMAT_VERSION = 11;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
+export const APP_VERSION = '0.14.29';
+export const FORMAT_VERSION = 12;          // 存檔格式版本；結構改變才調升（v2：覓食區、存糧、生命週期；v3：金幣收支、壓克力巢、搬家；v4：狩獵、蛋白質；v5：第二座巢；v6：葉巢；v7：好幾座葉巢、有蓋子的蟻后巢、倉庫；v8：垃圾堆）
 export const SAVE_KIND = 'antarium-save';
 export const BACKUP_KIND = 'antarium-backup';
 
@@ -10,10 +10,17 @@ export const BACKUP_KIND = 'antarium-backup';
 // 讓同一個 github.io 網域下的測試站、履歷網站或其他專案不會共用存檔。
 const DOC_BASE = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/antarium/';
 export const BASE_PATH = new URL('./', DOC_BASE).pathname;
-// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4、c1、y0、y1 或 o1）：使用完全分開的資料庫，正式族群不受影響
+// 測試模式（網址帶 ?sandbox=w19、w20、h5、h24、x60、x280、n1、n3、b0、b1、b4、c1、y0、y1、o1、o2、p1、a0、a1 或 a2）：使用完全分開的資料庫，正式族群不受影響
 const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('sandbox') : null;
-export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1', 'y0', 'y1', 'o1', 'p1'].includes(Q) ? Q : null;
-export const DB_NAME = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
+export const SANDBOX = ['w19', 'w20', 'h5', 'h24', 'x60', 'x280', 'n1', 'n3', 'b0', 'b1', 'b4', 'c1', 'y0', 'y1', 'o1', 'o2', 'p1', 'a0', 'a1', 'a2'].includes(Q) ? Q : null;
+// 第幾張桌子：每一張是一份獨立的存檔（自己的資料庫、備份和金幣）。網址帶 ?table=2，或上次停在第二張
+export const TABLE_KEY = 'antarium-table::' + BASE_PATH;
+const TQ = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('table') : null;
+const lastTable = () => { try { return localStorage.getItem(TABLE_KEY); } catch { return null; } };
+export const TABLE = (TQ || (SANDBOX ? null : lastTable())) === '2' ? 2 : 1;
+export const DB_BASE = SANDBOX ? `antarium-sandbox::${BASE_PATH}::${SANDBOX}` : 'antarium::' + BASE_PATH;
+export const DB_NAME = DB_BASE + (TABLE === 2 ? '::t2' : '');
+export const SECOND = { price: 500, workers: 60 };      // 買第二張桌子（切葉蟻）
 
 export const MAX_LOCAL_BACKUPS = 3;
 export const MAX_EVENTS = 200;
@@ -206,6 +213,7 @@ export const NESTS = {
   'test-tube': { name: '試管', capacity: 40, price: 0 },
   acrylic: { name: '透明壓克力巢', capacity: 150, price: 240 },   // capacity：可容納的工蟻數，接近時產卵變慢
   plaster: { name: '仿生石膏巢', capacity: 150, price: 480 },     // 第二座巢：接在壓克力巢下方，兩座一起住
+  soil: { name: '土巢', capacity: 0, price: 240 },                  // 切葉蟻的：買來是一整盒土，由工蟻自己挖
   leaf: { name: '葉巢', capacity: 0, price: 240 },               // 買來是空的，由工蟻自己縫；能住多少看縫好幾間（leafnest.js 的 leafCap）
   dark: { name: '蟻后巢', capacity: 0, price: 300 },             // 有蓋子的葉巢：給蟻后、卵、幼蟲、蛹和照顧牠們的工蟻
 };
@@ -340,6 +348,12 @@ export const LEAF = {
       sizes: [[19, 14.5], [20, 15.5], [25, 20], [20, 15.5], [29, 22.5]],
       royal: [2, 4], fixed: {}, nursery: { 1: 'larva', 3: 'pupa' },
       parents: [null, [0], [0, 1], [1, 2], [1, 2, 3]],
+    },
+    // 切葉蟻的土巢：1、3、5、7 是蘑菇田（1 是蟻后的），2 是垃圾房，4 是兵蟻室，其他休息
+    soil: {
+      sizes: [[14, 11], [23, 18], [16.5, 13], [21, 16.5], [16, 12.5], [22, 17], [16, 12.5], [22, 17], [16, 12.5]],
+      royal: [1, 3, 5, 7], fixed: { 0: 'hall', 2: 'waste', 4: 'guard' }, nursery: { 3: 'larva', 5: 'pupa' },
+      parents: [null, [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [1, 2, 3, 4], [0, 1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7]],
     },
   },
   darkRoom: 0.35,                         // 蟻后巢只給照顧的工蟻住：同樣的地板只算三成五
